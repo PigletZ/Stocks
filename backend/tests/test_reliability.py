@@ -136,7 +136,7 @@ class ReliabilityTests(unittest.TestCase):
         record={'run_id':'one','started_at':self.now.isoformat(),'status':'error','errors':['real quota fixture 10/hour']}
         jobs=[{'key':'short-term','name':'fixture','status':'error','message':'generic sampling','record':record}]
         another=copy.deepcopy(record)
-        if not same:another.update(run_id='two',started_at=(self.now-timedelta(hours=1)).isoformat())
+        if not same:another.update(run_id='two')
         maintenance=[{'action':'short_term','name':'fixture','status':'error','message':'generic sampling','record':another}]
         with patch('app.services.system_service.job_statuses',return_value=jobs),patch('app.services.system_service.maintenance_statuses',return_value=maintenance):
             result=self.service.get_status(self.session)

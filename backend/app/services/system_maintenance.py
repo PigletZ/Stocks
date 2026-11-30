@@ -51,7 +51,7 @@ def maintenance_status(action, store=None, now=None):
     store, now = store or RuntimeStore(), now or utc_now()
     spec = ACTIONS[action]
     record = store.read('job-' + spec['key'])
-    receipt = store.read('maintenance-' + action)
+    receipt = store.read('maintenance-' + action.replace('_', '-'))
     requested = _timestamp(receipt.get('requested_at')) if receipt else None
     started = _timestamp(record.get('started_at')) if record else None
     finished = _timestamp(record.get('finished_at')) if record else None
@@ -114,7 +114,7 @@ def start_maintenance(action, store=None, now=None, backend=None):
                 child = subprocess.Popen([sys.executable, '-u', str(script), *spec['args']],
                     cwd=backend, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, **options)
             try:
-                store.write('maintenance-' + action, {'requested_at': now.isoformat(), 'pid': child.pid,
+                store.write('maintenance-' + action.replace('_', '-'), {'requested_at': now.isoformat(), 'pid': child.pid,
                     'process_identity': process_identity(child.pid)})
             except OSError:
                 child.terminate()

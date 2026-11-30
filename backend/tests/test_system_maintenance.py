@@ -64,6 +64,22 @@ class MaintenanceTests(unittest.TestCase):
         self.assertFalse(second['accepted'])
         self.assertEqual(spawn.call_count, 1)
 
+    def test_multiword_actions_persist_receipts_and_prevent_duplicate_launches(self):
+        from app.services.system_maintenance import ACTIONS
+        backend = self.backend()
+        for action in ('short_term', 'hot_money', 'broad_funds', 'restore_check'):
+            with self.subTest(action=action):
+                (backend/'scripts'/ACTIONS[action]['script']).write_text('# test stub', encoding='utf-8')
+                with patch('app.services.system_maintenance.subprocess.Popen', return_value=Mock(pid=12345)) as spawn, patch(
+                        'app.services.system_maintenance.process_alive', return_value=True):
+                    first = start_maintenance(action, self.store, self.now, backend)
+                    second = start_maintenance(action, self.store, self.now, backend)
+                self.assertTrue(first['accepted'])
+                self.assertEqual(first['job']['status'], 'queued')
+                self.assertFalse(second['accepted'])
+                self.assertEqual(spawn.call_count, 1)
+                self.assertIsNotNone(self.store.read('maintenance-'+action.replace('_', '-')))
+
     def test_running_cron_is_reused_without_manual_spawn(self):
         self.record('running')
         with patch('app.services.system_maintenance.process_alive', return_value=True), patch(

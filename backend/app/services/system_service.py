@@ -83,7 +83,9 @@ class SystemService:
                 matching=next((job for job in jobs if job['key']==key),None)
                 if key in reported_jobs and matching and item.get('record') and matching.get('record'):
                     left,right=item['record'],matching['record']
-                    if (left.get('run_id') and left.get('run_id')==right.get('run_id')) or (left.get('started_at') and left.get('started_at')==right.get('started_at')):
+                    same_id = left.get('run_id') and left.get('run_id')==right.get('run_id')
+                    legacy_same_start = not (left.get('run_id') and right.get('run_id')) and left.get('started_at') and left.get('started_at')==right.get('started_at')
+                    if same_id or legacy_same_start:
                         continue
                 alerts.append(self._alert('maintenance-'+item['action'], 'warning', item['name']+'结果待核验',
                     item['message'], '查看维护任务的失败或待发布明细，确认后可重新发起'))
