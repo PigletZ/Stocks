@@ -19,7 +19,13 @@ api.interceptors.request.use((config) => {
 
 // 响应拦截器：401（未登录/过期）时清除登录态并跳转登录页
 api.interceptors.response.use(
-  (res) => res,
+  (res) => {
+    if (res.config.method && ['post','put','delete'].includes(res.config.method.toLowerCase()) &&
+        /^\/(review|short-term|journal|watchlist)(\/|$)/.test(res.config.url || '')) {
+      window.dispatchEvent(new Event('stocks:notifications-changed'))
+    }
+    return res
+  },
   (error) => {
     if (error.response?.status === 401) {
       localStorage.removeItem(TOKEN_KEY)
@@ -1238,14 +1244,14 @@ export async function startMaintenance(action: MaintenanceJob['action']): Promis
 }
 
 export interface ShortTermSettings {
-  enabled:boolean; max_stocks:number; move_5m_pct:string; critical_5m_pct:string
+  enabled:boolean; include_holdings:boolean; max_stocks:number; move_5m_pct:string; critical_5m_pct:string
   minute_amount_multiple:string; minute_amount_floor:string; daily_move_pct:string; daily_amount_multiple:string
 }
 export interface ShortTermEvent {
   id:number; key:string; date:string; mode:'intraday'|'close'; category:string; subject:string; kind:string; title:string
   level:number; cycle:number; active:boolean; detected_at:string; unread:boolean; ignored:boolean; cooling:boolean; notify:boolean
   snapshot:{actual:string; baseline:string; unit:string; rule:string; observed_at:string; source:string; name:string|null;
-    scope_note:string; batch_id?:number; observations:{id:number;date:string;reason:string}[]}
+    scope_note:string; batch_id?:number; holding?:HoldingReference; observations:{id:number;date:string;reason:string}[]}
 }
 export interface ShortTermEvents {
   date:string; mode:string; counts:{active:number;unread:number;total:number}; items:ShortTermEvent[]; total:number;page:number;pages:number
@@ -1269,8 +1275,35 @@ export async function fetchShortTermUnread(date:string,mode:string,signal?:Abort
 export async function scanShortTerm():Promise<{accepted:boolean;job:MaintenanceJob}>{return (await api.post('/short-term/scan',undefined,{timeout:15000})).data}
 export async function setShortTermState(id:number,date:string,action:'read'|'ignore'|'reset'):Promise<void>{await api.put(`/short-term/events/${id}/state`,{date,action})}
 export async function saveShortTermSettings(body:ShortTermSettings):Promise<ShortTermSettings>{return (await api.put('/short-term/settings',body)).data}
+export async function saveHoldingMonitor(include_holdings:boolean):Promise<ShortTermSettings>{return (await api.put('/short-term/holding-scope',{include_holdings})).data}
 export async function fetchShortTermHistory(id:number,date:string,page:number,signal?:AbortSignal):Promise<{items:ShortTermEvent[];page:number;pages:number;total:number}>{
   return (await api.get(`/short-term/events/${id}/history`,{params:{date,page},signal})).data
+}
+
+export async function fetchSavedShortTermEvent(id:number,date:string,signal?:AbortSignal):Promise<{event:ShortTermEvent;is_latest:boolean}>{
+  return (await api.get(`/short-term/events/${id}`,{params:{date},signal})).data
+}
+
+export type NotificationSource = 'review'|'short_term'|'seat'|'etf'
+export interface HoldingReference {quantity:number;source:'journal'|'manual';as_of:string;recorded_at:string;captured_at?:string}
+export interface NotificationItem {
+  key:string;source:NotificationSource;title:string;message:string;priority:number;date:string;code:string|null;name:string|null
+  unread:boolean;state:'unread'|'read'|'ignored'|'snoozed'|'resolved'|'cooling';holding:HoldingReference|null;recorded_at:string|null
+  link:{path:string;query:Record<string,string>};evidence_link:{path:string;query:Record<string,string>}
+  event:ShortTermEvent|null;review:ReviewReminder|null
+}
+export interface NotificationCounts {unread:number;total:number;holdings_unread:number;sources:Record<NotificationSource,number>}
+export interface NotificationPage {
+  date:string;window_start:string;days:number;counts:NotificationCounts;items:NotificationItem[];total:number;page:number;pages:number
+  holdings:{count:number;invalid_codes:string[];excluded_manual:number;late_entries:number;note:string;captured_at:string}
+  monitor:{settings:ShortTermSettings;pool:number;holdings_monitored:number;holdings_outside_limit:number}
+  coverage:{event_dates:string[];review_scope_count:number};note:string
+}
+export async function fetchNotifications(params:{date:string;days:number;source:string;state:string;holdings_only:boolean;page:number},signal?:AbortSignal):Promise<NotificationPage>{
+  return (await api.get('/notifications',{params,signal})).data
+}
+export async function fetchNotificationSummary(signal?:AbortSignal):Promise<{date:string;window_start:string;counts:NotificationCounts}>{
+  return (await api.get('/notifications/summary',{signal})).data
 }
 
 export async function fetchSystemStatus(signal?: AbortSignal): Promise<SystemStatus> {

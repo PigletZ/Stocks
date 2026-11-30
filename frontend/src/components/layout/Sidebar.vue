@@ -2,6 +2,11 @@
   <aside class="sidebar">
     <div class="logo">Stocks</div>
     <nav class="nav">
+      <router-link to="/notifications" class="nav-item" :class="{active:$route.name==='notifications'}">
+        <span class="icon">🔔</span><span>提醒中心</span>
+        <span v-if="notifications.unknown" class="notification-count" title="提醒数量暂未确认">?</span>
+        <span v-else-if="notifications.unread" class="notification-count" :title="`近30个自然日行情提醒及当前复盘待办：${notifications.unread} 条未处理`">{{ notifications.unread>99?'99+':notifications.unread }}</span>
+      </router-link>
       <router-link to="/" class="nav-item" :class="{ active: $route.name === 'overview' }">
         <span class="icon">📊</span>
         <span>概览</span>
@@ -67,15 +72,21 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref,onMounted,onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '../../stores/auth'
+import {useNotificationsStore} from '../../stores/notifications'
 
 const aSharesExpanded = ref(true)
 const etfExpanded = ref(true)
 const reviewExpanded = ref(true)
 const router = useRouter()
 const auth = useAuthStore()
+const notifications=useNotificationsStore()
+let notificationTimer:ReturnType<typeof setInterval>|undefined
+function refreshNotifications(){if(!document.hidden && auth.isAuthenticated)notifications.refresh()}
+onMounted(()=>{refreshNotifications();notificationTimer=setInterval(refreshNotifications,60000);window.addEventListener('focus',refreshNotifications);window.addEventListener('stocks:notifications-changed',refreshNotifications);document.addEventListener('visibilitychange',refreshNotifications)})
+onUnmounted(()=>{if(notificationTimer)clearInterval(notificationTimer);window.removeEventListener('focus',refreshNotifications);window.removeEventListener('stocks:notifications-changed',refreshNotifications);document.removeEventListener('visibilitychange',refreshNotifications);notifications.stop()})
 
 function onLogout() {
   auth.logout()
@@ -84,6 +95,7 @@ function onLogout() {
 </script>
 
 <style scoped>
+.notification-count{margin-left:auto;min-width:18px;text-align:center;border-radius:12px;background:#c77a13;color:#fff;font-size:11px;padding:2px 5px;font-variant-numeric:tabular-nums}
 .sidebar {
   width: 220px;
   flex-shrink: 0;

@@ -241,9 +241,11 @@ class JournalService:
             qty += t.quantity if t.direction == "buy" else -t.quantity
         return max(qty, 0)
 
-    def get_position_map(self, session: Session) -> Dict[str, dict]:
+    def get_position_map(self, session: Session, before=None) -> Dict[str, dict]:
         """各代码当前持仓（FIFO 成本），供自选股等模块合并展示"""
-        trades = session.exec(select(TradeJournal)).all()
+        cutoff = before or datetime.now(timezone.utc)
+        cutoff = self._utc(cutoff)
+        trades = session.exec(select(TradeJournal).where(TradeJournal.traded_at < cutoff)).all()
         lots, realized, _ = self._fifo_compute(trades)
         result = {}
         for code, q in lots.items():

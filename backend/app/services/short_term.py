@@ -23,6 +23,7 @@ SH = timezone(timedelta(hours=8))
 class ShortTermSettings(BaseModel):
     model_config = ConfigDict(extra='forbid')
     enabled: bool = True
+    include_holdings: bool = Field(default=False, strict=True)
     max_stocks: int = Field(default=100, ge=1, le=200, strict=True)
     move_5m_pct: Decimal = Field(default=Decimal('2'), gt=0, le=20)
     critical_5m_pct: Decimal = Field(default=Decimal('4'), gt=0, le=30)
@@ -60,19 +61,37 @@ def current_events(session, day, mode):
     return session.exec(select(ShortTermEvent).where(ShortTermEvent.id.in_(ids))).all()
 
 
-def pool(session, day):
-    """自选按现有清单、关注按所属日期核对；把范围说明保存在触发快照。"""
+def monitoring_scope(session, day, config=None, now=None):
+    """持仓优先，其次待验证关注、自选；原始范围随触发快照保存。"""
+    from .holding_scope import positions
+    config = config or preferences()
     observations = session.exec(observation_query(day, 'pending')).all()
     refs = {}
     for row in observations:
         refs.setdefault(row.stock_code, []).append({'id': row.id, 'date': str(row.observation_date), 'reason': row.reason[:200]})
     watches = session.exec(select(WatchlistItem.stock_code).where(
         WatchlistItem.created_at < datetime.combine(day+timedelta(days=1), time.min)-timedelta(hours=8))).all()
-    codes = sorted(refs) + sorted(set(watches)-set(refs))
+    holding = positions(session, day, now) if config.include_holdings else {'positions': {}, 'note': '', 'captured_at': None}
+    held = holding['positions']
+    codes = sorted(held) + sorted(set(refs)-set(held)) + sorted(set(watches)-set(refs)-set(held))
     names = {}
     for offset in range(0, len(codes), 200):
         names.update(dict(session.exec(select(Stock.code, Stock.name).where(Stock.code.in_(codes[offset:offset+200]))).all()))
-    return codes, refs, names
+    return {'codes': codes, 'refs': refs, 'names': names, 'holdings': held,
+        'holding_note': holding['note'], 'captured_at': holding['captured_at']}
+
+
+def pool(session, day, config=None, now=None):
+    scope = monitoring_scope(session, day, config, now)
+    return scope['codes'], scope['refs'], scope['names']
+
+
+def attach_holding_scope(items, scope):
+    for item in items:
+        holding = scope['holdings'].get(item['subject']) if item['category']=='stock' else None
+        if holding:
+            item['snapshot']['holding'] = {**holding, 'captured_at': scope['captured_at']}
+            item['snapshot']['scope_note'] += ' 持仓依据：'+scope['holding_note']
 
 
 def candidate(day, mode, kind, subject, title, level, actual, baseline, rule, observed_at,
@@ -166,7 +185,7 @@ def minute_signals(code, name, rows, now, config, refs=None):
     return output, {'move_ready': move_ready, 'amount_ready': amount_ready}
 
 
-def close_signals(session, day, config=None, etf=None):
+def close_signals(session, day, config=None, etf=None, now=None):
     config, etf = config or preferences(), etf or EtfService()
     calendar = etf.cached_trade_dates(day-timedelta(days=100), day)
     if not calendar or day not in calendar[0] or calendar[0].index(day) == 0:
@@ -244,7 +263,8 @@ def close_signals(session, day, config=None, etf=None):
             output.append(candidate(day,'close','sector_jump',kind+':'+code,f'{row.sector_name} 排名跃升',2 if row.change_pct>=4 else 1,
                 str(ranks[day][code]),str(ranks[prior_day][code]),f'{len(common)} 个可比板块中排名上升 ≥ {max(10,int(len(common)*.15))}，进入前 {max(5,int(len(common)*.05))}，涨幅 ≥ 2%',
                 observed_at,category='sector',triggered=jump>=max(10,int(len(common)*.15)) and ranks[day][code]<=max(5,int(len(common)*.05)) and row.change_pct>=2,unit='名',name=row.sector_name))
-    codes,refs,names = pool(session,day)
+    scope = monitoring_scope(session, day, config, now)
+    codes,refs,names = scope['codes'],scope['refs'],scope['names']
     quotes = {}
     for offset in range(0,len(codes),200):
         rows=session.exec(select(StockDailyQuote).where(StockDailyQuote.stock_code.in_(codes[offset:offset+200]),StockDailyQuote.trade_date.in_(history_days+[day]))).all()
@@ -270,6 +290,7 @@ def close_signals(session, day, config=None, etf=None):
             output.append(candidate(day,'close','daily_amount',code,f'{name} 收盘成交额放大',2 if ratio>=config.daily_amount_multiple*2 else 1,
                 str(ratio),'1',f'同口径成交额 / 前 {len(amounts)} 个有效交易日均值 ≥ {config.daily_amount_multiple}，且当日成交额 ≥ 1000 万元',observed_at,
                 triggered=ratio>=config.daily_amount_multiple and amount>=10000000,refs=refs.get(code),name=name,unit='倍'))
+    attach_holding_scope(output, scope)
     return output, {'status':'ready' if market_ready else 'partial','market_ready':market_ready,'baseline_days':len(baseline),
         'sector_types_ready':sector_ready,'stock_pool':len(codes),'price_pairs':valid_prices,'date':str(day),
         'message':'缺少所需报价、因子、日历或可比样本时不触发；已确认的历史触发快照继续保留。'}

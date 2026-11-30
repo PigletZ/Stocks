@@ -163,7 +163,7 @@ class MinuteBudget:
 def capability(session, store=None, now=None):
     from .short_term import SH, pool, preferences
     now=now or utc_now();store=store or RuntimeStore();config=preferences(store)
-    codes,_,_=pool(session,now.astimezone(SH).date())
+    codes,_,_=pool(session,now.astimezone(SH).date(),config,now)
     batches=math.ceil(min(len(codes),config.max_stocks)/50)
     try:return {**MinuteBudget(store,now).policy(batches),'enabled':config.enabled,'pool':len(codes)}
     except MinuteBudgetError as error:

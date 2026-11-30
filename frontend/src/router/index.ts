@@ -9,11 +9,13 @@ const ReviewWorkbenchView = () => import('../views/ReviewWorkbenchView.vue')
 const JournalView = () => import('../views/JournalView.vue')
 const SystemView = () => import('../views/SystemView.vue')
 const LoginView = () => import('../views/LoginView.vue')
+const NotificationsView = () => import('../views/NotificationsView.vue')
 import { useAuthStore } from '../stores/auth'
 
 const router = createRouter({
   history: createWebHistory(),
   routes: [
+    {path:'/notifications',name:'notifications',component:NotificationsView,meta:{title:'提醒中心'}},
     {
       path: '/login',
       name: 'login',

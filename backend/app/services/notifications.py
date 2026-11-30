@@ -1,0 +1,83 @@
+"""统一站内提醒视图，复用源提醒状态；读取不生成事件或调用外部服务。"""
+from datetime import timedelta
+from sqlalchemy import func
+from sqlmodel import select
+from ..models import ShortTermEvent, ShortTermEventState
+from .holding_scope import positions, utc
+from .review_assistant import ReviewAssistant
+from .short_term import SH, event_view, monitoring_scope, preferences
+from .runtime_state import utc_now
+
+SOURCES = ('review', 'short_term', 'seat', 'etf')
+
+
+def event_rows(session, start, day, now):
+    ids = select(func.max(ShortTermEvent.id)).where(ShortTermEvent.business_date >= start,
+        ShortTermEvent.business_date <= day, ShortTermEvent.detected_at <= now.replace(tzinfo=None))
+    ids = ids.group_by(ShortTermEvent.event_key)
+    rows = session.exec(select(ShortTermEvent).where(ShortTermEvent.id.in_(ids), ShortTermEvent.notify.is_(True))).all()
+    keys = list({row.event_key for row in rows});states = {}
+    for offset in range(0, len(keys), 200):
+        records = session.exec(select(ShortTermEventState).where(ShortTermEventState.event_key.in_(keys[offset:offset+200]),
+            ShortTermEventState.effective_date <= day).order_by(ShortTermEventState.effective_date, ShortTermEventState.id)).all()
+        states.update({(row.event_key, row.cycle): row for row in records})
+    return [event_view(row, states.get((row.event_key, row.cycle)), now) for row in rows]
+
+
+class NotificationService:
+    def __init__(self, now=None, assistant=None):
+        self.now = utc(now or utc_now())
+        self.assistant = assistant or ReviewAssistant()
+
+    def get(self, session, day=None, days=30, source='all', state='unread', holdings_only=False, page=1, page_size=20):
+        day = day or self.now.astimezone(SH).date()
+        if day > self.now.astimezone(SH).date():raise ValueError('不能读取未来日期的提醒')
+        start = day-timedelta(days=days-1)
+        holdings = positions(session, day, self.now)
+        held = holdings['positions'];items = []
+        events = event_rows(session, start, day, self.now)
+        for row in events:
+            kind = 'seat' if row['kind'].startswith('seat_flow_') else 'etf' if row['category']=='etf' else 'short_term'
+            code = row['subject'] if row['category']=='stock' else None
+            status = 'resolved' if not row['active'] else 'ignored' if row['ignored'] else 'unread' if row['unread'] else 'cooling' if row['cooling'] else 'read'
+            query = {'tab':'short-term','mode':row['mode'],'date':row['date'],'event':str(row['id'])}
+            link = {'path':'/','query':query}
+            evidence = link
+            if kind=='seat':evidence={'path':'/','query':{'tab':'dragon-tiger','date':row['date'],
+                'seat_stock':row['subject'],'seat_batch':str(row['snapshot'].get('batch_id',''))}}
+            elif kind=='etf':evidence={'path':'/etfs','query':{'view':'funds','date':row['date'],
+                'fund_batch':str(row['snapshot'].get('batch_id',''))}}
+            items.append({'key':'event:'+str(row['id']),'source':kind,'title':row['title'],
+                'message':row['snapshot']['rule'],'priority':row['level'],'date':row['date'],
+                'code':code,'name':row['snapshot'].get('name'),'unread':row['unread'],'state':status,
+                'holding':held.get(code),'recorded_at':row['detected_at'],'link':link,'evidence_link':evidence,
+                'event':row,'review':None})
+        review = self.assistant.dashboard(session, day, include_entries=False)
+        for row in review['reminders']:
+            link = {'path':'/review','query':{'date':str(day),'observation':str(row['observation_id'])}}
+            items.append({'key':'review:'+row['key'],'source':'review','title':row['title'],'message':row['message'],
+                'priority':{'warning':2,'attention':1,'info':0}[row['level']],'date':str(day),
+                'code':row['code'],'name':row['name'],'unread':not row['hidden'],
+                'state':('snoozed' if row['snooze_until'] else 'read') if row['hidden'] else 'unread',
+                'holding':held.get(row['code']),'recorded_at':None,'link':link,'evidence_link':link,
+                'event':None,'review':row})
+        counts = {'unread':sum(item['unread'] for item in items), 'total':len(items),
+            'holdings_unread':sum(item['unread'] and bool(item['holding']) for item in items),
+            'sources':{name:sum(item['unread'] and item['source']==name for item in items) for name in SOURCES}}
+        visible = [item for item in items if (source=='all' or item['source']==source)
+            and (state=='all' or (item['unread'] if state=='unread' else item['state'] in ('read','ignored','snoozed','resolved')))
+            and (not holdings_only or item['holding'])]
+        visible.sort(key=lambda item:(-item['priority'],not bool(item['holding']),not item['unread'],
+            -int(item['date'].replace('-','')),item['key']))
+        total = len(visible);pages = max(1,(total+page_size-1)//page_size);page=min(page,pages)
+        config = preferences();scope = monitoring_scope(session,day,config,self.now)
+        monitored = set(scope['codes'][:config.max_stocks]) if config.enabled else set()
+        return {'date':str(day),'window_start':str(start),'days':days,'counts':counts,
+            'items':visible[(page-1)*page_size:page*page_size],'total':total,'page':page,'pages':pages,
+            'holdings':{key:value for key,value in holdings.items() if key!='positions'},
+            'monitor':{'settings':config.model_dump(mode='json'),'pool':len(scope['codes']),
+                'holdings_monitored':sum(code in monitored for code in scope['holdings']),
+                'holdings_outside_limit':sum(code not in monitored for code in scope['holdings'])},
+            'coverage':{'event_dates':sorted({item['date'] for item in events}),
+                'review_scope_count':review['scope_count']},
+            'note':'行情提醒按所选自然日窗口展示已保存触发，复盘待办核对截至查看日的关注；没有提醒不代表行情或数据正常。持仓关联按查看日计算。'}

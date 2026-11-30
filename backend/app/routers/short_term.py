@@ -26,13 +26,28 @@ def status(target:date=Query(...,alias='date'),mode:Literal['close','intraday']=
     if mode=='intraday' and report and report.get('date')!=str(target):report=None
     return {'date':str(target),'mode':mode,'phase':phase,'coverage':report,'settings':preferences(store).model_dump(mode='json'),
         'job':maintenance_status('short_term',store),'capability':capability(session,store,now),
-        'note':'盘中仅覆盖自选/关注池，回源受小时额度和跨进程退避控制。低频采样不运行连续分钟规则；市场、板块、席位及ETF收盘检测独立运行。'}
+        'note':'盘中覆盖自选、待验证关注及选择纳入的持仓，回源受小时额度和跨进程退避控制。低频采样不运行连续分钟规则；市场、板块、席位及ETF收盘检测独立运行。'}
 
 
 @router.put('/settings')
 def save_settings(body:ShortTermSettings):
-    RuntimeStore().write('short-term-preferences',{'values':body.model_dump(mode='json'),'updated_at':utc_now().isoformat()})
-    return body.model_dump(mode='json')
+    store=RuntimeStore();values=body.model_dump(mode='json')
+    if 'include_holdings' not in body.model_fields_set:
+        values['include_holdings']=preferences(store).include_holdings
+    store.write('short-term-preferences',{'values':values,'updated_at':utc_now().isoformat()})
+    return values
+
+
+class HoldingScopeInput(BaseModel):
+    model_config=ConfigDict(extra='forbid',strict=True)
+    include_holdings:bool
+
+
+@router.put('/holding-scope')
+def save_holding_scope(body:HoldingScopeInput):
+    values=preferences().model_dump()
+    values['include_holdings']=body.include_holdings
+    return save_settings(ShortTermSettings(**values))
 
 
 @router.post('/scan',status_code=202)
@@ -88,3 +103,15 @@ def history(event_id:int,target:date=Query(...,alias='date'),page:int=Query(1,ge
         .order_by(ShortTermEvent.id.desc())).all()
     pages=max(1,(len(records)+9)//10);page=min(page,pages)
     return {'items':[event_view(record) for record in records[(page-1)*10:page*10]],'total':len(records),'page':page,'pages':pages}
+
+
+@router.get('/events/{event_id}')
+def saved_event(event_id:int,target:date=Query(...,alias='date'),session:Session=Depends(get_session)):
+    checked_day(target);row=session.get(ShortTermEvent,event_id)
+    if row is None or row.business_date!=target:raise HTTPException(404,'所选日期没有这条触发记录')
+    state=session.exec(select(ShortTermEventState).where(ShortTermEventState.event_key==row.event_key,
+        ShortTermEventState.cycle==row.cycle,ShortTermEventState.effective_date<=target)
+        .order_by(ShortTermEventState.effective_date.desc(),ShortTermEventState.id.desc())).first()
+    latest=session.exec(select(ShortTermEvent.id).where(ShortTermEvent.event_key==row.event_key)
+        .order_by(ShortTermEvent.id.desc())).first()
+    return {'event':event_view(row,state),'is_latest':latest==row.id}

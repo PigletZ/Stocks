@@ -7,7 +7,7 @@ from fastapi.responses import FileResponse
 from contextlib import asynccontextmanager
 
 from .database import create_db_and_tables
-from .routers import stocks, bars, watchlist, overview, auth as auth_routes, etf, financial, review, journal, system, short_term, hot_money, broad_funds
+from .routers import stocks, bars, watchlist, overview, auth as auth_routes, etf, financial, review, journal, system, short_term, hot_money, broad_funds, notifications
 from .auth import require_auth
 from .config import settings
 
@@ -61,6 +61,7 @@ app.include_router(system.router, prefix="/api/system", tags=["system"], depende
 app.include_router(short_term.router,prefix='/api/short-term',tags=['short-term'],dependencies=_protected)
 app.include_router(hot_money.router, prefix='/api/hot-money', tags=['hot-money'], dependencies=_protected)
 app.include_router(broad_funds.router, prefix='/api/etfs/funds', tags=['broad-funds'], dependencies=_protected)
+app.include_router(notifications.router, prefix='/api/notifications', tags=['notifications'], dependencies=_protected)
 
 
 @app.get("/api/health")

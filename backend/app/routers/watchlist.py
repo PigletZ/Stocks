@@ -7,6 +7,8 @@ from datetime import date, datetime
 from ..database import get_session
 from ..models import Holding, WatchlistGroup, WatchlistItem, Stock, StockDailyQuote
 from ..services.journal_service import JournalService
+from ..services.holding_scope import positions, SH
+from ..services.runtime_state import utc_now
 
 router = APIRouter()
 
@@ -64,7 +66,9 @@ def list_watchlist_groups(session: Session = Depends(get_session)) -> List[dict]
     持仓来源：交易台账 FIFO 计算优先；无台账记录时用手动录入的 holding。
     """
     latest_date = _get_latest_trade_date(session)
-    pos_map = JournalService().get_position_map(session)
+    now=utc_now()
+    held=positions(session,now.astimezone(SH).date(),now)['positions']
+    pos_map = JournalService().get_position_map(session,before=now)
     manual_holdings = {h.stock_code: h for h in session.exec(select(Holding)).all()}
 
     groups = session.exec(
@@ -72,10 +76,11 @@ def list_watchlist_groups(session: Session = Depends(get_session)) -> List[dict]
     ).all()
 
     def _position_dict(code: str, close: Optional[float]) -> Optional[dict]:
-        if code in pos_map:
+        if code not in held:return None
+        if held[code]['source']=='journal' and code in pos_map:
             p = pos_map[code]
             source = "journal"
-        elif code in manual_holdings:
+        elif held[code]['source']=='manual' and code in manual_holdings:
             h = manual_holdings[code]
             p = {"quantity": h.quantity, "cost_price": h.cost_price, "realized_pnl": None}
             source = "manual"

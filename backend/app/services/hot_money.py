@@ -228,8 +228,10 @@ def seat_history(session, day, kind, subject, days=20):
 
 
 def publish_events(session, batch, notify=False, now=None):
+    from .short_term import monitoring_scope, attach_holding_scope
+    scope = monitoring_scope(session, batch.trade_date, now=now)
     evaluations = []
-    for report in enrich(session, batch):
+    for report in enrich(session, batch, watch_pool=(scope['codes'],scope['refs'],scope['names'])):
         relevant = report['watched'] or report['followed']
         item = candidate(batch.trade_date, 'close', 'seat_flow_'+report['period'], report['code'],
             f"{report['name']} {'关注股' if report['watched'] else '关注席位'}披露交易", 
@@ -240,6 +242,7 @@ def publish_events(session, batch, notify=False, now=None):
         item['snapshot'].update(source='Tushare top_list / top_inst / hm_list', batch_id=batch.id,
             catalog_id=batch.catalog_id, names=report['names'], reason=report['reason'], limitation=LIMITATION)
         evaluations.append(item)
+    attach_holding_scope(evaluations, scope)
     return persist(session, evaluations, now=now, notify=notify) if evaluations else 0
 
 

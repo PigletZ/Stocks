@@ -14,7 +14,7 @@ from .etf_service import EtfService
 from .job_monitor import record_progress, tracked_job
 from .runtime_state import RuntimeStore, redact, utc_now
 from .short_term import (SH, close_signals, iso, minute_phase, minute_signals, persist,
-                         pool, preferences, same_session)
+                         monitoring_scope, attach_holding_scope, preferences, same_session)
 from .tushare_client import TushareClient
 from .minute_budget import MinuteBudget, MinuteBudgetError
 
@@ -70,7 +70,8 @@ def scan_intraday(session, client=None, etf=None, store=None, now=None):
     if not config.enabled or phase not in ('trading','closing'):
         return {'status':'skipped','phase':phase,'message':'监控已关闭或当前不在连续交易时段。','written':0}
     day=now.astimezone(SH).date()
-    codes,refs,names=pool(session,day)
+    scope=monitoring_scope(session,day,config,now)
+    codes,refs,names=scope['codes'],scope['refs'],scope['names']
     selected=codes[:config.max_stocks]
     identities={row.code:row.exchange for row in session.exec(select(Stock).where(Stock.code.in_(selected))).all()}
     batches=[]
@@ -124,7 +125,9 @@ def scan_intraday(session, client=None, etf=None, store=None, now=None):
     for code in sorted(valid_codes) if policy['continuous_rules_available'] else []:
         items,coverage=minute_signals(code,names.get(code,code),grouped.get(code,[]),now,config,refs.get(code))
         evaluations.extend(items);move_ready+=int(coverage['move_ready']);amount_ready+=int(coverage['amount_ready'])
-    if evaluations:written=persist(session,evaluations,now)
+    if evaluations:
+        attach_holding_scope(evaluations,scope)
+        written=persist(session,evaluations,now)
     session.exec(delete(ShortTermMinute).where(ShortTermMinute.bar_time<start-timedelta(days=14)))
     session.commit()
     state='limited' if quota_limited or (not errors and not policy['continuous_rules_available']) else 'ready' if not errors and len(valid_codes)==len(selected) else 'partial'
@@ -145,7 +148,7 @@ def scan_close(session, day=None, store=None, now=None, notify=True):
     latest=session.exec(select(func.max(MarketDailyStat.stat_date)).where(MarketDailyStat.stat_date<=cutoff)).one()
     target=day or latest
     if target is None or target>cutoff:return {'status':'unknown','written':0,'message':'尚无所需收盘资料。'}
-    evaluations,coverage=close_signals(session,target,preferences(store))
+    evaluations,coverage=close_signals(session,target,preferences(store),now=now)
     written=persist(session,evaluations,now,notify=notify and target==latest) if evaluations else 0
     report={**coverage,'checked_at':now.isoformat(),'written':written}
     store.write('short-term-close-'+target.strftime('%Y%m%d'),report)
