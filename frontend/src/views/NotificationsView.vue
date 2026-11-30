@@ -33,8 +33,7 @@ import {useRoute,useRouter} from 'vue-router'
 import {fetchNotifications,saveHoldingMonitor,setShortTermState,updateReviewReminder} from '../api/client'
 import type {NotificationItem,NotificationPage,NotificationSource} from '../api/client'
 import {createLatestLoader} from '../utils/latestLoader'
-import {useNotificationsStore} from '../stores/notifications'
-const route=useRoute(),router=useRouter(),notifications=useNotificationsStore()
+const route=useRoute(),router=useRouter()
 const today=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai'}).format(new Date())
 const date=computed(()=>typeof route.query.date==='string'?route.query.date:today)
 const source=computed(()=>typeof route.query.source==='string'?route.query.source:'all')
