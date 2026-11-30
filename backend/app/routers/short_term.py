@@ -9,6 +9,7 @@ from ..services.etf_service import EtfService
 from ..services.runtime_state import RuntimeStore,utc_now
 from ..services.short_term import SH,ShortTermSettings,current_events,event_view,minute_phase,preferences
 from ..services.system_maintenance import MaintenanceBusy,start_maintenance,maintenance_status
+from ..services.minute_budget import capability
 
 router=APIRouter()
 
@@ -19,13 +20,13 @@ def checked_day(day):
 
 
 @router.get('/status')
-def status(target:date=Query(...,alias='date'),mode:Literal['close','intraday']='close'):
+def status(target:date=Query(...,alias='date'),mode:Literal['close','intraday']='close',session:Session=Depends(get_session)):
     checked_day(target);store=RuntimeStore();now=utc_now();phase,_=minute_phase(now=now)
     report=store.read('short-term-intraday' if mode=='intraday' else 'short-term-close-'+target.strftime('%Y%m%d'))
     if mode=='intraday' and report and report.get('date')!=str(target):report=None
     return {'date':str(target),'mode':mode,'phase':phase,'coverage':report,'settings':preferences(store).model_dump(mode='json'),
-        'job':maintenance_status('short_term',store),'capability':store.read('short-term-capability'),
-        'note':'盘中仅覆盖自选/关注池，使用已闭合分钟；市场情绪和板块为收盘检测。关闭页面后后台仍扫描，事件保存在服务器。'}
+        'job':maintenance_status('short_term',store),'capability':capability(session,store,now),
+        'note':'盘中仅覆盖自选/关注池，回源受小时额度和跨进程退避控制。低频采样不运行连续分钟规则；市场、板块、席位及ETF收盘检测独立运行。'}
 
 
 @router.put('/settings')

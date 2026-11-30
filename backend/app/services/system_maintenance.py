@@ -14,8 +14,10 @@ try:
 except ImportError:
     fcntl = None
 
-Action = Literal['daily', 'factors', 'backup', 'short_term', 'hot_money', 'broad_funds']
+Action = Literal['daily', 'factors', 'backup', 'short_term', 'hot_money', 'broad_funds', 'restore_check']
 ACTIONS = {
+    'restore_check': {'key':'backup-restore','name':'验证备份可恢复','description':'在私有临时数据库中恢复最近校验备份，核对结构和行数，完成后清理临时副本；不覆盖业务库。',
+                      'script':'verify_backup_restore.py','args':[],'log':'backup_restore.log'},
     'broad_funds': {'key':'broad-funds','name':'核对宽基资金资料','description':'核对固定宽基篮子的行情、份额、单位净值和复权因子；不调用 AI。',
                     'script':'sync_broad_funds.py','args':['--refresh'],'log':'broad_funds.log'},
     'hot_money': {'key': 'hot-money', 'name': '核对游资披露', 'description': '核对最近三个真实交易日的龙虎榜与席位，保存订正版本；不调用 AI。',

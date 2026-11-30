@@ -32,6 +32,8 @@ def main():
     if revised!=result.stdout:
         RuntimeStore().write('cron-before-short-term',{'content':result.stdout,'saved_at':utc_now().isoformat()})
         subprocess.run(['crontab','-'],input=revised,text=True,check=True)
+    from app.services.minute_budget import MinuteBudget
+    MinuteBudget().initialize()
     print('Short-term monitor schedule installed; existing jobs preserved')
 
 

@@ -1201,7 +1201,7 @@ export interface DataSourceReport {
 }
 export interface SystemPreferences {
   request_timeout: number; retry_cooldown: number; data_ready_hour: number; calendar_cache_seconds: number
-  etf_basic_cache_seconds: number; etf_daily_cache_seconds: number; etf_snapshot_limit: number
+  etf_basic_cache_seconds: number; etf_daily_cache_seconds: number; etf_snapshot_limit: number; minute_hourly_limit: number
 }
 
 export interface SystemStatus {
@@ -1216,7 +1216,7 @@ export interface SystemStatus {
   price_coverage: PriceCoverage[]
   diagnostics: DataSourceReport
   cache: { status: SystemState; snapshots: number; latest_date: string | null; factor_snapshots: number; latest_factor_date: string | null; size_bytes: number; basic_available: boolean; note: string }
-  backup: { status: SystemState; created_at: string | null; verified_at: string | null; size_bytes: number | null; filename: string | null; message: string }
+  backup: { status: SystemState; created_at: string | null; verified_at: string | null; size_bytes: number | null; filename: string | null; message: string; policy?:{note:string}; restore?:{restored_at:string;table_count:number;row_count:number;note:string;check:string}|null;restore_is_latest?:boolean }
   configuration: { tushare_configured: boolean; authentication_configured: boolean; public_host_configured: boolean; preferences_status: string; preferences_saved_at: string | null; note: string }
   preferences: SystemPreferences
   runtime: { status: SystemState; started_at: string; version: string | null }
@@ -1227,7 +1227,7 @@ export interface PriceCoverage {
   windows: { days: number; base_date: string | null; valid: number; total: number; missing_factors: number; coverage_pct: number | null }[]
 }
 export interface MaintenanceJob {
-  action: 'daily' | 'factors' | 'backup' | 'short_term' | 'hot_money' | 'broad_funds'; name: string; description: string; status: SystemState; message: string
+  action: 'daily' | 'factors' | 'backup' | 'short_term' | 'hot_money' | 'broad_funds' | 'restore_check'; name: string; description: string; status: SystemState; message: string
   requested_at: string | null; next_allowed_at: string | null; can_start: boolean; record: JobRunRecord | null
 }
 export async function fetchMaintenanceJobs(signal?: AbortSignal): Promise<MaintenanceJob[]> {
@@ -1252,7 +1252,7 @@ export interface ShortTermEvents {
 }
 export interface ShortTermStatus {
   date:string;mode:string;phase:string;settings:ShortTermSettings;job:MaintenanceJob;note:string
-  capability:unknown
+  capability:MinuteCapability
   coverage:null|{status:string;date?:string;checked_at:string;latest_bar_time?:string;pool?:number;monitored?:number;fresh?:number;
     move_ready?:number;amount_ready?:number;limited?:number;market_ready?:boolean;baseline_days?:number;sector_types_ready?:number;
     stock_pool?:number;price_pairs?:number;message:string;errors?:string[]}
@@ -1381,4 +1381,10 @@ export async function saveFundEvidence(body:FundEvidenceInput):Promise<FundEvide
 export async function withdrawFundEvidence(id:number,reason:string):Promise<FundEvidence>{return (await api.post(`/etfs/funds/evidence/${id}/withdraw`,{reason})).data}
 export async function fetchFundEvidenceHistory(id:number,page:number,signal?:AbortSignal):Promise<FundEvidencePage>{
   return (await api.get(`/etfs/funds/evidence/${id}/history`,{params:{page},signal})).data
+}
+export interface MinuteCapability {
+  mode:'idle'|'continuous'|'low_frequency'|'unknown';enabled?:boolean;pool?:number;continuous_rules_available:boolean
+  hourly_limit?:number;configured_hourly_limit?:number;observed_hourly_limit?:number|null;required_hourly_calls?:number
+  sampling_interval_seconds?:number;reserved_last_hour?:number;next_request_at?:string|null;allowed:boolean
+  last_error?:string;message:string
 }

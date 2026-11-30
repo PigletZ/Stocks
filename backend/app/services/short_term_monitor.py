@@ -16,6 +16,7 @@ from .runtime_state import RuntimeStore, redact, utc_now
 from .short_term import (SH, close_signals, iso, minute_phase, minute_signals, persist,
                          pool, preferences, same_session)
 from .tushare_client import TushareClient
+from .minute_budget import MinuteBudget, MinuteBudgetError
 
 
 def normalize_minutes(frame, requested, now):
@@ -72,12 +73,28 @@ def scan_intraday(session, client=None, etf=None, store=None, now=None):
     codes,refs,names=pool(session,day)
     selected=codes[:config.max_stocks]
     identities={row.code:row.exchange for row in session.exec(select(Stock).where(Stock.code.in_(selected))).all()}
-    client=client or TushareClient(settings.tushare_token)
-    valid_codes=set();errors=[];source_errors=0;written=0;latest=None
+    batches=[]
     for offset in range(0,len(selected),50):
-        batch=selected[offset:offset+50]
-        requested={code+'.'+identities[code] for code in batch if code in identities}
-        if not requested:continue
+        requested={code+'.'+identities[code] for code in selected[offset:offset+50] if code in identities}
+        if requested:batches.append(requested)
+    base={'date':str(day),'phase':phase,'checked_at':now.isoformat(),'pool':len(codes),'monitored':len(selected),
+          'fresh':0,'move_ready':0,'amount_ready':0,'latest_bar_time':None,'limited':len(codes)-len(selected),
+          'written':0,'source_errors':0,'errors':[]}
+    if not batches:
+        report={**base,'status':'skipped' if not selected else 'unknown',
+                'message':'当前没有待监测股票。' if not selected else '监测股票缺少本地证券身份，未调用分钟接口。'}
+        store.write('short-term-intraday',report);return report
+    budget=MinuteBudget(store,now)
+    try:decision=budget.reserve(len(batches))
+    except MinuteBudgetError as error:
+        report={**base,'status':'unknown','message':str(error),'errors':[str(error)]}
+        store.write('short-term-intraday',report);return report
+    if not decision['allowed']:
+        report={**base,'status':'limited','quota':decision,'message':'本轮未调用上游。'+decision['message']}
+        store.write('short-term-intraday',report);return report
+    client=client or TushareClient(settings.tushare_token)
+    valid_codes=set();errors=[];source_errors=0;written=0;latest=None;quota_limited=False
+    for requested in batches:
         try:
             frame=client.query('rt_min',ts_code=','.join(sorted(requested)),freq='1MIN')
             rows=normalize_minutes(frame,requested,now)
@@ -92,24 +109,30 @@ def scan_intraday(session, client=None, etf=None, store=None, now=None):
                 latest=max(latest,row['bar_time']) if latest else row['bar_time']
             if len(fresh)<len(requested):errors.append('部分分钟样本缺失或超过两分钟，未使用旧行情触发新事件。')
         except (RuntimeError,ValueError,TypeError) as error:
-            session.rollback();errors.append(redact(str(error)));source_errors+=1
+            session.rollback();errors.append(redact(str(error)))
+            quota_limited=budget.failure(error)
+            source_errors+=int(not quota_limited)
             break  # 权限、限流或故障时不继续压测接口。
+    if not errors:budget.success()
+    policy=budget.policy(len(batches))
     evaluations=[];move_ready=0;amount_ready=0
     start=datetime.combine(day,time.min)-timedelta(hours=8)
     rows=session.exec(select(ShortTermMinute).where(ShortTermMinute.stock_code.in_(selected),ShortTermMinute.bar_time>=start,
         ShortTermMinute.bar_time<=now.astimezone(timezone.utc).replace(tzinfo=None))).all()
     grouped={}
     for row in rows:grouped.setdefault(row.stock_code,[]).append(row)
-    for code in sorted(valid_codes):
+    for code in sorted(valid_codes) if policy['continuous_rules_available'] else []:
         items,coverage=minute_signals(code,names.get(code,code),grouped.get(code,[]),now,config,refs.get(code))
         evaluations.extend(items);move_ready+=int(coverage['move_ready']);amount_ready+=int(coverage['amount_ready'])
     if evaluations:written=persist(session,evaluations,now)
     session.exec(delete(ShortTermMinute).where(ShortTermMinute.bar_time<start-timedelta(days=14)))
     session.commit()
-    report={'status':'ready' if not errors and len(valid_codes)==len(selected) else 'partial', 'date':str(day),'phase':phase,
+    state='limited' if quota_limited or (not errors and not policy['continuous_rules_available']) else 'ready' if not errors and len(valid_codes)==len(selected) else 'partial'
+    message=(errors[0] if errors else '本轮已取得新鲜分钟样本。')+' '+policy['message']
+    report={'status':state, 'date':str(day),'phase':phase,
         'checked_at':now.isoformat(),'latest_bar_time':iso(latest),'pool':len(codes),'monitored':len(selected),
         'fresh':len(valid_codes),'move_ready':move_ready,'amount_ready':amount_ready,'limited':len(codes)-len(selected),
-        'errors':errors[:3],'source_errors':source_errors,'written':written,'message':'5 分钟变化需连续 6 条分钟；放量需连续 21 条分钟。午休和缺失不拼接，不自动回补无权限的历史分钟。'}
+        'errors':errors[:3],'source_errors':source_errors,'written':written,'quota':policy,'message':message}
     store.write('short-term-intraday',report)
     return report
 
@@ -139,7 +162,7 @@ def run(mode='auto', history_days=1):
             report=scan_intraday(session)
             record_progress(succeeded=int(report.get('status')=='ready'),failed=report.get('source_errors',0),
                 deferred=int(report.get('status') in ('partial','unknown') and not report.get('source_errors')),
-                skipped=int(report.get('status')=='skipped'),confirmed_skip=report.get('status')=='skipped',
+                skipped=int(report.get('status') in ('skipped','limited')),confirmed_skip=report.get('status') in ('skipped','limited'),
                 written_rows=report.get('written',0),message=report.get('message','分钟扫描已结束'))
         if mode in ('auto','close'):
             now=utc_now().astimezone(SH);cutoff=now.date() if now.hour>=15 else now.date()-timedelta(days=1)

@@ -11,10 +11,11 @@ from ..config import settings
 from ..models import (Bar, DragonTigerDaily, FinHighlight, IndexDaily, LimitUpDaily,
                       MarketDailyStat, SectorDaily, Stock, StockDailyQuote, StockAdjustmentFactor)
 from .etf_service import EtfService
-from .runtime_state import BACKEND_DIR, RuntimeStore, SystemPreferences, get_preferences, utc_now
+from .runtime_state import BACKEND_DIR, RuntimeStore, SystemPreferences, get_preferences, utc_now, redact
 from .system_diagnostics import SystemDiagnostics
 from .system_jobs import job_statuses
 from .system_maintenance import maintenance_statuses
+from .minute_budget import capability
 from .system_price_coverage import price_coverage
 
 SHANGHAI = timezone(timedelta(hours=8))
@@ -63,17 +64,35 @@ class SystemService:
         for table in tables:
             if table["status"] in {"empty", "stale", "partial"}:
                 alerts.append(self._alert(table["table"], "error" if table["status"] == "empty" else "warning", f"{table['label']}需要关注", table["message"], f"影响：{table['impact']}；检查对应同步任务和数据源"))
+        reported_jobs=set()
         for job in jobs:
             if job["status"] not in {"success", "running", "skipped",'waiting'}:
-                alerts.append(self._alert(f"job-{job['key']}", "error" if job["status"] in {"error", "interrupted"} else "warning", f"{job['name']}：执行结果待处理", job["message"], "展开任务查看执行记录与日志摘要"))
+                record=job.get('record') or {}
+                reasons=record.get('errors') or record.get('deferred_items') or []
+                detail='；'.join(redact(value) for value in reasons[:2]) if reasons else job['message']
+                alerts.append(self._alert(f"job-{job['key']}", "error" if job["status"] in {"error", "interrupted"} else "warning", f"{job['name']}：执行结果待处理", detail, "展开任务查看执行记录与日志摘要"))
+                reported_jobs.add(job['key'])
         for comparison in comparisons:
             if comparison['status'] in ('partial', 'stale'):
                 alerts.append(self._alert('price-'+comparison['key'], 'warning', comparison['label']+'需要核对',
                     comparison['message'], '在“数据与任务”查看各窗口覆盖；缺因子可回填复权数据，缺报价需检查行情同步'))
         for item in maintenance:
             if item['action'] != 'daily' and item['status'] in ('error', 'interrupted', 'partial', 'unknown'):
+                from .system_maintenance import ACTIONS
+                key=ACTIONS[item['action']]['key']
+                matching=next((job for job in jobs if job['key']==key),None)
+                if key in reported_jobs and matching and item.get('record') and matching.get('record'):
+                    left,right=item['record'],matching['record']
+                    if (left.get('run_id') and left.get('run_id')==right.get('run_id')) or (left.get('started_at') and left.get('started_at')==right.get('started_at')):
+                        continue
                 alerts.append(self._alert('maintenance-'+item['action'], 'warning', item['name']+'结果待核验',
                     item['message'], '查看维护任务的失败或待发布明细，确认后可重新发起'))
+        minute=capability(session,self.store,self.now)
+        if minute.get('enabled') and minute.get('pool') and minute['mode'] in ('low_frequency','unknown'):
+            detail=minute['message']
+            if minute.get('last_error'):detail+=' 最近上游原因：'+minute['last_error']
+            alerts.append(self._alert('minute-capability','warning','连续分钟规则不可用，当前仅低频采样',detail,
+                '查看短线异动的采样能力；仅在确认实际权限后调整小时额度，收盘检测不受此限制'))
         if not settings.tushare_token:
             alerts.append(self._alert('source','error','行情凭据尚未配置','无法取得 Tushare 资料','核对服务器配置后检查数据源'))
         elif diagnostics['fresh'] and diagnostics["status"] != "ok":
@@ -99,7 +118,7 @@ class SystemService:
                 "calendar": {"status": "cached" if calendar else "unknown", "fetched_at": calendar[1].isoformat() if calendar else None,
                              "ready_hour": preferences.data_ready_hour, "today_open": local_day in calendar[0] if calendar else None},
                 "alerts": alerts, "database": database, "tables": tables, "cron_jobs": jobs,
-                'price_coverage': comparisons,
+                'price_coverage': comparisons,'minute_capability':minute,
                 "diagnostics": diagnostics, "cache": self._cache_info(), "backup": backup,
                 "configuration": config, "preferences": preferences.model_dump(),
                 "runtime": {"started_at": STARTED_AT.isoformat(), "version": self._version(), "status": "ok"}}
@@ -231,21 +250,26 @@ class SystemService:
                     "size_bytes": 0, "basic_available": False, "note": "缓存目录无法完整读取"}
 
     def _backup_info(self):
+        from .backup_service import checked_path, POLICY
         manifest = self.store.read("backup")
         result = {"status": "unknown", "created_at": None, "verified_at": None, "size_bytes": None, "filename": None, "message": "尚无受管理且经过校验的备份记录；其他目录的备份未纳入此状态"}
+        result['policy']=POLICY
+        proof=self.store.read('backup-restore')
+        result['restore']=proof
+        result['restore_is_latest']=bool(proof and manifest and proof.get('filename')==manifest.get('filename') and proof.get('sha256')==manifest.get('sha256'))
         if not manifest:
             return result
         try:
             filename = manifest["filename"]
             if Path(filename).name != filename:
                 return result
-            path = Path(settings.backup_dir or BACKEND_DIR / "backups") / filename
-            if path.stat().st_size != manifest["size_bytes"] or manifest.get("check") != "ok":
-                result.update(status="warning", message="备份文件缺失、大小变化或未通过校验")
-                return result
+            checked_path(manifest)
             age = (self.now-datetime.fromisoformat(manifest["created_at"])).total_seconds()
             result.update({key: manifest.get(key) for key in ("created_at", "verified_at", "size_bytes", "filename")})
             result.update(status="ok" if 0 <= age <= 48*3600 else "warning", message="最近备份已通过一致性校验，文件信息与记录一致" if 0 <= age <= 48*3600 else "备份时间异常或已超过 48 小时，建议核对并更新")
+            attempt=self.store.read('backup-restore-attempt') or {}
+            if attempt.get('status')=='error' and attempt.get('filename')==manifest['filename']:
+                result.update(status='warning',message='当前备份的最近恢复演练失败：'+redact(attempt.get('message','请核对恢复任务')))
             return result
         except (OSError, KeyError, TypeError, ValueError):
             result.update(status="warning", message="备份记录或文件无法核验")

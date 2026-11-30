@@ -56,3 +56,8 @@
 1. `sync_strategy_data.py` 循环内异常未 `session.rollback()`，一次失败导致后续全部失败（监控页首次运行即发现）
 2. `overview_service._fetch_sector_daily_from_tushare` 用 `or 0` 兜底 NaN（NaN 是 truthy），导致板块写入撞 NOT NULL 约束
 3. `import_daily.py` 增加"近日补漏"：涨停明细/龙虎榜/板块/市场统计对最近 3 个交易日检查缺失并补同步（解决 limit_list_d、ths_daily 发布晚于 16:00 cron 导致的漏天）
+
+
+## 2026-11-30 可靠性更新
+
+新增分钟额度控制、运行告警去重、每日自动备份及每周隔离恢复演练，见 [可靠性说明](reliability.md)。旧版关于不安装备份 cron 的描述由此更新取代，原有手动备份保留。
