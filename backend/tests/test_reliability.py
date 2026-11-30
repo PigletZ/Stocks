@@ -201,7 +201,7 @@ class ReliabilityTests(unittest.TestCase):
         remaining,removed,unknown=backups._prune(records,root,self.store)
         self.assertGreater(removed,0);self.assertEqual(unknown,0);self.assertLessEqual(len(remaining),12)
         self.assertTrue((automatic/pinned).exists());self.assertTrue(manual.exists());self.assertTrue(unregistered.exists())
-        self.assertTrue(all((automatic[row['filename']).exists() for row in records[:7]))
+        self.assertTrue(all((automatic/row['filename']).exists() for row in records[:7]))
 
     def test_symlinked_automatic_directory_rejected(self):
         source=self.database();directory=self.root/'backups';directory.mkdir();outside=self.root/'outside';outside.mkdir()
