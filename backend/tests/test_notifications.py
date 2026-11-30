@@ -32,7 +32,7 @@ class NotificationTests(unittest.TestCase):
         self.session.add(Holding(stock_code=code,quantity=quantity,cost_price=10,
             updated_at=(self.now-timedelta(hours=2)).replace(tzinfo=None)));self.session.commit()
 
-    def service(self,real=False):
+    def notification_service(self,real=False):
         assistant=ReviewAssistant(calendar=lambda start,end:([self.now.date()],self.now)) if real else Mock()
         if not real:assistant.dashboard.return_value={'reminders':[],'scope_count':0}
         return NotificationService(self.now,assistant)
@@ -61,11 +61,11 @@ class NotificationTests(unittest.TestCase):
         self.session.add(WatchlistItem(stock_code='600519',group_id=group.id,created_at=datetime(2026,1,1)));self.session.commit()
         with patch('app.routers.watchlist.utc_now',return_value=self.now):
             view=list_watchlist_groups(self.session)
-        self.assertEqual(view[0]['items'][0]['position']['quantity'],100)
+        self.assertEqual(view[0]['stocks'][0]['position']['quantity'],100)
         self.trade(direction='sell',at=(self.now-timedelta(minutes=1)).replace(tzinfo=None))
         with patch('app.routers.watchlist.utc_now',return_value=self.now):
             view=list_watchlist_groups(self.session)
-        self.assertIsNone(view[0]['items'][0]['position'])
+        self.assertIsNone(view[0]['stocks'][0]['position'])
 
     def test_historical_positions_use_shanghai_cutoff_and_exclude_manual(self):
         day=self.now.date()-timedelta(days=1)
@@ -116,28 +116,28 @@ class NotificationTests(unittest.TestCase):
         item=candidate(self.now.date(),'intraday','move_5m','600519','fixture',1,'3','0','rule',self.now.isoformat())
         attach_holding_scope([item],scope);persist(self.session,[item],self.now-timedelta(seconds=1))
         self.trade(direction='sell',at=(self.now-timedelta(minutes=1)).replace(tzinfo=None))
-        view=self.service().get(self.session,state='all')
+        view=self.notification_service().get(self.session,state='all')
         self.assertEqual(view['items'][0]['event']['snapshot']['holding']['quantity'],100)
         self.assertIsNone(view['items'][0]['holding'])
 
     def test_each_source_is_counted_once_and_original_states_are_shared(self):
         self.signal();self.signal('seat_flow_day');self.signal('fund_flow')
-        view=self.service().get(self.session)
+        view=self.notification_service().get(self.session)
         self.assertEqual(view['counts']['unread'],3)
         self.assertEqual(view['counts']['sources'],{'review':0,'short_term':1,'seat':1,'etf':1})
         event=view['items'][0]['event']
         change_state(event['id'],StateInput(date=self.now.date(),action='read'),self.session)
-        updated=self.service().get(self.session)
+        updated=self.notification_service().get(self.session)
         self.assertEqual(updated['counts']['unread'],2)
-        row=next(item for item in self.service().get(self.session,state='processed')['items'] if item['event']['id']==event['id'])
+        row=next(item for item in self.notification_service().get(self.session,state='processed')['items'] if item['event']['id']==event['id'])
         self.assertEqual(row['state'],'read')
 
     def test_old_read_does_not_suppress_upgraded_event_or_new_cycle(self):
         self.signal()
-        old=self.service().get(self.session)['items'][0]['event']
+        old=self.notification_service().get(self.session)['items'][0]['event']
         change_state(old['id'],StateInput(date=self.now.date(),action='read'),self.session)
         self.signal(level=2)
-        view=self.service().get(self.session)
+        view=self.notification_service().get(self.session)
         self.assertEqual(view['counts']['unread'],1);self.assertEqual(view['items'][0]['priority'],2)
         self.assertEqual(view['counts']['total'],1)
 
@@ -150,18 +150,18 @@ class NotificationTests(unittest.TestCase):
         from app.models import ShortTermEvent
         row=self.session.exec(select(ShortTermEvent).where(ShortTermEvent.kind=='cooled')).first()
         row.notify_after=(self.now+timedelta(minutes=5)).replace(tzinfo=None);self.session.add(row);self.session.commit()
-        view=self.service().get(self.session)
+        view=self.notification_service().get(self.session)
         self.assertEqual(view['counts']['unread'],0);self.assertEqual(view['counts']['total'],2)
 
     def test_future_read_state_cannot_hide_historical_notification(self):
-        self.signal();event=self.service().get(self.session)['items'][0]['event']
+        self.signal();event=self.notification_service().get(self.session)['items'][0]['event']
         self.session.add(ShortTermEventState(event_key=event['key'],cycle=event['cycle'],level=1,action='read',effective_date=self.now.date()+timedelta(days=1)));self.session.commit()
-        self.assertEqual(self.service().get(self.session)['counts']['unread'],1)
+        self.assertEqual(self.notification_service().get(self.session)['counts']['unread'],1)
 
     def test_filters_pagination_holdings_order_and_evidence_links(self):
         self.stock();self.trade()
         for code in ('000001','000002','600519'):self.signal(code=code)
-        service=self.service();view=service.get(self.session,page_size=1)
+        service=self.notification_service();view=service.get(self.session,page_size=1)
         self.assertEqual(view['items'][0]['code'],'600519');self.assertEqual(view['pages'],3)
         held=service.get(self.session,holdings_only=True,page=99)
         self.assertEqual(held['total'],1);self.assertEqual(held['page'],1)
@@ -175,7 +175,7 @@ class NotificationTests(unittest.TestCase):
     def test_real_review_reminders_reuse_acknowledgement_and_snooze(self):
         self.stock();self.trade()
         self.session.add(ReviewObservation(stock_code='600519',observation_date=self.now.date(),deadline=self.now.date(),reason='reason',criterion='criterion'));self.session.commit()
-        service=self.service(real=True);before=service.get(self.session)
+        service=self.notification_service(real=True);before=service.get(self.session)
         self.assertGreater(before['counts']['sources']['review'],0)
         reminder=before['items'][0]['review']
         self.session.add(ReviewReminderState(reminder_key=reminder['key'],effective_date=self.now.date(),snooze_until=None));self.session.commit()
@@ -186,7 +186,7 @@ class NotificationTests(unittest.TestCase):
 
     def test_exact_event_link_keeps_saved_version_and_rejects_wrong_day(self):
         from fastapi import HTTPException
-        self.signal();old=self.service().get(self.session)['items'][0]['event']
+        self.signal();old=self.notification_service().get(self.session)['items'][0]['event']
         self.signal(level=2)
         result=saved_event(old['id'],self.now.date(),self.session)
         self.assertFalse(result['is_latest']);self.assertEqual(result['event']['level'],1)
@@ -195,11 +195,11 @@ class NotificationTests(unittest.TestCase):
     def test_reads_never_call_ai_or_market_source_or_write_states(self):
         self.signal();self.stock();self.trade()
         with patch('app.services.tushare_client.requests.post') as network:
-            self.service(real=True).get(self.session)
+            self.notification_service(real=True).get(self.session)
         network.assert_not_called()
         self.assertFalse(self.session.exec(select(ShortTermEventState)).all())
         self.assertFalse(list(self.store.directory.glob('minute-budget*')))
-        with self.assertRaises(ValueError):self.service().get(self.session,self.now.date()+timedelta(days=1))
+        with self.assertRaises(ValueError):self.notification_service().get(self.session,self.now.date()+timedelta(days=1))
 
 
 if __name__=='__main__':unittest.main()

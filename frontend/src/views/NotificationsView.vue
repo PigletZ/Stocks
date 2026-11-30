@@ -15,7 +15,7 @@
         <p v-if="!data.items.length" class="empty">当前筛选下没有提醒。{{ data.note }}</p>
         <div class="items"><article v-for="item in data.items" :key="item.key" class="notification" :class="{important:item.priority===2,read:!item.unread}">
           <div class="item-heading"><div class="chips"><span>{{ sourceLabel(item.source) }}</span><span v-if="item.holding" class="holding">关联持仓 · {{ item.holding.quantity.toLocaleString() }} 股</span><span>{{ stateLabel(item.state) }}</span></div><time>{{ item.date }}</time></div>
-          <h3>{{ item.name || item.code }}<small v-if="item.code"> {{ item.code }}</small><span v-if="item.name||item.code"> · </span>{{ item.title }}</h3><p>{{ item.message }}</p>
+          <h3><span v-if="item.review">{{ item.name || item.code }} · </span>{{ item.title }}<small v-if="item.code"> {{ item.code }}</small></h3><p>{{ item.message }}</p>
           <p v-if="item.event" class="values">触发值 <b>{{ value(item.event.snapshot.actual) }}{{ item.event.snapshot.unit }}</b><span>比较基准 {{ value(item.event.snapshot.baseline) }}{{ item.event.snapshot.unit }}</span></p>
           <p v-if="item.review" class="meta">原定验证期限 {{ item.review.deadline }}<span v-if="item.review.snooze_until"> · 暂缓至 {{ item.review.snooze_until }}</span></p>
           <p v-if="item.event" class="meta">依据 {{ time(item.event.snapshot.observed_at) }} · 实际记录 {{ time(item.recorded_at) }}</p>
@@ -60,7 +60,7 @@ async function mark(item:NotificationItem,action:'read'|'ignore'|'snooze'|'reset
     notice.value='处理状态已保存，并与原模块同步。';await refresh()
   }catch(e){if(!disposed&&scope===route.fullPath)error.value=message(e,'处理结果尚未确认，请刷新核对。')}finally{if(!disposed)working.value=''}
 }
-async function saveScope(){if(!data.value||saving.value)return;saving.value=true;error.value='';notice.value='';try{const result=await saveHoldingMonitor(includeHoldings.value);if(disposed)return;includeHoldings.value=result.include_holdings;data.value.monitor.settings=result;notice.value='持仓联动范围已保存，下次后台扫描生效。';await refresh()}catch(e){if(!disposed)error.value=message(e,'范围保存结果未确认，请刷新核对。')}finally{if(!disposed)saving.value=false}}
+async function saveScope(){if(!data.value||saving.value)return;saving.value=true;error.value='';notice.value='';try{const result=await saveHoldingMonitor(includeHoldings.value);if(disposed||!data.value)return;includeHoldings.value=result.include_holdings;data.value.monitor.settings=result;notice.value='持仓联动范围已保存，下次后台扫描生效。';await refresh()}catch(e){if(!disposed)error.value=message(e,'范围保存结果未确认，请刷新核对。')}finally{if(!disposed)saving.value=false}}
 function sourceLabel(value:string){return sources.find(row=>row.value===value)?.label||value}
 function stateLabel(value:string){return ({unread:'未处理',read:'已读',ignored:'本轮忽略',snoozed:'已暂缓',resolved:'条件解除',cooling:'冷却中'} as Record<string,string>)[value]||value}
 function value(text:string){const number=Number(text);return text&&Number.isFinite(number)?number.toLocaleString('zh-CN',{maximumFractionDigits:2}):text||'—'}
