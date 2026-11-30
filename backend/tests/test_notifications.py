@@ -67,6 +67,35 @@ class NotificationTests(unittest.TestCase):
             view=list_watchlist_groups(self.session)
         self.assertIsNone(view[0]['stocks'][0]['position'])
 
+    def test_latest_quote_date_fetches_bounded_rows_for_large_history(self):
+        import sqlite3
+        from sqlmodel import SQLModel,Session,create_engine
+        from app.routers.watchlist import _get_latest_trade_date
+        fetched=[]
+        class Cursor(sqlite3.Cursor):
+            def fetchall(self):
+                rows=super().fetchall();fetched.append(len(rows));return rows
+            def fetchone(self):
+                row=super().fetchone();fetched.append(int(row is not None));return row
+            def fetchmany(self,size=None):
+                rows=super().fetchmany() if size is None else super().fetchmany(size)
+                fetched.append(len(rows));return rows
+        class Connection(sqlite3.Connection):
+            def cursor(self,*args,**kwargs):return super().cursor(factory=Cursor)
+        connection=sqlite3.connect(':memory:',factory=Connection)
+        engine=create_engine('sqlite://',creator=lambda:connection)
+        self.addCleanup(engine.dispose)
+        SQLModel.metadata.create_all(engine)
+        with Session(engine) as session:
+            self.assertIsNone(_get_latest_trade_date(session))
+        connection.executemany('INSERT INTO stockdailyquote (stock_code,trade_date,updated_at) VALUES (?,?,?)',
+            [(f'600{index:03d}','2026-11-18','2026-11-18') for index in range(1000)]
+            +[('600519','2026-11-19','2026-11-19')])
+        connection.commit();fetched.clear()
+        with Session(engine) as session:
+            self.assertEqual(_get_latest_trade_date(session),self.now.date())
+        self.assertLessEqual(sum(fetched),1,'Finding the latest date must not materialize historical quote rows')
+
     def test_historical_positions_use_shanghai_cutoff_and_exclude_manual(self):
         day=self.now.date()-timedelta(days=1)
         self.trade(at=datetime.combine(day,datetime.min.time()))

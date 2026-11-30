@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlmodel import Session, select
+from sqlalchemy import func
 from typing import List, Optional
 from datetime import date, datetime
 
@@ -27,10 +28,7 @@ def _get_or_create_default_group(session: Session) -> WatchlistGroup:
 
 
 def _get_latest_trade_date(session: Session) -> Optional[date]:
-    quote = session.exec(
-        select(StockDailyQuote).order_by(StockDailyQuote.trade_date.desc())
-    ).first()
-    return quote.trade_date if quote else None
+    return session.exec(select(func.max(StockDailyQuote.trade_date))).one()
 
 
 def _quote_to_dict(quote: Optional[StockDailyQuote]) -> dict:
