@@ -16,7 +16,7 @@
     <div v-if="data?.items.length" class="table-scroll"><table><thead><tr><th>发现时间 / 数据日期</th><th>数据与对象</th><th>变化概览</th><th>操作</th></tr></thead><tbody><tr v-for="row in data.items" :key="row.id" :class="{selected:selectedId===row.id}"><td>{{ time(row.captured_at) }}<small>所属 {{ row.business_date }}</small></td><td>{{ row.source_label }}<small>{{ row.subject }}</small></td><td><b>{{ row.changed_fields }} 个字段</b><small v-for="change in row.changes" :key="change.field">{{ change.label }}：{{ value(change.before) }} → {{ value(change.after) }}</small><small v-if="row.changed_fields>row.changes.length">其余字段见详情</small></td><td><button :aria-expanded="selectedId===row.id" @click="open(row.id)">查看变化与关联</button></td></tr></tbody></table></div>
     <div v-if="data?.total" class="pagination"><button :disabled="loading || page<=1" @click="load(page-1)">上一页</button><span>{{ page }} / {{ Math.max(1,Math.ceil(data.total/data.page_size)) }}</span><button :disabled="loading || page*data.page_size>=data.total" @click="load(page+1)">下一页</button></div>
     <p v-if="detailLoading" role="status">正在读取原始修订及关联记录…</p><p v-if="detailError" class="error" role="alert">{{ detailError }}</p>
-    <section v-if="detail" class="revision-detail">
+    <section v-if="detail" ref="detailPanel" class="revision-detail">
       <header><div><h3>{{ detail.source_label }} · {{ detail.subject }} · {{ detail.business_date }}</h3><p>发现于 {{ time(detail.captured_at) }}；这是本地发现时间，不冒充上游公告或更正时间。</p></div><button @click="close">收起详情</button></header>
       <p class="impact">{{ detail.impact }}</p>
       <div class="table-scroll"><table><thead><tr><th>字段</th><th>原值</th><th>新值</th></tr></thead><tbody><tr v-for="change in detail.changes" :key="change.field"><td>{{ change.label }}<small>{{ change.field }} · {{ change.kind==='added'?'新增字段':change.kind==='removed'?'移除字段':'字段更改' }}</small></td><td>{{ value(change.before) }}</td><td>{{ value(change.after) }}</td></tr></tbody></table></div>
@@ -27,16 +27,17 @@
   </section>
 </template>
 <script setup lang="ts">
-import { onMounted,onUnmounted,ref } from 'vue'
+import { nextTick,onMounted,onUnmounted,ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { fetchDataRevisions,fetchDataRevision,type DataRevisionList,type DataRevisionDetail } from '../../api/client'
 import { createLatestLoader } from '../../utils/latestLoader'
 const route=useRoute(),today=new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Shanghai'})
 const asOf=ref(today),days=ref(30),source=ref(typeof route.query.source==='string'?route.query.source:''),subject=ref(typeof route.query.subject==='string'?route.query.subject:''),businessDate=ref(''),page=ref(1)
 const data=ref<DataRevisionList|null>(null),detail=ref<DataRevisionDetail|null>(null),selectedId=ref(0),loading=ref(false),detailLoading=ref(false),error=ref(''),detailError=ref('')
+const detailPanel=ref<HTMLElement|null>(null)
 const message=(e:any)=>typeof e?.response?.data?.detail==='string'?e.response.data.detail:'暂未读取成功，请重试。'
 const listLoader=createLatestLoader<DataRevisionList>({pending:value=>loading.value=value,resolve:value=>{data.value=value;page.value=value.page},reject:e=>{data.value=null;error.value=message(e)}})
-const detailLoader=createLatestLoader<DataRevisionDetail>({pending:value=>detailLoading.value=value,resolve:value=>detail.value=value,reject:e=>detailError.value=message(e)})
+const detailLoader=createLatestLoader<DataRevisionDetail>({pending:value=>detailLoading.value=value,resolve:value=>{detail.value=value;nextTick(()=>detailPanel.value?.scrollIntoView({block:'start'}))},reject:e=>detailError.value=message(e)})
 function close(){detailLoader.cancel();detail.value=null;selectedId.value=0;detailError.value=''}
 async function load(next=1){close();error.value='';await listLoader.load(signal=>fetchDataRevisions({as_of:asOf.value,days:days.value,source:source.value||undefined,subject:subject.value||undefined,business_date:businessDate.value||undefined,page:next},signal))}
 async function open(id:number){close();selectedId.value=id;await detailLoader.load(signal=>fetchDataRevision(id,asOf.value,signal))}

@@ -8,6 +8,7 @@ from sqlmodel import select
 from ..models import (DataRevision, EtfDailyQuote, FinIncome, FinBalance, FinCashflow,
     StockDailyQuote, StockAdjustmentFactor, MarketDailyStat, IndexDaily,
     ReviewObservation, ShortTermEvent)
+from .financial_fields import FIELD_MAPS
 
 SH = timezone(timedelta(hours=8))
 SOURCES = {'stock_quotes':'股票日线', 'stock_factors':'股票复权因子', 'etf_quotes':'ETF 日线',
@@ -70,7 +71,11 @@ def install_triggers(engine):
 def changes(row):
     before, after = json.loads(row.before_json), json.loads(row.after_json)
     keys = sorted(set(before) | set(after))
-    return [{'field':key,'label':('成交额（千元，源单位）' if row.source=='etf_quotes' and key=='amount' else LABELS.get(key,key)),'before':before.get(key),'after':after.get(key),
+    def label(key):
+        if key=='amount' and row.source in ('etf_quotes','index'):return '成交额（千元，源单位）'
+        if row.source=='index' and key in ('open','high','low','close','change'):return {'open':'开盘点位','high':'最高点位','low':'最低点位','close':'收盘点位','change':'涨跌点数'}[key]
+        return LABELS.get(key) or FIELD_MAPS.get(row.source.removeprefix('financial_'),{}).get(key,key)
+    return [{'field':key,'label':label(key),'before':before.get(key),'after':after.get(key),
         'kind':'added' if key not in before else 'removed' if key not in after else 'changed'}
         for key in keys if key not in before or key not in after or before[key] != after[key]]
 
