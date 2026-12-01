@@ -21,7 +21,7 @@ api.interceptors.request.use((config) => {
 api.interceptors.response.use(
   (res) => {
     if (res.config.method && ['post','put','delete'].includes(res.config.method.toLowerCase()) &&
-        /^\/(review|short-term|journal|watchlist)(\/|$)/.test(res.config.url || '')) {
+        /^\/(review|short-term|journal|watchlist|notifications\/revisions)(\/|$)/.test(res.config.url || '')) {
       window.dispatchEvent(new Event('stocks:notifications-changed'))
     }
     return res
