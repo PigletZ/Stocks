@@ -9,6 +9,7 @@ from .short_term import SH, event_view, monitoring_scope, preferences
 from .runtime_state import utc_now
 from .notification_groups import groups
 from .signal_feedback import latest as latest_feedback
+from .etf_service import EtfService
 
 SOURCES = ('review', 'short_term', 'seat', 'etf')
 
@@ -27,11 +28,12 @@ def event_rows(session, start, day, now):
 
 
 class NotificationService:
-    def __init__(self, now=None, assistant=None):
+    def __init__(self, now=None, assistant=None, calendar=None):
         self.now = utc(now or utc_now())
         self.assistant = assistant or ReviewAssistant()
+        self.calendar = calendar or EtfService().cached_trade_dates
 
-    def get(self, session, day=None, days=30, source='all', state='unread', holdings_only=False, page=1, page_size=20, grouped=False):
+    def get(self, session, day=None, days=30, source='all', state='unread', holdings_only=False, page=1, page_size=20, grouped=False, focus='all'):
         day = day or self.now.astimezone(SH).date()
         if day > self.now.astimezone(SH).date():raise ValueError('不能读取未来日期的提醒')
         start = day-timedelta(days=days-1)
@@ -64,6 +66,14 @@ class NotificationService:
                 'state':('snoozed' if row['snooze_until'] else 'read') if row['hidden'] else 'unread',
                 'holding':held.get(row['code']),'recorded_at':None,'link':link,'evidence_link':link,
                 'event':None,'review':row,'feedback':None})
+        all_unread=sum(row['unread'] for row in items)
+        recent=[];calendar_known=False
+        if focus=='recent':
+            calendar=self.calendar(day-timedelta(days=60),day)
+            if calendar:
+                recent=sorted(set(value for value in calendar[0] if value<=day))[-3:]
+                calendar_known=len(recent)==3
+            if calendar_known:items=[row for row in items if row['source']=='review' or row['date'] in {str(value) for value in recent}]
         unread_groups=groups([row for row in items if row['unread']])
         counts = {'unread':sum(item['unread'] for item in items), 'total':len(items),
             'holdings_unread':sum(item['unread'] and bool(item['holding']) for item in items),
@@ -83,6 +93,8 @@ class NotificationService:
             'items':[] if grouped else displayed[(page-1)*page_size:page*page_size],
             'groups':displayed[(page-1)*page_size:page*page_size] if grouped else [],'grouped':grouped,
             'record_total':len(visible),'total':total,'page':page,'pages':pages,
+            'focus':{'requested':focus,'applied':focus=='recent' and calendar_known,'dates':[str(value) for value in recent],
+                'all_unread':all_unread,'older_unread':all_unread-counts['unread']},
             'holdings':{key:value for key,value in holdings.items() if key!='positions'},
             'monitor':{'settings':config.model_dump(mode='json'),'pool':len(scope['codes']),
                 'holdings_monitored':sum(code in monitored for code in scope['holdings']),

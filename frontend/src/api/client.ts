@@ -1301,11 +1301,12 @@ export interface NotificationPage {
   monitor:{settings:ShortTermSettings;pool:number;holdings_monitored:number;holdings_outside_limit:number}
   coverage:{event_dates:string[];review_scope_count:number};note:string
   groups:NotificationGroup[];grouped:boolean;record_total:number
+  focus:{requested:'all'|'recent';applied:boolean;dates:string[];all_unread:number;older_unread:number}
 }
-export async function fetchNotifications(params:{date:string;days:number;source:string;state:string;holdings_only:boolean;page:number;grouped?:boolean},signal?:AbortSignal):Promise<NotificationPage>{
+export async function fetchNotifications(params:{date:string;days:number;source:string;state:string;holdings_only:boolean;page:number;grouped?:boolean;focus?:string},signal?:AbortSignal):Promise<NotificationPage>{
   return (await api.get('/notifications',{params,signal})).data
 }
-export async function fetchNotificationSummary(signal?:AbortSignal):Promise<{date:string;window_start:string;counts:NotificationCounts}>{
+export async function fetchNotificationSummary(signal?:AbortSignal):Promise<{date:string;window_start:string;counts:NotificationCounts;focus:NotificationPage['focus']}>{
   return (await api.get('/notifications/summary',{signal})).data
 }
 export interface SignalFeedback {id:number;event_id:number;rating:'useful'|'noise'|'incorrect'|'clear';comment:string;date:string;created_at:string}

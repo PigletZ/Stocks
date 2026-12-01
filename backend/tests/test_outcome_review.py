@@ -82,6 +82,26 @@ class OutcomeTests(unittest.TestCase):
         self.assertEqual(sum(row['records'] for row in view['groups']),2)
         self.assertFalse(self.notifications().get(self.session,source='etf',grouped=True)['groups'])
 
+    def test_recent_focus_retains_all_review_tasks_and_preserves_old_records(self):
+        self.signal();self.signal(date(2026,11,18));self.signal(date(2026,11,19))
+        assistant=Mock();assistant.dashboard.return_value={'scope_count':1,'reminders':[{'key':'old-task','kind':'due',
+            'level':'attention','title':'due','message':'due','observation_id':1,'code':'600519','name':'fixture',
+            'deadline':'2026-11-01','hidden':False,'snooze_until':None}]}
+        service=NotificationService(self.now,assistant,self.calendar)
+        view=service.get(self.session,grouped=True,focus='recent')
+        self.assertTrue(view['focus']['applied']);self.assertEqual(view['focus']['dates'],['2026-11-17','2026-11-18','2026-11-19'])
+        self.assertEqual(view['focus']['older_unread'],1);self.assertEqual(view['counts']['unread'],3)
+        self.assertEqual(view['counts']['sources']['review'],1)
+        self.assertEqual(service.get(self.session,focus='all')['counts']['unread'],4)
+        self.assertFalse(self.session.exec(select(ShortTermEventState)).all())
+
+    def test_recent_focus_with_unknown_calendar_shows_full_window(self):
+        self.signal()
+        service=self.notifications();service.calendar=lambda *args:None
+        view=service.get(self.session,focus='recent')
+        self.assertFalse(view['focus']['applied']);self.assertEqual(view['counts']['unread'],1)
+        self.assertEqual(view['focus']['older_unread'],0)
+
     def test_returns_use_exact_trading_days_and_corresponding_adjustment_factors(self):
         self.signal();self.prices()
         view=self.outcomes().get(self.session,self.now.date())
