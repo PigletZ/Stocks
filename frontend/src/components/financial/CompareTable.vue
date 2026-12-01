@@ -1,12 +1,13 @@
 <template>
   <div class="compare-table panel">
     <div class="ct-header">
-      <h3>指标对比</h3>
+      <h3>指标对比 · {{ basis === 'quarter' ? '单季' : '累计' }}</h3>
       <div class="ct-period">
         <label>报告期</label>
         <span>{{ period }}</span>
       </div>
     </div>
+    <p class="basis-note">金额单位为亿元；比例按百分比显示。{{ basis === 'quarter' ? '周转率为单季值，缺少季度期初余额时留空；不计算单季年化 ROE。' : '周转率为年内累计值；ROE 按期末净资产简单年化。' }}</p>
     <div class="ct-scroll">
       <table>
         <thead>
@@ -43,13 +44,13 @@ import { computed, ref } from 'vue'
 import type { FinMetrics, FinStockCompare } from '../../api/client'
 
 interface MetricDef {
-  key: Exclude<keyof FinMetrics, 'net_profit_state'>
+  key: Exclude<keyof FinMetrics, 'net_profit_state' | 'net_profit_qoq_state' | 'data_notes'>
   label: string
   format: 'pct' | 'yi' | 'times' | 'ratio'
   lowerBetter?: boolean
 }
 
-const props = defineProps<{ stocks: FinStockCompare[]; period: string }>()
+const props = defineProps<{ stocks: FinStockCompare[]; period: string; basis: 'quarter' | 'cumulative' }>()
 
 const groups: { name: string; metrics: MetricDef[] }[] = [
   {
@@ -147,6 +148,7 @@ function cellClass(m: MetricDef, idx: number): string {
 </script>
 
 <style scoped>
+.basis-note { color:#9ca3af; font-size:12px; line-height:1.8; }.panel { min-width:0; }
 .panel {
   background: #111827;
   border: 1px solid #1f2937;

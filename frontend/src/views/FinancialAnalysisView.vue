@@ -24,17 +24,20 @@
         <p v-if="result.warnings?.length" class="cache-notice" role="status">{{ result.warnings.join('；') }}</p>
         <section class="period-bar">
           <label>统一报告期 <select v-model="selectedPeriod"><option v-for="p in periods" :key="p" :value="p">{{ p }}</option></select></label>
-          <span>收入、利润及现金流为年初至报告期末累计值；负债为期末值。</span>
+          <label>经营口径 <select v-model="basis" aria-label="经营口径"><option value="quarter">单季 · 看最近变化</option><option value="cumulative">累计 · 看年内表现</option></select></label>
+          <span>{{ basis === 'quarter' ? '仅拆分收入、利润及现金流；负债仍为期末值，单季 ROE 不年化。' : '收入、利润及现金流为年初至报告期末累计值；负债为期末值。' }}</span>
           <span v-if="!commonPeriods.length">所选股票没有共同报告期，缺失项留空。</span>
         </section>
+        <p class="method-note">单季按同年累计报表相减，一季报直接使用；同比对齐去年同季，环比对齐上一季度。数据采用当前缓存的披露版本，历史报告期不代表当时已知信息，未核验跨期重述差异。</p>
         <!-- ① 财务体检卡 -->
         <section class="cards-row">
-          <HealthCard v-for="s in selectedStocks" :key="s.code" :stock="s" />
+          <HealthCard v-for="s in selectedStocks" :key="s.code" :stock="s" :basis="basis" :quarter="s.quarter_metrics?.[selectedPeriod]" />
         </section>
+        <PeerComparison :stocks="selectedStocks" :period="selectedPeriod" :basis="basis" />
 
         <!-- ② 多股对比 -->
-        <FinancialTrend :stocks="result.stocks" :period="selectedPeriod" />
-        <section class="compare-grid"><CompareTable :stocks="selectedStocks" :period="selectedPeriod" /></section>
+        <FinancialTrend :stocks="selectedStocks" :period="selectedPeriod" :basis="basis" />
+        <section class="compare-grid"><CompareTable :stocks="selectedStocks" :period="selectedPeriod" :basis="basis" /></section>
         <details v-if="selectedStocks.length >= 2" class="detail-panel" @toggle="radarOpen = ($event.target as HTMLDetailsElement).open"><summary>深入对比 · 相对雷达图</summary><p>按当前所选股票归一化，非财务评分；更换股票会改变图形。缺少维度的股票不绘制。</p><RadarChart v-if="radarOpen" :radar="selectedRadar" /></details>
 
         <!-- ③ 报表原文查看器 -->
@@ -53,6 +56,7 @@ import { computed, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import StockPicker from '../components/financial/StockPicker.vue'
 import HealthCard from '../components/financial/HealthCard.vue'
+import PeerComparison from '../components/financial/PeerComparison.vue'
 import CompareTable from '../components/financial/CompareTable.vue'
 import RadarChart from '../components/financial/RadarChart.vue'
 import FinancialTrend from '../components/financial/FinancialTrend.vue'
@@ -74,10 +78,17 @@ const result = ref<FinCompareResult | null>(null)
 const selectedPeriod = ref('')
 const radarOpen = ref(false)
 const statementsOpen = ref(false)
+const basis = ref<'quarter' | 'cumulative'>(route.query.basis === 'cumulative' ? 'cumulative' : 'quarter')
+watch(basis, value => router.replace({ query: { ...route.query, basis: value } }))
+watch(() => route.query.basis, value => { basis.value = value === 'cumulative' ? 'cumulative' : 'quarter' })
 const periods = computed(() => [...new Set(result.value?.stocks.flatMap(s => s.periods) || [])].sort().reverse())
 const commonPeriods = computed(() => periods.value.filter(p => result.value?.stocks.every(s => s.periods.includes(p))))
 watch(result, () => { selectedPeriod.value = commonPeriods.value[0] || periods.value[0] || '' })
-const selectedStocks = computed(() => (result.value?.stocks || []).map(s => ({ ...s, periods: [selectedPeriod.value], card: { period: selectedPeriod.value, ...s.metrics[selectedPeriod.value] }, tags: s.tags_by_period?.[selectedPeriod.value] || [] })))
+const selectedStocks = computed(() => (result.value?.stocks || []).map(s => {
+  const metrics = (basis.value === 'quarter' ? s.quarter_metrics : s.metrics) || {}
+  const tags = (basis.value === 'quarter' ? s.quarter_tags_by_period : s.tags_by_period) || {}
+  return { ...s, metrics, card: { period: selectedPeriod.value, ...metrics[selectedPeriod.value] }, tags: tags[selectedPeriod.value] || [] }
+}))
 const selectedRadar = computed(() => {
   const groups = [{ name: '盈利能力', keys: ['gross_margin','net_margin','roe_annualized'] }, { name: '成长能力', keys: ['revenue_yoy','net_profit_yoy'] }, { name: '偿债能力', keys: ['debt_ratio','current_ratio'] }, { name: '现金流质量', keys: ['ncf_ratio'] }, { name: '运营效率', keys: ['inv_turnover','ar_turnover','asset_turnover'] }]
   const values = selectedStocks.value.map(s => s.card as Record<string, unknown>)
@@ -108,7 +119,7 @@ async function analyze() {
   const seq = ++reqSeq
   const codes = picked.value.map((s) => s.code)
   // 同步 URL，便于刷新/分享保留状态
-  router.replace({ query: codes.length ? { codes: codes.join(',') } : {} })
+  router.replace({ query: { ...route.query, codes: codes.length ? codes.join(',') : undefined, basis: basis.value } })
   if (!codes.length) {
     loading.value = false
     result.value = null
@@ -169,8 +180,10 @@ onUnmounted(() => { disposed = true; reqSeq++; controller?.abort() })
 .cache-notice { margin:12px 0; padding:10px 14px; background:#2d2617; border-left:3px solid #fbbf24; color:#fcd34d; font-size:12px; line-height:1.7; }
 .period-bar { display:flex; flex-wrap:wrap; align-items:center; gap:14px; padding:16px 20px; border:1px solid #253045; border-radius:10px; color:#9ca3af; font-size:12px; background:#111827; }
 .period-bar select { background:#1f2937; color:#e5e7eb; padding:7px; border:1px solid #374151; border-radius:6px; margin-left:8px; }
+.method-note { margin:0; color:#94a3b8; font-size:12px; line-height:1.8; }
 .detail-panel { background:#111827; border:1px solid #253045; border-radius:10px; padding:18px; color:#d1d5db; }.detail-panel summary { cursor:pointer; font-size:14px; }.detail-panel p { color:#9ca3af; font-size:12px; }
 .financial-view {
+  min-width: 0;
   padding: 20px 24px;
   display: flex;
   flex-direction: column;
@@ -241,7 +254,7 @@ onUnmounted(() => { disposed = true; reqSeq++; controller?.abort() })
 
 .compare-grid {
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0,1fr);
   gap: 12px;
 }
 

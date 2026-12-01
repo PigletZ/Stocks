@@ -10,11 +10,14 @@ import json
 import logging
 import time
 from datetime import date, datetime
+from statistics import median
+from types import SimpleNamespace
 from typing import Dict, List, Optional, Tuple
 
 import pandas as pd
 from .tushare_client import TushareClient
 from sqlmodel import Session, select
+from sqlalchemy import case, func
 
 from ..config import settings
 from ..models import FinBalance, FinCashflow, FinIncome, Stock
@@ -124,11 +127,15 @@ class FinancialService:
         df = df[df["_end"].notna()]
         result = []
         for end, grp in df.groupby("_end"):
-            cand = grp
-            if "report_type" in grp.columns:
-                merged = grp[pd.to_numeric(grp["report_type"], errors="coerce") == 1]
-                if not merged.empty:
-                    cand = merged
+            # 单季、母公司及调整前报表不能冒充累计合并报表。
+            if "report_type" not in grp.columns:
+                continue
+            types = pd.to_numeric(grp["report_type"], errors="coerce")
+            cand = grp[types == 1]
+            if cand.empty:
+                cand = grp[types == 4]
+            if cand.empty:
+                continue
             if "_fann" in cand.columns and cand["_fann"].notna().any():
                 cand = cand.sort_values("_fann", na_position="first")
             row = cand.iloc[-1]
@@ -250,6 +257,7 @@ class FinancialService:
             need_refresh = any(row is None for row in cached) or any(
                 latest["f_ann_date"] and (row.f_ann_date is None or latest["f_ann_date"] > row.f_ann_date)
                 for row in cached if row is not None)
+            need_refresh = need_refresh or any(not self._is_cumulative(row) for row in cached if row is not None)
             if need_refresh:
                 counts = self.refresh_stock(code, session, strict=strict)
                 if any(counts.values()):
@@ -268,7 +276,7 @@ class FinancialService:
 
     @staticmethod
     def _safe_div(a: Optional[float], b: Optional[float]) -> Optional[float]:
-        if a is None or b is None or b == 0:
+        if a is None or b is None or b <= 0:
             return None
         return a / b
 
@@ -306,25 +314,72 @@ class FinancialService:
         """累计值年化系数：Q1×4，中报×2，Q3×4/3，年报×1"""
         return {3: 4.0, 6: 2.0, 9: 4.0 / 3.0, 12: 1.0}.get(end.month, 1.0)
 
+    @staticmethod
+    def _report_type(row):
+        if row is None:
+            return None
+        try:
+            value = getattr(row, "report_type", None)
+            if value is None:
+                value = json.loads(row.data_json or "{}").get("report_type")
+            return float(value)
+        except (ValueError, TypeError, AttributeError):
+            return None
+
+    @classmethod
+    def _is_cumulative(cls, row):
+        return cls._report_type(row) in (1, 4)
+
+    @staticmethod
+    def _previous_quarter(end):
+        return {3: date(end.year - 1, 12, 31), 6: date(end.year, 3, 31),
+                9: date(end.year, 6, 30), 12: date(end.year, 9, 30)}.get(end.month)
+
+    def _flows(self, rows, end, fields, basis):
+        row = rows.get(end)
+        if row is None:
+            return None, "缺少本期报表"
+        if not self._is_cumulative(row):
+            return None, "无法确认累计合并报表口径"
+        if end not in (date(end.year, 3, 31), date(end.year, 6, 30), date(end.year, 9, 30), date(end.year, 12, 31)):
+            return None, "报告期不是标准季末"
+        if basis == "cumulative" or end.month == 3:
+            return row, None
+        previous_end = self._previous_quarter(end)
+        previous = rows.get(previous_end)
+        if previous is None:
+            return None, "缺少 %s 累计报表，无法拆分单季" % previous_end.isoformat()
+        if not self._is_cumulative(previous):
+            return None, "前一期无法确认累计合并口径，无法拆分单季"
+        values = {}
+        for field in fields:
+            current, before = getattr(row, field, None), getattr(previous, field, None)
+            values[field] = current - before if current is not None and before is not None else None
+        return SimpleNamespace(**values), None
+
     def _build_metrics(
         self,
         income: Dict[date, FinIncome],
         balance: Dict[date, FinBalance],
         cashflow: Dict[date, FinCashflow],
         display_periods: List[date],
+        basis: str = "cumulative",
     ) -> Dict[str, dict]:
         """按展示期计算派生指标，{报告期字符串: 指标dict}"""
         result = {}
         for end in display_periods:
-            inc = income.get(end)
-            bal = balance.get(end)
-            cf = cashflow.get(end)
-            if inc is None and bal is None and cf is None:
+            if end not in income and end not in balance and end not in cashflow:
                 continue
+            inc, income_note = self._flows(income, end, COLUMN_FIELDS["income"], basis)
+            cf, cash_note = self._flows(cashflow, end, COLUMN_FIELDS["cashflow"], basis)
+            raw_bal = balance.get(end)
+            bal = raw_bal if self._is_cumulative(raw_bal) else None
             ly_end = date(end.year - 1, end.month, end.day)
-            inc_ly = income.get(ly_end)
-            bal_ly = balance.get(ly_end)
-            bal_py = balance.get(self._prev_year_end(end))  # 上年期末（期初）
+            inc_ly, ly_note = self._flows(income, ly_end, COLUMN_FIELDS["income"], basis)
+            opening_end = self._previous_quarter(end) if basis == "quarter" else self._prev_year_end(end)
+            bal_py = balance.get(opening_end)
+            if not self._is_cumulative(bal_py):
+                bal_py = None
 
             revenue = inc.revenue if inc else None
             total_revenue = inc.total_revenue if inc else None
@@ -340,7 +395,8 @@ class FinancialService:
             net_margin = self._safe_div(net_profit, total_revenue)
             roe = self._safe_div(net_profit, equity)
             factor = self._annualize_factor(end)
-            roe_ann = roe * factor if roe is not None else None
+            # 单季不做简单年化，避免季节性经营被放大为全年能力。
+            roe_ann = roe * factor if roe is not None and basis == "cumulative" else None
             debt_ratio = self._safe_div(bal.total_liab, bal.total_assets) if bal else None
             current_ratio = (
                 self._safe_div(bal.total_cur_assets, bal.total_cur_liab) if bal else None
@@ -350,7 +406,7 @@ class FinancialService:
             def _avg(cur_v, py_v):
                 if cur_v is None:
                     return None
-                return (cur_v + py_v) / 2 if py_v is not None else cur_v
+                return (cur_v + py_v) / 2 if py_v is not None else (None if basis == "quarter" else cur_v)
 
             inv_avg = _avg(bal.inventories if bal else None, bal_py.inventories if bal_py else None)
             ar_avg = _avg(
@@ -362,12 +418,22 @@ class FinancialService:
             if inc_ly and inc_ly.revenue and inc_ly.operate_cost is not None:
                 gm_ly = self._safe_div(inc_ly.revenue - inc_ly.operate_cost, inc_ly.revenue)
 
+            prev_inc, _ = self._flows(income, self._previous_quarter(end), COLUMN_FIELDS["income"], "quarter") if basis == "quarter" else (None, None)
+            prev_profit = prev_inc.n_income_attr_p if prev_inc else None
+            notes = [label + note for label, note in (("利润表：", income_note), ("现金流量表：", cash_note), ("去年同期利润表：", ly_note)) if note]
+            if raw_bal is None or bal is None:
+                notes.append("资产负债表：缺少可验证的本期期末合并报表")
+
             result[end.isoformat()] = {
                 "revenue": total_revenue,
                 "revenue_yoy": self._yoy(total_revenue, inc_ly.total_revenue if inc_ly else None),
                 "net_profit": net_profit,
                 "net_profit_yoy": self._yoy(net_profit, inc_ly.n_income_attr_p if inc_ly else None),
                 "net_profit_state": self._profit_state(net_profit, inc_ly.n_income_attr_p if inc_ly else None),
+                "revenue_qoq": self._yoy(total_revenue, prev_inc.total_revenue if prev_inc else None),
+                "net_profit_qoq": self._yoy(net_profit, prev_profit),
+                "net_profit_qoq_state": self._profit_state(net_profit, prev_profit),
+                "data_notes": notes,
                 "gross_margin": gross_margin,
                 "gross_margin_ly": gm_ly,
                 "net_margin": net_margin,
@@ -382,7 +448,7 @@ class FinancialService:
                 "asset_turnover": self._safe_div(total_revenue, ta_avg),
                 "goodwill_ratio": self._safe_div(
                     bal.goodwill if bal else None, equity
-                ) if bal and bal.goodwill else None,
+                ) if bal else None,
             }
         return result
 
@@ -505,6 +571,7 @@ class FinancialService:
             all_periods = sorted(set(income) | set(balance) | set(cashflow))
             display_periods = [p for p in all_periods if p >= DISPLAY_START]
             metrics = self._build_metrics(income, balance, cashflow, display_periods)
+            quarter_metrics = self._build_metrics(income, balance, cashflow, display_periods, basis="quarter")
             tags = self._build_tags(metrics, display_periods)
             latest_key = display_periods[-1].isoformat() if display_periods else None
             card = {"period": latest_key, **(metrics.get(latest_key) or {})}
@@ -514,14 +581,54 @@ class FinancialService:
                 "industry": stock.industry if stock else None,
                 "periods": [p.isoformat() for p in display_periods],
                 "metrics": metrics,
+                "quarter_metrics": quarter_metrics,
+                "quarter_tags_by_period": {p.isoformat(): self._build_tags(quarter_metrics, [d for d in display_periods if d <= p]) for p in display_periods},
                 "card": card,
                 "tags": tags,
                 "tags_by_period": {p.isoformat(): self._build_tags(metrics, [d for d in display_periods if d <= p]) for p in display_periods},
             })
             if latest_key and metrics.get(latest_key):
                 radar_input.append((code, stock.name if stock else code, metrics[latest_key]))
+        self._attach_peers(stocks_out, session)
         return {"stocks": stocks_out, "radar": self._build_radar(radar_input),
                 "warnings": [f"{code}：{message}" for code, message in self.refresh_warnings.items()]}
+
+    def _attach_peers(self, stocks_out, session):
+        """仅查询所选行业的必要利润表列，不补抓全行业、不把缓存样本当全行业。"""
+        industries = {s["industry"] for s in stocks_out if s["industry"]}
+        if not industries:
+            return
+        pool = session.exec(select(Stock).where(Stock.industry.in_(industries))).all()
+        codes = [s.code for s in pool]
+        periods = sorted({date.fromisoformat(p) for s in stocks_out for p in s["periods"]})
+        if not periods or not codes:
+            return
+        rows = session.exec(select(FinIncome.stock_code, FinIncome.end_date, FinIncome.total_revenue,
+            FinIncome.revenue, FinIncome.operate_cost, FinIncome.n_income_attr_p,
+            case((func.json_valid(FinIncome.data_json), func.json_extract(FinIncome.data_json, '$.report_type')), else_=None).label('report_type'))
+            .join(Stock, Stock.code == FinIncome.stock_code)
+            .where(Stock.industry.in_(industries), FinIncome.end_date <= periods[-1],
+                   FinIncome.end_date >= date(periods[0].year - 1, 1, 1))).all()
+        incomes = {}
+        for row in rows:
+            incomes.setdefault(row.stock_code, {})[row.end_date] = SimpleNamespace(**row._mapping, basic_eps=None)
+        metrics = ("revenue_yoy", "net_profit_yoy", "net_margin")
+        for basis, output_key in (("cumulative", "peers_by_period"), ("quarter", "quarter_peers_by_period")):
+            # 一次计算，再复用到同一行业内的多只所选股票。
+            samples = {code: self._build_metrics(data, {}, {}, periods, basis=basis) for code, data in incomes.items()}
+            for stock in stocks_out:
+                peers = [s for s in pool if s.industry == stock["industry"] and s.code != stock["code"]]
+                context = {}
+                for end in stock["periods"]:
+                    eligible = [s.code for s in peers if s.list_date is None or s.list_date.isoformat() <= end]
+                    cached = sum(self._is_cumulative(incomes.get(code, {}).get(date.fromisoformat(end))) for code in eligible)
+                    comparison = {}
+                    for key in metrics:
+                        values = [samples.get(code, {}).get(end, {}).get(key) for code in eligible]
+                        values = [value for value in values if value is not None]
+                        comparison[key] = {"samples": len(values), "median": median(values) if len(values) >= 5 else None}
+                    context[end] = {"industry": stock["industry"], "pool": len(eligible), "cached": cached, "metrics": comparison}
+                stock[output_key] = context
 
     def get_statements(self, code: str, stmt_type: str, session: Session) -> dict:
         """单股报表原文：全科目 × 展示期，附带同比。

@@ -717,6 +717,10 @@ export async function fetchStockDailyHistory(
 
 export interface FinMetrics {
   net_profit_state?: string
+  net_profit_qoq_state?: string
+  revenue_qoq?: number | null
+  net_profit_qoq?: number | null
+  data_notes?: string[]
   revenue?: number | null
   revenue_yoy?: number | null
   net_profit?: number | null
@@ -742,6 +746,10 @@ export interface FinTag {
 
 export interface FinStockCompare {
   tags_by_period?: Record<string, FinTag[]>
+  quarter_metrics?: Record<string, FinMetrics>
+  quarter_tags_by_period?: Record<string, FinTag[]>
+  peers_by_period?: Record<string, FinPeers>
+  quarter_peers_by_period?: Record<string, FinPeers>
   code: string
   name: string
   industry?: string | null
@@ -749,6 +757,13 @@ export interface FinStockCompare {
   metrics: Record<string, FinMetrics>
   card: FinMetrics & { period?: string | null }
   tags: FinTag[]
+}
+
+export interface FinPeers {
+  industry: string
+  pool: number
+  cached: number
+  metrics: Record<string, { samples: number; median: number | null }>
 }
 
 export interface FinRadarSeries {
