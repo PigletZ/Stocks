@@ -7,7 +7,7 @@
         <span>{{ period }}</span>
       </div>
     </div>
-    <p class="basis-note">金额单位为亿元；比例按百分比显示。{{ basis === 'quarter' ? '周转率为单季值，缺少季度期初余额时留空；不计算单季年化 ROE。' : '周转率为年内累计值；ROE 按期末净资产简单年化。' }}</p>
+    <p class="basis-note">金额单位为亿元；增长率和占比按百分比显示，倍数按原值显示。{{ basis === 'quarter' ? '周转率为单季值，缺少季度期初余额时留空；不计算单季年化 ROE。' : '周转率为年内累计值；ROE 按期末净资产简单年化。' }}</p>
     <div class="ct-scroll">
       <table>
         <thead>

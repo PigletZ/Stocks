@@ -2,7 +2,7 @@
   <article class="card">
     <header><div><h2>{{ stock.name }} <small>{{ stock.code }}</small></h2><span>{{ stock.industry || '行业未知' }} · {{ stock.card.period }}</span></div></header>
     <div class="story"><p v-for="line in story" :key="line">{{ line }}</p></div>
-    <section class="quarter-change"><span>最近一季 · {{ stock.card.period }}</span><p>收入 {{ money(quarter?.revenue) }} · 同比 {{ pct(quarter?.revenue_yoy, true) }} · 环比 {{ pct(quarter?.revenue_qoq, true) }}</p><p>归母净利 {{ money(quarter?.net_profit) }} · 同比 {{ pct(quarter?.net_profit_yoy, true) }} · 环比 {{ pct(quarter?.net_profit_qoq, true) }}<small v-if="quarter?.net_profit_qoq == null">（{{ quarter?.net_profit_qoq_state || '缺少前季数据' }}）</small></p><small>环比受季节性影响；基期非正时不计算增长率。</small></section>
+    <section class="quarter-change"><span>报告期对应单季 · {{ stock.card.period }}</span><p>收入 {{ money(quarter?.revenue) }} · 同比 {{ pct(quarter?.revenue_yoy, true) }} · 环比 {{ pct(quarter?.revenue_qoq, true) }}</p><p>归母净利 {{ money(quarter?.net_profit) }} · 同比 {{ pct(quarter?.net_profit_yoy, true) }} · 环比 {{ pct(quarter?.net_profit_qoq, true) }}<small v-if="quarter?.net_profit_qoq == null">（{{ quarter?.net_profit_qoq_state || '缺少前季数据' }}）</small></p><small>环比受季节性影响；基期非正时不计算增长率。</small></section>
     <ul v-if="c.data_notes?.length" class="data-notes"><li v-for="note in c.data_notes" :key="note">{{ note }}</li></ul>
     <div class="grid">
       <section><span>01 / 盈利表现</span><strong>{{ money(c.net_profit) }}</strong><p>归母净利润 · {{ c.net_profit_state || '缺少同期数据' }}</p><small>净利率 {{ pct(c.net_margin) }} · 毛利率 {{ pct(c.gross_margin) }}</small></section>
@@ -25,7 +25,7 @@ function pct(v?:number|null, signed=false) { return v == null ? '—' : `${signe
 function ratio(v?:number|null) { return v == null ? '—' : `${v.toFixed(2)} 倍` }
 const story = computed(() => {
   const m = c.value
-  if (m.net_profit == null && m.revenue == null && m.ncf == null) return ['该报告期数据缺失，请选择其他报告期。']
+  if (m.net_profit == null && m.revenue == null && m.ncf == null) return [props.basis === 'quarter' ? '该季度经营数据无法完整拆分，原因见下方；期末负债指标仍可查看。' : '该报告期经营数据缺失，请核对下方原因或选择其他报告期。']
   const lines = []
   if (m.revenue_yoy != null && m.net_profit_yoy != null) lines.push(m.revenue_yoy>0 && m.net_profit_yoy>0 ? '营收与净利润同比均增长。' : m.revenue_yoy>0 && m.net_profit_yoy<0 ? '营收增长，但净利润下降。' : `营收同比 ${pct(m.revenue_yoy,true)}，净利润同比 ${pct(m.net_profit_yoy,true)}。`)
   else lines.push(`利润变化：${m.net_profit_state || '缺少同期数据'}。`)
