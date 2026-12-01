@@ -1291,19 +1291,46 @@ export interface NotificationItem {
   unread:boolean;state:'unread'|'read'|'ignored'|'snoozed'|'resolved'|'cooling';holding:HoldingReference|null;recorded_at:string|null
   link:{path:string;query:Record<string,string>};evidence_link:{path:string;query:Record<string,string>}
   event:ShortTermEvent|null;review:ReviewReminder|null
+  feedback:SignalFeedback|null
 }
-export interface NotificationCounts {unread:number;total:number;holdings_unread:number;sources:Record<NotificationSource,number>}
+export interface NotificationCounts {unread:number;total:number;holdings_unread:number;sources:Record<NotificationSource,number>;groups_unread:number;holdings_groups_unread:number;sources_groups:Record<NotificationSource,number>}
+export interface NotificationGroup {key:string;preview:NotificationItem;items:NotificationItem[];records:number;unread:number;first_date:string;last_date:string;priority:number;retriggered:boolean}
 export interface NotificationPage {
   date:string;window_start:string;days:number;counts:NotificationCounts;items:NotificationItem[];total:number;page:number;pages:number
   holdings:{count:number;invalid_codes:string[];excluded_manual:number;late_entries:number;note:string;captured_at:string}
   monitor:{settings:ShortTermSettings;pool:number;holdings_monitored:number;holdings_outside_limit:number}
   coverage:{event_dates:string[];review_scope_count:number};note:string
+  groups:NotificationGroup[];grouped:boolean;record_total:number
 }
-export async function fetchNotifications(params:{date:string;days:number;source:string;state:string;holdings_only:boolean;page:number},signal?:AbortSignal):Promise<NotificationPage>{
+export async function fetchNotifications(params:{date:string;days:number;source:string;state:string;holdings_only:boolean;page:number;grouped?:boolean},signal?:AbortSignal):Promise<NotificationPage>{
   return (await api.get('/notifications',{params,signal})).data
 }
 export async function fetchNotificationSummary(signal?:AbortSignal):Promise<{date:string;window_start:string;counts:NotificationCounts}>{
   return (await api.get('/notifications/summary',{signal})).data
+}
+export interface SignalFeedback {id:number;event_id:number;rating:'useful'|'noise'|'incorrect'|'clear';comment:string;date:string;created_at:string}
+export async function saveSignalFeedback(id:number,date:string,rating:SignalFeedback['rating'],comment:string):Promise<SignalFeedback>{
+  return (await api.post(`/notifications/events/${id}/feedback`,{date,rating,comment})).data
+}
+export async function fetchSignalFeedbackHistory(id:number,date:string,page:number,signal?:AbortSignal):Promise<{items:SignalFeedback[];page:number;pages:number;total:number}>{
+  return (await api.get(`/notifications/events/${id}/feedback`,{params:{date,page},signal})).data
+}
+export interface OutcomePoint {status:'valid'|'missing'|'pending'|'unknown';target_date:string|null;change_pct:number|null;message:string;missing:string[];base_close?:string;target_close?:string;base_factor?:string;target_factor?:string}
+export interface OutcomeSample {
+  id:number;code:string;name:string;date:string;kind:string;title:string;recorded_at:string;late:boolean;outcomes:Record<string,OutcomePoint>
+  link:{path:string;query:Record<string,string>};feedback:SignalFeedback|null
+  criterion?:string;deadline?:string;verdict?:string;explanation?:string;verified_on?:string;verified_at?:string
+}
+export interface OutcomeReview {
+  date:string;window_start:string;source:'events'|'observations';days:number;calendar_known:boolean;closed_through:string
+  items:OutcomeSample[];page:number;pages:number;total:number;kinds:{kind:string;label:string;count:number}[]
+  summary:{samples:number;included:number;late:number;excluded_non_stock:number;
+    horizons:Record<string,{valid:number;missing:number;pending:number;unknown:number;matured:number;mean_pct:number|null;median_pct:number|null;up:number;flat:number;down:number}>;
+    feedback:Record<'useful'|'noise'|'incorrect',number>;verdicts:Record<string,number>}
+  method:string;note:string;scope_note:string
+}
+export async function fetchOutcomeReview(params:{date:string;days:number;source:string;kind:string;page:number},signal?:AbortSignal):Promise<OutcomeReview>{
+  return (await api.get('/notifications/outcomes',{params,signal})).data
 }
 
 export async function fetchSystemStatus(signal?: AbortSignal): Promise<SystemStatus> {

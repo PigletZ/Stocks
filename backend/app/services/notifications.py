@@ -7,6 +7,8 @@ from .holding_scope import positions, utc
 from .review_assistant import ReviewAssistant
 from .short_term import SH, event_view, monitoring_scope, preferences
 from .runtime_state import utc_now
+from .notification_groups import groups
+from .signal_feedback import latest as latest_feedback
 
 SOURCES = ('review', 'short_term', 'seat', 'etf')
 
@@ -29,13 +31,14 @@ class NotificationService:
         self.now = utc(now or utc_now())
         self.assistant = assistant or ReviewAssistant()
 
-    def get(self, session, day=None, days=30, source='all', state='unread', holdings_only=False, page=1, page_size=20):
+    def get(self, session, day=None, days=30, source='all', state='unread', holdings_only=False, page=1, page_size=20, grouped=False):
         day = day or self.now.astimezone(SH).date()
         if day > self.now.astimezone(SH).date():raise ValueError('不能读取未来日期的提醒')
         start = day-timedelta(days=days-1)
         holdings = positions(session, day, self.now)
         held = holdings['positions'];items = []
         events = event_rows(session, start, day, self.now)
+        feedback=latest_feedback(session,[row['id'] for row in events],day)
         for row in events:
             kind = 'seat' if row['kind'].startswith('seat_flow_') else 'etf' if row['category']=='etf' else 'short_term'
             code = row['subject'] if row['category']=='stock' else None
@@ -51,7 +54,7 @@ class NotificationService:
                 'message':row['snapshot']['rule'],'priority':row['level'],'date':row['date'],
                 'code':code,'name':row['snapshot'].get('name'),'unread':row['unread'],'state':status,
                 'holding':held.get(code),'recorded_at':row['detected_at'],'link':link,'evidence_link':evidence,
-                'event':row,'review':None})
+                'event':row,'review':None,'feedback':feedback.get(row['id'])})
         review = self.assistant.dashboard(session, day, include_entries=False)
         for row in review['reminders']:
             link = {'path':'/review','query':{'date':str(day),'observation':str(row['observation_id'])}}
@@ -60,20 +63,26 @@ class NotificationService:
                 'code':row['code'],'name':row['name'],'unread':not row['hidden'],
                 'state':('snoozed' if row['snooze_until'] else 'read') if row['hidden'] else 'unread',
                 'holding':held.get(row['code']),'recorded_at':None,'link':link,'evidence_link':link,
-                'event':None,'review':row})
+                'event':None,'review':row,'feedback':None})
+        unread_groups=groups([row for row in items if row['unread']])
         counts = {'unread':sum(item['unread'] for item in items), 'total':len(items),
             'holdings_unread':sum(item['unread'] and bool(item['holding']) for item in items),
-            'sources':{name:sum(item['unread'] and item['source']==name for item in items) for name in SOURCES}}
+            'sources':{name:sum(item['unread'] and item['source']==name for item in items) for name in SOURCES},
+            'groups_unread':len(unread_groups),'holdings_groups_unread':sum(bool(row['preview']['holding']) for row in unread_groups),
+            'sources_groups':{name:sum(row['preview']['source']==name for row in unread_groups) for name in SOURCES}}
         visible = [item for item in items if (source=='all' or item['source']==source)
             and (state=='all' or (item['unread'] if state=='unread' else item['state'] in ('read','ignored','snoozed','resolved')))
             and (not holdings_only or item['holding'])]
         visible.sort(key=lambda item:(-item['priority'],not bool(item['holding']),not item['unread'],
             -int(item['date'].replace('-','')),item['key']))
-        total = len(visible);pages = max(1,(total+page_size-1)//page_size);page=min(page,pages)
+        displayed=groups(visible) if grouped else visible
+        total = len(displayed);pages = max(1,(total+page_size-1)//page_size);page=min(page,pages)
         config = preferences();scope = monitoring_scope(session,day,config,self.now)
         monitored = set(scope['codes'][:config.max_stocks]) if config.enabled else set()
         return {'date':str(day),'window_start':str(start),'days':days,'counts':counts,
-            'items':visible[(page-1)*page_size:page*page_size],'total':total,'page':page,'pages':pages,
+            'items':[] if grouped else displayed[(page-1)*page_size:page*page_size],
+            'groups':displayed[(page-1)*page_size:page*page_size] if grouped else [],'grouped':grouped,
+            'record_total':len(visible),'total':total,'page':page,'pages':pages,
             'holdings':{key:value for key,value in holdings.items() if key!='positions'},
             'monitor':{'settings':config.model_dump(mode='json'),'pool':len(scope['codes']),
                 'holdings_monitored':sum(code in monitored for code in scope['holdings']),

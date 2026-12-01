@@ -5,7 +5,7 @@
       <router-link to="/notifications" class="nav-item" :class="{active:$route.name==='notifications'}">
         <span class="icon">🔔</span><span>提醒中心</span>
         <span v-if="notifications.unknown" class="notification-count" title="提醒数量暂未确认">?</span>
-        <span v-else-if="notifications.unread" class="notification-count" :title="`近30个自然日行情提醒及当前复盘待办：${notifications.unread} 条未处理`">{{ notifications.unread>99?'99+':notifications.unread }}</span>
+        <span v-else-if="notifications.unread" class="notification-count" :title="`近30个自然日行情及当前复盘待办：${notifications.unread} 项，涵盖 ${notifications.rawUnread} 条未处理记录`">{{ notifications.unread>99?'99+':notifications.unread }}</span>
       </router-link>
       <router-link to="/" class="nav-item" :class="{ active: $route.name === 'overview' }">
         <span class="icon">📊</span>

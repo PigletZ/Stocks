@@ -4,6 +4,19 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlmodel import Session
 from ..database import get_session
 from ..services.notifications import NotificationService
+from ..services.outcome_review import OutcomeReview
+from ..services import signal_feedback
+from ..services.runtime_state import utc_now
+from ..services.short_term import SH
+from ..models import ShortTermEvent,SignalFeedback
+from sqlmodel import select
+
+
+def checked_event(session,event_id,day):
+    event=session.get(ShortTermEvent,event_id)
+    if event is None:raise HTTPException(404,'触发记录不存在')
+    if day<event.business_date or day>utc_now().astimezone(SH).date():raise HTTPException(400,'反馈日期须在触发日期与今天之间')
+    return event
 
 router = APIRouter()
 
@@ -18,6 +31,30 @@ def summary(session:Session=Depends(get_session)):
 def notifications(target:Optional[date]=Query(None,alias='date'),days:int=Query(30,ge=1,le=90),
                   source:Literal['all','review','short_term','seat','etf']='all',
                   state:Literal['unread','processed','all']='unread',holdings_only:bool=False,
-                  page:int=Query(1,ge=1),page_size:int=Query(20,ge=1,le=50),session:Session=Depends(get_session)):
-    try:return NotificationService().get(session,target,days,source,state,holdings_only,page,page_size)
+                  page:int=Query(1,ge=1),page_size:int=Query(20,ge=1,le=50),grouped:bool=False,session:Session=Depends(get_session)):
+    try:return NotificationService().get(session,target,days,source,state,holdings_only,page,page_size,grouped)
     except ValueError as error:raise HTTPException(400,str(error)) from None
+
+
+@router.get('/outcomes')
+def outcomes(target:Optional[date]=Query(None,alias='date'),days:int=Query(30,ge=1,le=90),
+             source:Literal['events','observations']='events',kind:str=Query('',max_length=80),
+             page:int=Query(1,ge=1),page_size:int=Query(20,ge=1,le=50),session:Session=Depends(get_session)):
+    try:return OutcomeReview().get(session,target,days,source,kind,page,page_size)
+    except ValueError as error:raise HTTPException(400,str(error)) from None
+
+
+@router.post('/events/{event_id}/feedback')
+def feedback(event_id:int,body:signal_feedback.FeedbackInput,session:Session=Depends(get_session)):
+    event=checked_event(session,event_id,body.date)
+    return signal_feedback.save(session,event,body)
+
+
+@router.get('/events/{event_id}/feedback')
+def feedback_history(event_id:int,target:date=Query(...,alias='date'),page:int=Query(1,ge=1),session:Session=Depends(get_session)):
+    checked_event(session,event_id,target)
+    from sqlalchemy import func
+    statement=select(SignalFeedback).where(SignalFeedback.event_id==event_id,SignalFeedback.effective_date<=target)
+    total=session.exec(select(func.count()).select_from(statement.subquery())).one();pages=max(1,(total+9)//10);page=min(page,pages)
+    rows=session.exec(statement.order_by(SignalFeedback.effective_date.desc(),SignalFeedback.id.desc()).offset((page-1)*10).limit(10)).all()
+    return {'items':[signal_feedback.view(row) for row in rows],'page':page,'pages':pages,'total':total}

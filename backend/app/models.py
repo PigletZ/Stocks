@@ -310,6 +310,16 @@ class ShortTermEventState(SQLModel, table=True):
     created_at: datetime = Field(default_factory=datetime.utcnow)
 
 
+class SignalFeedback(SQLModel, table=True):
+    __tablename__='signal_feedback'
+    id: Optional[int] = Field(default=None,primary_key=True)
+    event_id: int = Field(foreign_key='short_term_event.id',index=True)
+    effective_date: date = Field(index=True)
+    rating: str
+    comment: str = ''
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+
+
 class Holding(SQLModel, table=True):
     """手动录入的持仓（无台账记录的股票；有台账的以 FIFO 计算为准）"""
 
