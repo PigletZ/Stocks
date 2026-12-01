@@ -35,7 +35,7 @@ const route=useRoute(),today=new Date().toLocaleDateString('sv-SE',{timeZone:'As
 const asOf=ref(today),days=ref(30),source=ref(typeof route.query.source==='string'?route.query.source:''),subject=ref(typeof route.query.subject==='string'?route.query.subject:''),businessDate=ref(''),page=ref(1)
 const data=ref<DataRevisionList|null>(null),detail=ref<DataRevisionDetail|null>(null),selectedId=ref(0),loading=ref(false),detailLoading=ref(false),error=ref(''),detailError=ref('')
 const message=(e:any)=>typeof e?.response?.data?.detail==='string'?e.response.data.detail:'暂未读取成功，请重试。'
-const listLoader=createLatestLoader<DataRevisionList>({pending:value=>loading.value=value,resolve:value=>{data.value=value;page.value=value.page},reject:e=>error.value=message(e)})
+const listLoader=createLatestLoader<DataRevisionList>({pending:value=>loading.value=value,resolve:value=>{data.value=value;page.value=value.page},reject:e=>{data.value=null;error.value=message(e)}})
 const detailLoader=createLatestLoader<DataRevisionDetail>({pending:value=>detailLoading.value=value,resolve:value=>detail.value=value,reject:e=>detailError.value=message(e)})
 function close(){detailLoader.cancel();detail.value=null;selectedId.value=0;detailError.value=''}
 async function load(next=1){close();error.value='';await listLoader.load(signal=>fetchDataRevisions({as_of:asOf.value,days:days.value,source:source.value||undefined,subject:subject.value||undefined,business_date:businessDate.value||undefined,page:next},signal))}

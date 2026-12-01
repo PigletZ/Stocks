@@ -160,7 +160,9 @@ class EtfCacheTests(unittest.TestCase):
         self.pro.trade_cal.return_value = self.calendar()
         self.pro.fund_basic.return_value = pd.DataFrame([{"ts_code": "510001.SH", "name": "测试ETF", "status": "L"}])
 
-        def daily(trade_date):
+        def daily(trade_date, limit=5000, offset=0):
+            self.assertEqual(limit,5000)
+            self.assertEqual(offset,0)
             day = datetime.strptime(trade_date, "%Y%m%d").date()
             return pd.DataFrame([{"ts_code": "510001.SH", "trade_date": trade_date,
                                   "close": 1 + (day-date(2026, 1, 1)).days / 1000,

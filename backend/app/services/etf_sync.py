@@ -44,6 +44,9 @@ def sync_quotes(session, target, service=None, force=False):
             else:frame = service._fetch_etf_daily_for_date(day,force=force or day in ends)
             if frame.empty:
                 record_missing(day,f'{day} ETF 日线尚未发布或未返回，等待补齐');continue
+            if service.cache_fallbacks():
+                record_progress(failed=1,message=f'{day} ETF 最新核验失败，保留已有报价及其采集时间',unit='数据集')
+                continue
             # 独立实例只读文件，确认采集不是只停留在进程内存。
             durable = EtfFrameCache(service._frame_cache.directory).get('daily-'+day.strftime('%Y%m%d'))
             if durable is None:raise RuntimeError('ETF 报价未成功持久保存')
@@ -51,10 +54,7 @@ def sync_quotes(session, target, service=None, force=False):
             if normalized.set_index('code')[['close','pct_chg','amount']].sort_index().to_json() != frame.set_index('code')[['close','pct_chg','amount']].sort_index().to_json():
                 raise RuntimeError('ETF 缓存文件与本次采集内容不一致')
             count = write_quotes(session,day,normalized)
-            if service.cache_fallbacks():
-                record_progress(failed=1,message=f'{day} ETF 最新核验失败，保留已有报价及其采集时间',unit='数据集')
-            else:
-                record_progress(succeeded=1,written_rows=count,message=f'{day} ETF 报价已核对并保存 {count} 条',unit='数据集')
+            record_progress(succeeded=1,written_rows=count,message=f'{day} ETF 报价已核对并保存 {count} 条',unit='数据集')
         except Exception as error:
             session.rollback()
             record_progress(failed=1,message=f'{day} ETF 报价：{error}',unit='数据集')
