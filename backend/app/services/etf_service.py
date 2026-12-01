@@ -176,6 +176,11 @@ class EtfService:
                 cached = (cached[0], normalize(cached[1]))
             except (ValueError, KeyError, TypeError):
                 cached = None
+        from ..access import guest_read_only
+        if guest_read_only.get():
+            if cached is not None:return cached[1]
+            if allow_empty:return pd.DataFrame()
+            raise RuntimeError(f'{resource}暂无可用缓存，访客不能触发采集')
         if cached is not None:
             age = (datetime.now(timezone.utc) - cached[0]).total_seconds()
             if 0 <= age < ttl:

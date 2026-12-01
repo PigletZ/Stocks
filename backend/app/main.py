@@ -10,6 +10,7 @@ from .database import create_db_and_tables
 from .routers import stocks, bars, watchlist, overview, auth as auth_routes, etf, financial, review, journal, system, short_term, hot_money, broad_funds, notifications
 from .auth import require_auth
 from .routers import data_revisions
+from .access import GuestContextMiddleware
 from .config import settings
 
 
@@ -25,6 +26,7 @@ app = FastAPI(
     version="0.1.0",
     lifespan=lifespan,
 )
+app.add_middleware(GuestContextMiddleware)
 
 # CORS：允许本地开发环境以及公网 IP 访问
 # 警告：直接暴露到公网存在安全风险，建议配合 Nginx 基本认证或 VPN 使用

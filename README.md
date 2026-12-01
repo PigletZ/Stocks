@@ -1,141 +1,122 @@
-# Stocks - 股票复盘软件
+# Stocks · 股票复盘软件
 
-个人股票复盘工具：A 股 / ETF 行情复盘与财务分析。浏览器访问，数据源自 Tushare。
+用于个人复盘、关注验证与公共行情浏览的网页工具。数据只使用 Tushare；Vue 3 前端由 FastAPI 托管，SQLite 保存行情缓存和个人记录。
 
-## 功能
+## 页面和用途
 
-- **概览**：日概览、短线异动、涨停、连板天梯、跌停、[游资动向](docs/hot-money.md)、涨幅榜，支持按交易日回看；席位关注与复盘证据联动
-- **宽基资金观察**：ETF 固定篮子的成交异动、份额变化估算与人工核对披露分开展示，支持收盘提醒；[数据口径](docs/broad-funds.md)
-- **复盘工作台**：强势股后续结果、连板结构变化、带日期的关注验证、复盘草稿与交易台账
-- **复盘审阅**：股票搜索与关注模板、真实交易日期限、分页关注清单、完整待办提醒、版本化价格规则，以及可跨日追踪的 Kimi AI 审阅与原始证据
-- **价格口径与意见反馈**：区间复权变化与原始报价分别展示，旧规则保留原口径；AI 逐条人工反馈、修正依据及版本历史独立保存
-- **数据维护**：检查股票/ETF 各区间报价与复权因子覆盖，手动发起近期补漏、因子回填和校验备份，持续查看真实任务结果
-- **短线异动**：关注池实时分钟检测、收盘市场及板块异动、触发证据快照、去重与升级提醒，详见 [docs/short-term.md](docs/short-term.md)
-- **纠错与补漏**：人工明确确认的纠正说明用于同一关注的后续手动审阅，可撤回并保留历史；数据正常等候发布、逾期待补齐和实际失败分别提示
-- **A 股**：全市场股票列表（搜索/筛选/排序）、自选股分组管理、股票详情（K 线 + 复盘回放模拟交易）
-- **财务分析**：1~10 只股票三大报表对比（体检卡/指标对比/五维雷达/全科目报表，不支持银行股）
-- **ETF**：全 ETF 列表（品类筛选/排序）、ETF 涨幅榜
-
-详细功能文档见 [docs/](docs/)：
-
-| 文档 | 内容 |
+| 入口 | 用途 |
 |---|---|
-| [docs/overview.md](docs/overview.md) | 概览页 |
-| [docs/A_stocks.md](docs/A_stocks.md) | A 股（列表/自选/详情/回放） |
-| [docs/policy.md](docs/policy.md) | 已下线模块的历史设计，待重新讨论 |
-| [docs/financial-analysis.md](docs/financial-analysis.md) | 财务分析模块 |
-| [docs/etf.md](docs/etf.md) | ETF 模块 |
-| [docs/tushare_permissions.md](docs/tushare_permissions.md) | Tushare 接口权限归档 |
-| [docs/frontend-style-guide.md](docs/frontend-style-guide.md) | 前端样式规范 |
+| 概览 | 市场统计、涨跌停、连板天梯、区间表现；管理员另可查看短线异动和游资跟踪 |
+| 提醒中心 | 近期行情与全部复盘待办、持仓联动、关联源数据修订、人工反馈及收盘效果回看 |
+| 每周复盘 | 提醒中心内汇总新增关注、人工验证、提醒／AI 标注、逾期与下周待办，可导出 Markdown／CSV |
+| 财务分析 | 单季／累计切换、同比／环比、同行缓存样本参照、三张原始报表；暂不支持银行股 |
+| ETF 观察台 | 行情与方向、复权区间表现；管理员可查看固定宽基篮子及人工核对披露 |
+| 复盘工作台 | 原始关注、量化条件、人工验证及手动 Kimi 审阅，原判断与 AI 意见分开保存 |
+| 自选、台账 | 自选分组、手工持仓及真实交易记录，持仓数量以已录入台账为准 |
+| 系统管理 | 数据覆盖、任务结果、源数据修订、补漏、备份与隔离恢复验证 |
 
-## 技术栈
+策略选股、选股器和回测模块已下线，历史文档仅作参考。
 
-- 前端：Vue 3 + TypeScript + Vite + Pinia + Vue Router
-- 图表：TradingView Lightweight Charts + ECharts
-- 后端：Python FastAPI + SQLModel + pandas + numpy
-- 数据库：SQLite
-- 数据源：Tushare（统一使用普通 token）
-- 通信：HTTP REST API（单账号登录鉴权）
+## 管理员与访客
 
-## 目录结构
+- 管理员使用服务器配置的账号密码登录，可进行记录和维护操作。
+- 配置 `GUEST_ENABLED=true` 后，登录页显示“访客浏览 · 公共行情只读”，无需分享管理员账号；代码默认关闭访客入口。
+- 访客开放：日概览、涨跌停及连板结构、全市场股票与缓存 K 线、ETF 行情与方向、财务分析。
+- 访客不开放：提醒与周报、自选清单、持仓与台账、浏览历史、个人复盘和 AI 记录、私有跟踪范围、披露登记及系统管理。含个人范围的短线／游资页和宽基登记页也不开放。
+- 后端按签名角色及接口白名单鉴权；访客不能写业务数据、同步行情、修改配置、生成审阅或调用数据源。财务对比虽用 POST，也是只读缓存计算。访客会话最长两小时，修改浏览器中的角色不能获得管理员权限。
+- 公共页面只使用已有缓存，缺资料时留空或提示，访客不能发起补齐；ETF 的本浏览器观察清单也不在访客模式加载。
+- 关闭开关并重启后，已有访客 token 失效。修改管理员凭据或签名密钥会使旧 token 失效。
 
-```
-backend/    Python FastAPI 后端
-  app/        应用代码（routers / services / strategies / models）
-  scripts/    数据同步与迁移脚本
-frontend/   Vue 3 前端
-docs/       功能与设计文档
-```
+## 数据与复盘口径
 
-## 快速开始
+- 收入、利润和现金流可按同年累计报表拆分单季；资产负债保持期末值，缺少必要前期不估算。同行比较显示实际缓存覆盖，不提供全行业评分。
+- 区间表现使用官方交易日历及端点复权因子。缺报价、缺因子、未到期和日历未知分别保留，不补零、不猜工作日；价格变化不等于实际交易收益或判断正确。
+- 修订提醒只关联持仓或待验证关注，按对象／来源／数据日合并。纯元数据更新不提醒，处理状态只覆盖所见版本，后续实质修订重新提示；不自动改写原判断、触发快照或调用 AI。
+- 周报按北京时间周一至周日统计实际保存／更新的记录。补录单列，重复反馈按轮次或意见项最后版本计数；历史处理版本无法还原时显示未知。导出按相同口径重新生成并标明时间，长文本标注摘录。
+- 源数据可能后补或订正，历史视图不是当时已知信息的完整回放，也不是策略回测。游资名录关联、ETF 份额估算或成交异动不能判定特定机构身份。
+- 分钟接口受账号额度和跨进程退避约束；低频采样不能运行连续分钟规则，修改频率不会增加数据权限。
 
-### 后端
+## 环境与开发启动
+
+现有生产后端使用 Python 3.9，前端使用 Node.js 与 npm。依赖以 `backend/requirements.txt`、`frontend/package-lock.json` 为准。
 
 ```bash
 cd backend
-python -m venv venv && source venv/bin/activate
+python -m venv venv
+source venv/bin/activate
 pip install -r requirements.txt
+cp .env.example .env
+# 填写必需的登录配置后启动
 uvicorn app.main:app --reload --port 8000
 ```
 
-### 前端
-
 ```bash
 cd frontend
-npm install
-npm run dev        # 开发
-```
-
-### 生产部署
-
-```bash
-cd frontend && npm run build       # 构建前端（由后端托管静态文件）
-cd ../backend && source venv/bin/activate
-uvicorn app.main:app --host 0.0.0.0 --port 8000
-```
-
-访问：`http://<服务器IP>:8000`
-
-服务器上后端以 systemd 服务常驻（服务名 `stocks`）：
-
-```bash
-systemctl restart stocks     # 改代码后重启
-journalctl -u stocks -f      # 查看日志（同时输出到 backend/logs/server.log）
+npm ci
+npm run dev
 ```
 
 ## 配置
 
-| 配置项 | 位置 | 说明 |
+| 配置 | 位置／变量 | 说明 |
 |---|---|---|
-| Tushare token | `/etc/kimi/stocks/base.conf` 的 `[tushare]` 节 | 全站唯一数据源 token（高权限 token 已废弃） |
-| 公网 IP / 域名 | `backend/.env` 的 `PUBLIC_HOST` | CORS 白名单 |
-| 登录账号/密钥 | `backend/.env` 的 `AUTH_USERNAME` / `AUTH_PASSWORD` / `AUTH_SECRET` | 单账号登录 |
+| 登录 | `AUTH_USERNAME`、`AUTH_PASSWORD`、`AUTH_SECRET` | 只放服务器环境或被 Git 忽略的 `backend/.env`；签名密钥至少32字符 |
+| 访客 | `GUEST_ENABLED` | 默认 false，开启公共行情只读入口 |
+| 数据库 | `DATABASE_URL` | 默认 `sqlite:///./stocks.db` |
+| 数据源 | `/etc/kimi/stocks/base.conf` 的 `[tushare] token` 或 `TUSHARE_TOKEN` | 不返回前端，不提交 Git |
+| Kimi | 同文件 `[kimi]` 的 `api_key`，可选 `base_url`／`model` | 可用 `AI_API_KEY`、`AI_BASE_URL`、`AI_MODEL` 覆盖；地址与密钥类型须对应 |
+| 公网白名单 | `PUBLIC_HOST` | 公网 IP 或域名，不带协议 |
+| 状态、备份 | `SYSTEM_STATE_DIR`、`BACKUP_DIR` | 空值使用后端默认目录 |
 
-首次启动前复制 `backend/.env.example` 为 `backend/.env` 并填写登录配置。
-登录账号和密码不得为空，签名密钥至少 32 字符，建议使用 `python -c "import secrets; print(secrets.token_hex(32))"` 生成。
-缺少配置时后端拒绝启动；配置文件按绝对项目路径加载，不依赖启动目录。真实凭据只保存在服务器环境或被 Git 忽略的 `.env` 中。
-修改登录账号、密码或签名密钥后需重启服务，已有 token 随即失效。本次鉴权升级也会使升级前的登录态失效，需要重新登录。
+用 `python -c "import secrets; print(secrets.token_hex(32))"` 可生成签名密钥。禁止把真实服务器账号、密码、token 或配置文件提交到仓库。
+Kimi 只由管理员手动调用，失败不写假成功结果；人工纠错复用需明确确认，可撤回并保留历史。
 
-核心回归验证（在已安装后端依赖的环境执行，不访问 Tushare、不写业务数据库）：
+## 修改、编译和部署
+
+流程：本地修改并提交 Git → 推送主分支 → 服务器正常拉取 → 编译、迁移及重启 → 验证页面与 API。
 
 ```bash
-cd backend
-python -m unittest discover -s tests -v
+git pull --ff-only
+cd frontend
+npm ci
+npm run test:unit
+npm run build:safe
+cd ../backend
+source venv/bin/activate
+python -m unittest discover -s tests -q
+python scripts/backup_database.py
+# 按本次升级需要执行相应迁移
+python scripts/migrate_add_data_revisions.py
+python scripts/migrate_add_revision_reminders.py
+systemctl restart stocks
+systemctl status stocks
 ```
 
-### 可选的 Kimi 审阅配置
+服务名为小写 `stocks`。服务单元、目录和任务计划以实际服务器配置为准，不在 README 存放连接凭据。
+启用访客时在服务器配置 `GUEST_ENABLED=true` 并重启；核对公共页面可读、私有接口和写操作返回403，管理员操作仍正常。
 
-从服务器 `/etc/kimi/stocks/base.conf` 的 `[kimi]` 节读取 `api_key`（也兼容 `key` / `token` 或独立一行的密钥）。
-可在同节设置 `base_url`、`model`；环境变量 `AI_BASE_URL`、`AI_API_KEY`、`AI_MODEL` 优先。
-不填自定义地址/模型时，Kimi Code 格式密钥使用其国内接口与 `k3`，其他密钥使用开放平台国内接口与 `kimi-k3`。
-两种服务的地址和密钥必须对应，账户实际可用模型以服务返回为准。
+## 同步与备份
 
-真实密钥只放服务器配置；不要提交配置文件或把密钥写入前端。后端读取配置后重启 `stocks` 生效。
-`AI_TIMEOUT_SECONDS` 默认 45 秒，可设置 5–90 秒。网页只返回是否已配置及模型名称，不返回密钥或完整服务地址。
-AI 仅在点击审阅时发送对应关注的资料，不自动批量运行。相同资料复用缓存；API 拒绝、超时、格式或证据引用错误时展示失败，规则提醒可继续使用。
+- `scripts/import_daily.py`：每日及晚间补漏，包含市场、复盘、复权因子和独立 ETF 报价端点核对。
+- `scripts/sync_strategy_data.py`：个股与 K 线；沿用旧脚本名不代表恢复策略选股。
+- `scripts/sync_fin_daily.py`：财报；ETF 报价也可单独执行 `scripts/sync_etf_quotes.py` 或从维护页提交。
+- 短线、游资、宽基各有监控脚本和共享任务锁，打开页面不代表任务已同步成功。
+- 已有每日一致性备份、7天／4周自动副本保留及每周隔离恢复演练；手工备份不自动删除。`scripts/verify_backup_restore.py` 只恢复到临时数据库，不覆盖业务库。
+- 自动备份可能复用当天旧副本；部署新增结构后须创建新的手工备份并恢复验证，确认新增表和触发器已覆盖。
+- 加密异地备份尚未启用，需另行确定存储目标。
 
-接口依据：[Kimi K3 文档](https://platform.kimi.com/docs/guide/kimi-k3-quickstart.md)、[Kimi Code 接入说明](https://www.kimi.com/code/docs/)。
-客户端使用真实 `Stocks-Review-Assistant/1.0` 标识，是否允许调用以账户及接口实际限制为准。
+## 验证与文档
 
-## 数据同步
+后端：`python -m unittest discover -s tests -q`；前端：`npm run test:unit`；类型检查和构建：`npm run build:safe`。模拟持仓、反馈、判断只写独立测试库，不写生产业务库。
 
-系统 crontab 在每个交易日收盘后自动同步数据：
-
-- 16:00 日概览/每日行情入库（`scripts/import_daily.py`）
-- 16:20 策略行情快照（`scripts/sync_strategy_data.py --quote-days 5 --skip-bars`）
-- 16:40 K 线数据（`scripts/sync_strategy_data.py --quote-days 1 --bar-days 10`）
-- 19:00 财报增量校验 + 亮点 Top100 算榜（`scripts/sync_fin_daily.py`，每天）
-
-日概览任务及晚间补齐同时维护复权因子。升级价格口径时，先备份并执行 `PYTHONPATH=. python scripts/migrate_add_price_basis_feedback.py`，再运行 `python scripts/sync_price_factors.py --days 35` 回填近期因子；不覆盖原始行情或把旧规则改成新口径。
-因子计算依据：[股票因子](https://tushare.pro/document/2?doc_id=28)、[股票复权说明](https://tushare.pro/document/2?doc_id=146)、[基金因子](https://tushare.pro/document/2?doc_id=199)。
-
-页面同时保留手动同步入口。
-
-前端按路由加载页面，图表仅注册现用的折线、柱状、雷达及相关组件；登录页和不含图表的页面无需预加载图表库。实现依据：[Vue Router 路由懒加载](https://router.vuejs.org/guide/advanced/lazy-loading.html)、[ECharts 按需导入](https://echarts.apache.org/handbook/en/basics/import/)。
-
-## 开发约定
-
-- 所有时间统一使用 UTC 存储，前端按用户时区显示
-- 数据库 Schema 变更使用迁移脚本管理（`backend/scripts/`）
-- 数据源只用 Tushare；如需其他数据源请先确认
-- 不开源，仅个人使用
+| 文档 | 内容 |
+|---|---|
+| [每周复盘](docs/weekly-review.md) | 汇总、补录、历史限制和导出 |
+| [访客访问](docs/guest-access.md) | 开放范围、鉴权、只读缓存和开关 |
+| [统一提醒](docs/notifications.md) | 待办、分组、持仓及修订关联 |
+| [效果回看](docs/outcome-review.md) | 真实交易日和反馈口径 |
+| [数据修订](docs/data-revisions.md) | 源版本保留和关联提醒 |
+| [财务分析](docs/financial-analysis.md) | 累计／单季、同行样本和报表 |
+| [ETF](docs/etf.md) | 行情、缓存和报价补齐 |
+| [宽基观察](docs/broad-funds.md) | 份额估算和人工披露 |
+| [运行可靠性](docs/reliability.md) | 分钟预算、备份和恢复 |

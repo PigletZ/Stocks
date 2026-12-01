@@ -1316,7 +1316,7 @@ export async function fetchSavedShortTermEvent(id:number,date:string,signal?:Abo
   return (await api.get(`/short-term/events/${id}`,{params:{date},signal})).data
 }
 
-export type NotificationSource = 'review'|'short_term'|'seat'|'etf'
+export type NotificationSource = 'review'|'short_term'|'seat'|'etf'|'revision'
 export interface HoldingReference {quantity:number;source:'journal'|'manual';as_of:string;recorded_at:string;captured_at?:string}
 export interface NotificationItem {
   key:string;source:NotificationSource;title:string;message:string;priority:number;date:string;code:string|null;name:string|null
@@ -1324,6 +1324,7 @@ export interface NotificationItem {
   link:{path:string;query:Record<string,string>};evidence_link:{path:string;query:Record<string,string>}
   event:ShortTermEvent|null;review:ReviewReminder|null
   feedback:SignalFeedback|null
+  revision?:{group_key:string;latest_revision_id:number;records:number;source:string;source_label:string;business_date:string;changes:DataRevisionChange[];changed_fields:number;first_captured_at:string;observations:{id:number;date:string;reason:string}[];more_observations:boolean}
 }
 export interface NotificationCounts {unread:number;total:number;holdings_unread:number;sources:Record<NotificationSource,number>;groups_unread:number;holdings_groups_unread:number;sources_groups:Record<NotificationSource,number>}
 export interface NotificationGroup {key:string;preview:NotificationItem;items:NotificationItem[];records:number;unread:number;first_date:string;last_date:string;priority:number;retriggered:boolean}
@@ -1341,6 +1342,18 @@ export async function fetchNotifications(params:{date:string;days:number;source:
 export async function fetchNotificationSummary(signal?:AbortSignal):Promise<{date:string;window_start:string;counts:NotificationCounts;focus:NotificationPage['focus']}>{
   return (await api.get('/notifications/summary',{signal})).data
 }
+export async function markRevisionReminder(id:number,date:string,action:'read'|'ignore'|'reset'):Promise<{saved:boolean}>{return (await api.put(`/notifications/revisions/${id}/state`,{date,action})).data}
+export interface WeeklyObservation {id:number;code:string;date:string;deadline:string;reason:string;criterion:string;recorded_at:string;late:boolean;verdict:string;explanation:string;verified_on:string|null;verified_at:string|null;link:NotificationItem['link']}
+export interface WeeklyReport {
+  week_start:string;week_end:string;as_of:string;partial:boolean;generated_at:string;next_week_start:string;next_week_end:string
+  summary:{new_observations:number;late_observations:number;verification_updates:number;completed_updates:number;verdicts:Record<string,number>;trigger_cycles:number;late_trigger_cycles:number;
+    signal_feedback:Record<string,number>;ai_feedback:Record<string,number>;unread_items:number|null;unread_records:number|null;unread_sources:Record<string,number>|null;overdue:number;remaining:number;next_week:number}
+  coverage:{calendar_known:boolean;closed_trade_days:number|null;market_days:number|null;closed_through:string}
+  new_observations:WeeklyObservation[];verification_updates:WeeklyObservation[];tasks:Record<'overdue'|'remaining'|'next_week',WeeklyObservation[]>;review_points:string[]
+  signal_feedback:{rating:string;comment:string;kind:string;date:string;created_at:string}[];ai_feedback:{rating:string;comment:string;date:string;created_at:string}[];method:string[]
+}
+export async function fetchWeeklyReport(week:string,signal?:AbortSignal):Promise<WeeklyReport>{return (await api.get('/notifications/weekly',{params:{week},signal,timeout:30000})).data}
+export async function exportWeeklyReport(week:string,format:'markdown'|'csv',signal?:AbortSignal):Promise<Blob>{return (await api.get('/notifications/weekly/export',{params:{week,format},responseType:'blob',signal,timeout:30000})).data}
 export interface SignalFeedback {id:number;event_id:number;rating:'useful'|'noise'|'incorrect'|'clear';comment:string;date:string;created_at:string}
 export async function saveSignalFeedback(id:number,date:string,rating:SignalFeedback['rating'],comment:string):Promise<SignalFeedback>{
   return (await api.post(`/notifications/events/${id}/feedback`,{date,rating,comment})).data

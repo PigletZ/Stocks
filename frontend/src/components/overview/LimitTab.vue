@@ -93,7 +93,7 @@
             <td>{{ stock.几天几板 }}</td>
             <td class="actions">
               <router-link :to="`/stock/${stock.代码}`" class="btn-link">复盘</router-link>
-              <button class="btn-link" @click="$emit('add-watchlist', stock.代码)">加自选</button>
+              <button v-if="!auth.isGuest" class="btn-link" @click="$emit('add-watchlist', stock.代码)">加自选</button>
             </td>
           </tr>
         </tbody>
@@ -111,6 +111,9 @@
 </template>
 
 <script setup lang="ts">
+import {useAuthStore} from "../../stores/auth"
+const auth=useAuthStore()
+
 import { ref, onMounted, computed } from 'vue'
 import {
   fetchLimitUpStocks,

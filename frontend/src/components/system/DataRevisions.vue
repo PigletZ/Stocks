@@ -32,7 +32,7 @@ import { useRoute } from 'vue-router'
 import { fetchDataRevisions,fetchDataRevision,type DataRevisionList,type DataRevisionDetail } from '../../api/client'
 import { createLatestLoader } from '../../utils/latestLoader'
 const route=useRoute(),today=new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Shanghai'})
-const asOf=ref(today),days=ref(30),source=ref(typeof route.query.source==='string'?route.query.source:''),subject=ref(typeof route.query.subject==='string'?route.query.subject:''),businessDate=ref(''),page=ref(1)
+const asOf=ref(typeof route.query.as_of==='string'?route.query.as_of:today),days=ref(30),source=ref(typeof route.query.source==='string'?route.query.source:''),subject=ref(typeof route.query.subject==='string'?route.query.subject:''),businessDate=ref(''),page=ref(1)
 const data=ref<DataRevisionList|null>(null),detail=ref<DataRevisionDetail|null>(null),selectedId=ref(0),loading=ref(false),detailLoading=ref(false),error=ref(''),detailError=ref('')
 const detailPanel=ref<HTMLElement|null>(null)
 const message=(e:any)=>typeof e?.response?.data?.detail==='string'?e.response.data.detail:'暂未读取成功，请重试。'
@@ -43,7 +43,7 @@ async function load(next=1){close();error.value='';await listLoader.load(signal=
 async function open(id:number){close();selectedId.value=id;await detailLoader.load(signal=>fetchDataRevision(id,asOf.value,signal))}
 function time(input:string){return new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}).format(new Date(input))}
 function value(input:unknown):string{if(input==null)return '—';if(typeof input==='number')return input.toLocaleString('zh-CN',{maximumFractionDigits:10});return typeof input==='object'?JSON.stringify(input):String(input)}
-onMounted(()=>load())
+onMounted(async()=>{await load();const id=Number(route.query.revision);if(Number.isInteger(id)&&id>0)open(id)})
 onUnmounted(()=>{listLoader.dispose();detailLoader.dispose()})
 </script>
 <style scoped>

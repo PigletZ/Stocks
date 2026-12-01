@@ -1,7 +1,7 @@
 <template>
   <div class="daily-tab">
     <section class="panel summary">
-      <div class="panel-header"><h2>当日变化</h2><button :disabled="syncing" @click="syncData">{{ syncing ? '同步中…' : '同步所选日期' }}</button></div>
+      <div class="panel-header"><h2>当日变化</h2><button v-if="!auth.isGuest" :disabled="syncing" @click="syncData">{{ syncing ? '同步中…' : '同步所选日期' }}</button></div>
       <p v-if="!current">所选日期尚无收盘统计。可选择已有数据日期，或在收盘数据发布后同步。</p>
       <template v-else>
         <p v-for="line in summaryLines" :key="line">{{ line }}</p>
@@ -72,6 +72,9 @@
 </template>
 
 <script setup lang="ts">
+import {useAuthStore} from "../../stores/auth"
+const auth=useAuthStore()
+
 import { ref, computed } from 'vue'
 import IndexChartPopup from '../IndexChartPopup.vue'
 import MarketTrendChart from './MarketTrendChart.vue'

@@ -31,6 +31,8 @@ class TushareClient:
         raise self._failure from None
 
     def query(self, api_name, fields="", **params):
+        from ..access import guest_read_only
+        if guest_read_only.get():raise TushareError('访客仅查看已有缓存，不触发数据采集',kind='permission')
         if monotonic() < self._retry_at:
             raise self._failure
         try:

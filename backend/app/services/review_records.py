@@ -44,12 +44,16 @@ def chunks(items, size=200):
         yield items[offset:offset+size]
 
 
-def latest_records(session, model, ids, date_column, as_of):
+def latest_records(session, model, ids, date_column, as_of, recorded_before=None):
     result = {}
     for batch in chunks(ids):
         ranked = select(model.id.label("record_id"), func.row_number().over(
             partition_by=model.observation_id, order_by=(date_column.desc(), model.id.desc())).label("position"))\
-            .where(model.observation_id.in_(batch), date_column <= as_of).subquery()
+            .where(model.observation_id.in_(batch), date_column <= as_of)
+        if recorded_before is not None:
+            clock=model.updated_at if hasattr(model,'updated_at') else model.created_at
+            ranked=ranked.where(clock<recorded_before)
+        ranked=ranked.subquery()
         rows = session.exec(select(model).join(ranked, model.id == ranked.c.record_id)
                             .where(ranked.c.position == 1)).all()
         result.update({row.observation_id: row for row in rows})

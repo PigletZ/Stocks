@@ -3,7 +3,7 @@
     <div class="tab-header">
       <div><h2>连板天梯</h2><p class="description">按连板高度查看所选日期的涨停结构，日期与概览顶部一致。</p></div>
       <div class="actions">
-        <button class="btn-secondary" @click="onSync" :disabled="syncing || loading">
+        <button v-if="!auth.isGuest" class="btn-secondary" @click="onSync" :disabled="syncing || loading">
           {{ syncing ? '同步中...' : '同步所选日数据' }}
         </button>
       </div>
@@ -112,6 +112,9 @@
 </template>
 
 <script setup lang="ts">
+import {useAuthStore} from "../../stores/auth"
+const auth=useAuthStore()
+
 import { onUnmounted, reactive, ref, watch } from 'vue'
 import {
   fetchLimitLadder,

@@ -1,6 +1,8 @@
 from datetime import date
 from typing import Literal, Optional
+from pydantic import BaseModel,ConfigDict
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import Response
 from sqlmodel import Session
 from ..database import get_session
 from ..services.notifications import NotificationService
@@ -26,14 +28,41 @@ def summary(session:Session=Depends(get_session)):
     result=NotificationService().get(session,page_size=1,focus='recent')
     return {key:result[key] for key in ('date','window_start','counts','focus')}
 
+@router.get('/weekly')
+def weekly(week:Optional[date]=None,session:Session=Depends(get_session)):
+    from ..services.weekly_review import WeeklyReview
+    try:return WeeklyReview().get(session,week)
+    except ValueError as error:raise HTTPException(400,str(error)) from None
+
+@router.get('/weekly/export')
+def weekly_export(week:Optional[date]=None,format:Literal['markdown','csv']='markdown',session:Session=Depends(get_session)):
+    from ..services.weekly_review import WeeklyReview,markdown,csv_export
+    try:report=WeeklyReview().get(session,week)
+    except ValueError as error:raise HTTPException(400,str(error)) from None
+    content=markdown(report) if format=='markdown' else csv_export(report)
+    extension='md' if format=='markdown' else 'csv'
+    return Response(content,media_type='text/markdown' if format=='markdown' else 'text/csv',headers={
+        'Content-Disposition':f'attachment; filename="stocks-weekly-{report["week_start"]}.{extension}"','Cache-Control':'no-store'})
+
 
 @router.get('')
 def notifications(target:Optional[date]=Query(None,alias='date'),days:int=Query(30,ge=1,le=90),
-                  source:Literal['all','review','short_term','seat','etf']='all',
+                  source:Literal['all','review','short_term','seat','etf','revision']='all',
                   state:Literal['unread','processed','all']='unread',holdings_only:bool=False,
                   page:int=Query(1,ge=1),page_size:int=Query(20,ge=1,le=50),grouped:bool=False,
                   focus:Literal['all','recent']='all',session:Session=Depends(get_session)):
     try:return NotificationService().get(session,target,days,source,state,holdings_only,page,page_size,grouped,focus)
+    except ValueError as error:raise HTTPException(400,str(error)) from None
+
+class RevisionStateInput(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    date:date
+    action:Literal['read','ignore','reset']
+
+@router.put('/revisions/{revision_id}/state')
+def revision_state(revision_id:int,body:RevisionStateInput,session:Session=Depends(get_session)):
+    from ..services.revision_reminders import mark
+    try:return mark(session,revision_id,body.date,body.action)
     except ValueError as error:raise HTTPException(400,str(error)) from None
 
 

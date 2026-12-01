@@ -66,7 +66,8 @@ def get_bars(
     bars = session.exec(query.order_by(Bar.timestamp)).all()
 
     # 本地没有数据时自动从 Tushare 同步
-    if not bars and auto_sync:
+    from ..access import guest_read_only
+    if not bars and auto_sync and not guest_read_only.get():
         bars = _ensure_stock_and_sync(code, start, end, session)
 
     return bars

@@ -34,6 +34,9 @@
 </template>
 
 <script setup lang="ts">
+import {useAuthStore} from "../stores/auth"
+const auth=useAuthStore()
+
 import { ref, computed, defineAsyncComponent, onUnmounted, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import DailyTab from '../components/overview/DailyTab.vue'
@@ -57,14 +60,15 @@ const loading = ref(false)
 const error = ref('')
 let controller: AbortController | null = null
 const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date())
-const tabs = [
+const allTabs = [
   { key: 'daily', label: '日概览' }, { key: 'limit-up', label: '涨停' },
   {key:'short-term',label:'短线异动'},
   { key: 'ladder', label: '连板天梯' },
   { key: 'limit-down', label: '跌停' }, { key: 'dragon-tiger', label: '游资动向' },
   { key: 'top-gainers', label: '涨幅榜' },
 ]
-const activeTab = computed(() => tabs.find(tab => tab.key === route.query.tab)?.key || 'daily')
+const tabs=computed(()=>allTabs.filter(tab=>!auth.isGuest || !['short-term','dragon-tiger'].includes(tab.key)))
+const activeTab = computed(() => tabs.value.find(tab => tab.key === route.query.tab)?.key || 'daily')
 const previousDate = computed(() => [...(dashboard.value?.available_dates || [])].reverse().find(d => d < selectedDate.value) || '')
 const nextDate = computed(() => dashboard.value?.available_dates.find(d => d > selectedDate.value) || '')
 const statusText = computed(() => ({ ready: '统计已就绪', partial: '部分数据待补齐', missing: '所选日期暂无统计' })[dashboard.value?.status || 'missing'])
@@ -95,7 +99,7 @@ async function loadDashboard(date?: string) {
 }
 function changeTab(tab: string) { router.replace({ name: 'overview', query: { ...route.query, tab } }) }
 function changeAnomalyMode(mode:'intraday'|'close'){router.replace({name:'overview',query:{...route.query,mode}})}
-async function refreshUnread(){if(!selectedDate.value || document.hidden)return;unreadController?.abort();const request=new AbortController();unreadController=request;try{const [live,close]=await Promise.all([fetchShortTermUnread(today,'intraday',request.signal),fetchShortTermUnread(selectedDate.value,'close',request.signal)]);if(!request.signal.aborted)shortUnread.value=live.unread+close.unread}catch{if(!request.signal.aborted)shortUnread.value=null}}
+async function refreshUnread(){if(auth.isGuest || !selectedDate.value || document.hidden)return;unreadController?.abort();const request=new AbortController();unreadController=request;try{const [live,close]=await Promise.all([fetchShortTermUnread(today,'intraday',request.signal),fetchShortTermUnread(selectedDate.value,'close',request.signal)]);if(!request.signal.aborted)shortUnread.value=live.unread+close.unread}catch{if(!request.signal.aborted)shortUnread.value=null}}
 function changeDate(date: string) { if (date) loadDashboard(date) }
 function onDateInput(event: Event) { changeDate((event.target as HTMLInputElement).value) }
 async function addToWl(code: string) {

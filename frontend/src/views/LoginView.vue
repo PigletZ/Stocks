@@ -31,12 +31,15 @@
       <button class="submit" type="submit" :disabled="loading">
         {{ loading ? '登录中...' : '登 录' }}
       </button>
+      <button v-if="guestEnabled" class="guest-entry" type="button" :disabled="loading" @click="visit">访客浏览 · 公共行情只读</button>
+      <small v-if="guestEnabled">访客不显示个人记录，也不能修改数据或调用 AI。</small>
     </form>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref,onMounted } from 'vue'
+import { api } from '../api/client'
 import { useRouter, useRoute } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
 
@@ -48,6 +51,9 @@ const username = ref('')
 const password = ref('')
 const loading = ref(false)
 const error = ref('')
+const guestEnabled=ref(false)
+onMounted(async()=>{try{guestEnabled.value=(await api.get('/auth/options')).data.guest_enabled}catch{guestEnabled.value=false}})
+async function visit(){if(loading.value)return;loading.value=true;error.value='';try{await auth.visit();router.replace('/')}catch(e:any){error.value=e?.response?.data?.detail||'访客入口暂不可用'}finally{loading.value=false}}
 
 async function onSubmit() {
   if (loading.value) return
@@ -70,6 +76,7 @@ async function onSubmit() {
 </script>
 
 <style scoped>
+.guest-entry{padding:10px;border:1px solid #475569;border-radius:6px;background:#172338;color:#bfdbfe;cursor:pointer}small{color:#94a3b8;font-size:11px;line-height:1.8}
 .login-page {
   display: flex;
   align-items: center;

@@ -111,6 +111,9 @@ router.beforeEach((to) => {
   if (!auth.isAuthenticated) {
     return { name: 'login', query: { redirect: to.fullPath } }
   }
+  if(auth.isGuest && !['overview','stock-list','stock-detail','etf-list','financial'].includes(String(to.name)))return {name:'overview'}
+  if(auth.isGuest && to.name==='overview' && ['short-term','dragon-tiger'].includes(String(to.query.tab)))return {name:'overview',query:{...to.query,tab:'daily',event:undefined}}
+  if(auth.isGuest && to.name==='etf-list' && to.query.view!=='performance')return {name:'etf-list',query:{...to.query,view:'performance',fund_batch:undefined}}
   return true
 })
 

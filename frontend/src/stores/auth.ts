@@ -10,6 +10,7 @@ export const useAuthStore = defineStore('auth', () => {
   const token = ref<string>(localStorage.getItem(TOKEN_KEY) || '')
   const expiresAt = ref<number>(Number(localStorage.getItem(EXP_KEY) || 0))
   const username = ref<string>(localStorage.getItem(USER_KEY) || '')
+  const isGuest=computed(()=>{try{const raw=token.value.split('.')[0].replace(/-/g,'+').replace(/_/g,'/');return JSON.parse(atob(raw)).r==='guest'}catch{return false}})
 
   // token 存在且未过期（expiresAt 为 Unix 秒）
   const isAuthenticated = computed(
@@ -18,13 +19,19 @@ export const useAuthStore = defineStore('auth', () => {
 
   async function login(user: string, password: string) {
     const res = await api.post('/auth/login', { username: user, password })
-    token.value = res.data.token
-    expiresAt.value = res.data.expires_at
-    username.value = res.data.username
+    applySession(res.data)
+  }
+
+  function applySession(data:{token:string;expires_at:number;username:string}) {
+    token.value = data.token
+    expiresAt.value = data.expires_at
+    username.value = data.username
     localStorage.setItem(TOKEN_KEY, token.value)
     localStorage.setItem(EXP_KEY, String(expiresAt.value))
     localStorage.setItem(USER_KEY, username.value)
   }
+
+  async function visit(){applySession((await api.post('/auth/guest')).data)}
 
   function logout() {
     token.value = ''
@@ -35,5 +42,5 @@ export const useAuthStore = defineStore('auth', () => {
     localStorage.removeItem(USER_KEY)
   }
 
-  return { token, expiresAt, username, isAuthenticated, login, logout }
+  return { token, expiresAt, username, isAuthenticated, isGuest, login, visit, logout }
 })

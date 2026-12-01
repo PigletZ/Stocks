@@ -46,7 +46,7 @@
                 <td>{{ item.industry || '-' }}</td>
                 <td class="actions">
                   <router-link :to="`/stock/${item.code}`" class="btn-link">复盘</router-link>
-                  <button class="btn-link" @click="$emit('add-watchlist', item.code)">加自选</button>
+                  <button v-if="!auth.isGuest" class="btn-link" @click="$emit('add-watchlist', item.code)">加自选</button>
                 </td>
               </tr>
             </tbody>
@@ -88,7 +88,7 @@
                 <td>{{ item.industry || '-' }}</td>
                 <td class="actions">
                   <router-link :to="`/stock/${item.code}`" class="btn-link">复盘</router-link>
-                  <button class="btn-link" @click="$emit('add-watchlist', item.code)">加自选</button>
+                  <button v-if="!auth.isGuest" class="btn-link" @click="$emit('add-watchlist', item.code)">加自选</button>
                 </td>
               </tr>
             </tbody>
@@ -130,7 +130,7 @@
                 <td>{{ item.industry || '-' }}</td>
                 <td class="actions">
                   <router-link :to="`/stock/${item.code}`" class="btn-link">复盘</router-link>
-                  <button class="btn-link" @click="$emit('add-watchlist', item.code)">加自选</button>
+                  <button v-if="!auth.isGuest" class="btn-link" @click="$emit('add-watchlist', item.code)">加自选</button>
                 </td>
               </tr>
             </tbody>
@@ -145,6 +145,9 @@
 </template>
 
 <script setup lang="ts">
+import {useAuthStore} from "../../stores/auth"
+const auth=useAuthStore()
+
 import { ref, onMounted, computed } from 'vue'
 import { fetchTopGainers } from '../../api/client'
 import type { TopGainerItem } from '../../api/client'

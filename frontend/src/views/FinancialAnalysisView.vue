@@ -15,7 +15,7 @@
 
     <template v-if="activeTab === 'analysis'">
       <StockPicker v-model="picked" />
-      <router-link class="method-note" :to="{path:'/system',query:{tab:'revisions',subject:picked.length===1?picked[0]?.code:undefined}}">核对源数据修订记录 →</router-link>
+      <router-link v-if="!auth.isGuest" class="method-note" :to="{path:'/system',query:{tab:'revisions',subject:picked.length===1?picked[0]?.code:undefined}}">核对源数据修订记录 →</router-link>
 
       <div v-if="error" class="error-banner">{{ error }}</div>
       <div v-if="loading" class="hint">分析中（首次分析需回源拉取财报，稍候）…</div>
@@ -53,6 +53,9 @@
 </template>
 
 <script setup lang="ts">
+import {useAuthStore} from "../stores/auth"
+const auth=useAuthStore()
+
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import StockPicker from '../components/financial/StockPicker.vue'

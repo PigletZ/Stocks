@@ -185,6 +185,16 @@ class DataRevision(SQLModel, table=True):
     captured_at: datetime = Field(default_factory=datetime.utcnow, index=True)
 
 
+class RevisionReminderState(SQLModel, table=True):
+    __tablename__='revision_reminder_state'
+    id: Optional[int] = Field(default=None,primary_key=True)
+    group_key: str = Field(index=True)
+    upto_revision_id: int = Field(foreign_key='data_revision.id')
+    action: str
+    effective_date: date = Field(index=True)
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+
+
 class ReviewNote(SQLModel, table=True):
     """每日复盘笔记（一天一篇）"""
 

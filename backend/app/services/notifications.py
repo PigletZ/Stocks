@@ -11,7 +11,7 @@ from .notification_groups import groups
 from .signal_feedback import latest as latest_feedback
 from .etf_service import EtfService
 
-SOURCES = ('review', 'short_term', 'seat', 'etf')
+SOURCES = ('review', 'short_term', 'seat', 'etf','revision')
 
 
 def event_rows(session, start, day, now):
@@ -66,6 +66,8 @@ class NotificationService:
                 'state':('snoozed' if row['snooze_until'] else 'read') if row['hidden'] else 'unread',
                 'holding':held.get(row['code']),'recorded_at':None,'link':link,'evidence_link':link,
                 'event':None,'review':row,'feedback':None})
+        from .revision_reminders import collect
+        items.extend(collect(session,day,days,self.now,holdings))
         all_unread=sum(row['unread'] for row in items)
         recent=[];calendar_known=False
         if focus=='recent':
@@ -73,7 +75,7 @@ class NotificationService:
             if calendar:
                 recent=sorted(set(value for value in calendar[0] if value<=day))[-3:]
                 calendar_known=len(recent)==3
-            if calendar_known:items=[row for row in items if row['source']=='review' or row['date'] in {str(value) for value in recent}]
+            if calendar_known:items=[row for row in items if row['source'] in ('review','revision') or row['date'] in {str(value) for value in recent}]
         unread_groups=groups([row for row in items if row['unread']])
         counts = {'unread':sum(item['unread'] for item in items), 'total':len(items),
             'holdings_unread':sum(item['unread'] and bool(item['holding']) for item in items),

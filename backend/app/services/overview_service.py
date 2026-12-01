@@ -89,6 +89,13 @@ class OverviewService:
 
     def _fetch_limit_list_for_date(self, target_date: date) -> Optional[pd.DataFrame]:
         """获取指定日期的 Tushare limit_list_d 数据"""
+        from ..access import guest_read_only
+        if guest_read_only.get():
+            from ..database import engine
+            from ..models import LimitUpDaily
+            with Session(engine) as session:
+                rows=session.exec(select(LimitUpDaily).where(LimitUpDaily.trade_date==target_date)).all()
+                return pd.DataFrame([{**r.model_dump(),'ts_code':r.stock_code+'.SH','limit':r.limit_type} for r in rows])
         try:
             date_str = target_date.strftime("%Y%m%d")
             df = self._get_tushare_pro().limit_list_d(trade_date=date_str)

@@ -228,6 +228,10 @@ class FinancialService:
 
     def ensure_fresh(self, codes: List[str], session: Session, strict: bool = False) -> Dict[str, Dict[str, int]]:
         """每股 1 次 income 轻量查询；有新公告则三表全量回源。返回实际刷新的股票及条数。"""
+        from ..access import guest_read_only
+        if guest_read_only.get():
+            self.refresh_warnings.update({code:'访客只读已有财报缓存，未触发回源核验' for code in codes})
+            return {}
         refreshed = {}
         pro = self._get_tushare_pro()
         for code in codes:

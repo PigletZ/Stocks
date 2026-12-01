@@ -14,5 +14,16 @@ def create_db_and_tables():
 
 
 def get_session():
+    from .access import guest_read_only
+    if guest_read_only.get():
+        with engine.connect() as connection:
+            connection.exec_driver_sql('PRAGMA query_only=ON')
+            try:
+                with Session(bind=connection) as session:yield session
+            finally:
+                connection.rollback()
+                connection.exec_driver_sql('PRAGMA query_only=OFF')
+                connection.rollback()
+        return
     with Session(engine) as session:
         yield session

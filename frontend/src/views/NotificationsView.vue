@@ -2,9 +2,10 @@
   <div class="notifications-page">
     <header class="page-heading"><div><span class="eyebrow">与你有关的变化</span><h1>提醒中心</h1><p>先处理重要变化，再打开原始依据核对。</p></div><div class="tools"><label>截至日期<input type="date" :value="date" :max="today" @change="change({date:input($event)})" /></label><button :disabled="loading" @click="refreshActive">{{ loading?'更新中…':'刷新' }}</button></div></header>
     <p v-if="error" class="message error" role="alert">{{ error }}</p><p v-if="notice" class="message success" role="status">{{ notice }}</p>
-    <nav class="view-tabs" aria-label="提醒中心视图"><button :class="{active:!outcomeView}" @click="change({view:'inbox'})">待处理提醒</button><button :class="{active:outcomeView}" @click="change({view:'outcomes'})">效果回看</button></nav>
+    <nav class="view-tabs" aria-label="提醒中心视图"><button :class="{active:!outcomeView&&!weeklyView}" @click="change({view:'inbox'})">待处理提醒</button><button :class="{active:outcomeView}" @click="change({view:'outcomes'})">效果回看</button><button :class="{active:weeklyView}" @click="change({view:'weekly'})">每周复盘</button></nav>
+    <WeeklyReviewPanel v-if="weeklyView" :week="date" :refresh-token="weeklyRefresh" @week-change="change({date:$event})" />
     <OutcomeReviewPanel v-if="outcomeView" :date="date" :days="days" :refresh-token="outcomeRefresh" @days-change="change({days:String($event)})" />
-    <template v-else-if="data">
+    <template v-else-if="!weeklyView&&data">
       <section class="metrics" aria-label="提醒概况">
         <button :class="{selected:state==='unread'&&!heldOnly}" @click="change({state:'unread',source:'all',held:'0'})"><span>{{ grouped?'未处理事项':'未处理记录' }}</span><b>{{ grouped?data.counts.groups_unread:data.counts.unread }}</b><small>涵盖 {{ data.counts.unread }} 条原始记录</small></button>
         <button :class="{selected:heldOnly}" @click="change({state:'unread',source:'all',held:'1'})"><span>关联持仓</span><b>{{ grouped?data.counts.holdings_groups_unread:data.counts.holdings_unread }}</b><small>按截至日期的持仓关联</small></button>
@@ -30,11 +31,12 @@
 <script setup lang="ts">
 import {computed,defineAsyncComponent,onMounted,onUnmounted,ref,watch} from 'vue'
 import {useRoute,useRouter} from 'vue-router'
-import {fetchNotifications,saveHoldingMonitor,setShortTermState,updateReviewReminder} from '../api/client'
+import {fetchNotifications,saveHoldingMonitor,setShortTermState,updateReviewReminder,markRevisionReminder} from '../api/client'
 import type {NotificationItem,NotificationPage,NotificationSource} from '../api/client'
 import {createLatestLoader} from '../utils/latestLoader'
 import NotificationCard from '../components/NotificationCard.vue'
 const OutcomeReviewPanel=defineAsyncComponent(()=>import('../components/OutcomeReviewPanel.vue'))
+const WeeklyReviewPanel=defineAsyncComponent(()=>import('../components/WeeklyReviewPanel.vue'))
 const route=useRoute(),router=useRouter()
 const today=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai'}).format(new Date())
 const date=computed(()=>typeof route.query.date==='string'?route.query.date:today)
@@ -42,15 +44,16 @@ const source=computed(()=>typeof route.query.source==='string'?route.query.sourc
 const state=computed(()=>typeof route.query.state==='string'?route.query.state:'unread')
 const days=computed(()=>Number(route.query.days)||30),heldOnly=computed(()=>route.query.held==='1')
 const focus=computed(()=>route.query.focus==='all'?'all':'recent')
-const sources=[{value:'all',label:'全部'},{value:'review',label:'复盘待办'},{value:'short_term',label:'短线异动'},{value:'seat',label:'游资／席位'},{value:'etf',label:'宽基 ETF'}]
+const sources=[{value:'all',label:'全部'},{value:'review',label:'复盘待办'},{value:'short_term',label:'短线异动'},{value:'seat',label:'游资／席位'},{value:'etf',label:'宽基 ETF'},{value:'revision',label:'关联数据修订'}]
 const outcomeView=computed(()=>route.query.view==='outcomes'),grouped=computed(()=>route.query.grouped!=='0'),outcomeRefresh=ref(0)
+const weeklyView=computed(()=>route.query.view==='weekly'),weeklyRefresh=ref(0)
 const data=ref<NotificationPage|null>(null),loading=ref(false),error=ref(''),notice=ref(''),working=ref(''),saving=ref(false),includeHoldings=ref(false)
 let disposed=false,timer:ReturnType<typeof setInterval>|undefined
 const loader=createLatestLoader<NotificationPage>({pending:value=>loading.value=value,reject:()=>error.value='提醒读取失败，请刷新重试；未确认的数量不作为零条。',resolve:value=>{const dirty=data.value&&includeHoldings.value!==data.value.monitor.settings.include_holdings;data.value=value;if(!dirty)includeHoldings.value=value.monitor.settings.include_holdings}})
 function input(event:Event){return (event.target as HTMLInputElement).value}
 function change(values:Record<string,string>,reset=true){router.replace({query:{...route.query,...(reset?{page:'1'}:{}),...values}})}
 const displayedGroups=computed(()=>data.value?.grouped?data.value.groups:(data.value?.items||[]).map(item=>({key:item.key,preview:item,items:[item],records:1,unread:Number(item.unread),first_date:item.date,last_date:item.date,priority:item.priority,retriggered:!!item.event&&item.event.cycle>1})))
-function refreshActive(){if(outcomeView.value)outcomeRefresh.value++;else refresh()}
+function refreshActive(){if(weeklyView.value)weeklyRefresh.value++;else if(outcomeView.value)outcomeRefresh.value++;else refresh()}
 function refresh(){error.value='';return loader.load(signal=>fetchNotifications({date:date.value,days:days.value,source:source.value,state:state.value,holdings_only:heldOnly.value,page:Number(route.query.page)||1,grouped:grouped.value,focus:focus.value},signal))}
 function message(e:any,fallback:string){return typeof e?.response?.data?.detail==='string'?e.response.data.detail:fallback}
 function tomorrow(value:string){const next=new Date(value+'T00:00:00Z');next.setUTCDate(next.getUTCDate()+1);return next.toISOString().slice(0,10)}
@@ -58,7 +61,8 @@ async function mark(item:NotificationItem,action:'read'|'ignore'|'snooze'|'reset
   if(working.value)return
   const scope=route.fullPath;working.value=item.key;error.value='';notice.value=''
   try{
-    if(item.event&&action!=='snooze')await setShortTermState(item.event.id,item.event.date,action)
+    if(item.revision&&action!=='snooze')await markRevisionReminder(item.revision.latest_revision_id,date.value,action)
+    else if(item.event&&action!=='snooze')await setShortTermState(item.event.id,item.event.date,action)
     else if(item.review&&action!=='ignore')await updateReviewReminder(item.review.key,date.value,action,action==='snooze'?tomorrow(date.value):undefined)
     else return
     if(disposed||scope!==route.fullPath)return
@@ -66,9 +70,9 @@ async function mark(item:NotificationItem,action:'read'|'ignore'|'snooze'|'reset
   }catch(e){if(!disposed&&scope===route.fullPath)error.value=message(e,'处理结果尚未确认，请刷新核对。')}finally{if(!disposed)working.value=''}
 }
 async function saveScope(){if(!data.value||saving.value)return;saving.value=true;error.value='';notice.value='';try{const result=await saveHoldingMonitor(includeHoldings.value);if(disposed||!data.value)return;includeHoldings.value=result.include_holdings;data.value.monitor.settings=result;notice.value='持仓联动范围已保存，下次后台扫描生效。';await refresh()}catch(e){if(!disposed)error.value=message(e,'范围保存结果未确认，请刷新核对。')}finally{if(!disposed)saving.value=false}}
-watch(()=>route.fullPath,()=>{loader.cancel();data.value=null;notice.value='';if(!outcomeView.value)refresh()})
-function poll(){if(!outcomeView.value&&!document.hidden&&!loading.value&&!working.value&&!saving.value)refresh()}
-onMounted(()=>{if(!outcomeView.value)refresh();timer=setInterval(poll,60000);document.addEventListener('visibilitychange',poll)})
+watch(()=>route.fullPath,()=>{loader.cancel();data.value=null;notice.value='';if(!outcomeView.value&&!weeklyView.value)refresh()})
+function poll(){if(!outcomeView.value&&!weeklyView.value&&!document.hidden&&!loading.value&&!working.value&&!saving.value)refresh()}
+onMounted(()=>{if(!outcomeView.value&&!weeklyView.value)refresh();timer=setInterval(poll,60000);document.addEventListener('visibilitychange',poll)})
 onUnmounted(()=>{disposed=true;loader.dispose();if(timer)clearInterval(timer);document.removeEventListener('visibilitychange',poll)})
 </script>
 <style scoped>

@@ -5,6 +5,7 @@ from decimal import Decimal,InvalidOperation
 
 
 def identity(item):
+    if item.get('revision'):return ['revision',item['revision']['group_key']]
     event=item['event']
     if not event:return ['review',item['review']['key']]
     direction=''

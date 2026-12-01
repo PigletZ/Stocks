@@ -14,7 +14,7 @@
         <button class="btn-primary" @click="loadBars" :disabled="loading">
           {{ loading ? '加载中...' : '加载' }}
         </button>
-        <button class="btn-secondary" @click="forceSync" :disabled="loading">同步</button>
+        <button v-if="!auth.isGuest" class="btn-secondary" @click="forceSync" :disabled="loading">同步</button>
       </div>
     </div>
 
@@ -88,6 +88,9 @@
 </template>
 
 <script setup lang="ts">
+import {useAuthStore} from "../stores/auth"
+const auth=useAuthStore()
+
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
 import ChartPanel from '../components/ChartPanel.vue'
@@ -226,7 +229,7 @@ onUnmounted(pause)
 onMounted(() => {
   loadStockInfo()
   loadBars()
-  recordRecentView(code.value).catch((err) => {
+  if(!auth.isGuest)recordRecentView(code.value).catch((err) => {
     console.error('Failed to record recent view', err)
   })
 })

@@ -3,10 +3,10 @@
     <div class="header">
       <h1>全市场股票</h1>
       <div class="header-actions">
-        <button class="btn-secondary" @click="syncQuotes" :disabled="syncingQuotes">
+        <button v-if="!auth.isGuest" class="btn-secondary" @click="syncQuotes" :disabled="syncingQuotes">
           {{ syncingQuotes ? '同步行情中...' : '同步行情' }}
         </button>
-        <button class="btn-secondary" @click="syncStocks" :disabled="syncingStocks">
+        <button v-if="!auth.isGuest" class="btn-secondary" @click="syncStocks" :disabled="syncingStocks">
           {{ syncingStocks ? '同步中...' : '同步股票列表' }}
         </button>
       </div>
@@ -62,7 +62,7 @@
             <td>{{ stock.list_date || '-' }}</td>
             <td class="actions">
               <router-link :to="`/stock/${stock.code}`" class="btn-link">复盘</router-link>
-              <button class="btn-link" @click="addToWl(stock.code)">加自选</button>
+              <button v-if="!auth.isGuest" class="btn-link" @click="addToWl(stock.code)">加自选</button>
             </td>
           </tr>
         </tbody>
@@ -78,6 +78,9 @@
 </template>
 
 <script setup lang="ts">
+import {useAuthStore} from "../stores/auth"
+const auth=useAuthStore()
+
 import { ref, onMounted, computed } from 'vue'
 import {
   fetchStockList,

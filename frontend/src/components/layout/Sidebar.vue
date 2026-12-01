@@ -2,7 +2,7 @@
   <aside class="sidebar">
     <div class="logo">Stocks</div>
     <nav class="nav">
-      <router-link to="/notifications" class="nav-item" :class="{active:$route.name==='notifications'}">
+      <router-link v-if="!auth.isGuest" to="/notifications" class="nav-item" :class="{active:$route.name==='notifications'}">
         <span class="icon">🔔</span><span>提醒中心</span>
         <span v-if="notifications.unknown" class="notification-count" title="提醒数量暂未确认">?</span>
         <span v-else-if="notifications.unread" class="notification-count" :title="`${notifications.recent?'最近3个已确认交易日行情':'近30个自然日行情'}及当前复盘待办：${notifications.unread} 项，涵盖 ${notifications.rawUnread} 条；完整窗口另有 ${notifications.olderUnread} 条旧记录`">{{ notifications.unread>99?'99+':notifications.unread }}</span>
@@ -26,13 +26,13 @@
           <router-link to="/stocks" class="nav-item" :class="{ active: $route.name === 'stock-list' }">
             全市场股票
           </router-link>
-          <router-link to="/watchlist" class="nav-item" :class="{ active: $route.name === 'watchlist' }">
+          <router-link v-if="!auth.isGuest" to="/watchlist" class="nav-item" :class="{ active: $route.name === 'watchlist' }">
             自选股票
           </router-link>
         </div>
       </div>
 
-      <div class="nav-group">
+      <div v-if="!auth.isGuest" class="nav-group">
         <div class="nav-group-title" @click="reviewExpanded = !reviewExpanded">
           <span>复盘</span>
           <span class="arrow" :class="{ expanded: reviewExpanded }">▶</span>
@@ -58,14 +58,14 @@
 
         </div>
       </div>
-      <router-link to="/system" class="nav-item" :class="{ active: $route.name === 'system' }">
+      <router-link v-if="!auth.isGuest" to="/system" class="nav-item" :class="{ active: $route.name === 'system' }">
         <span class="icon">⚙️</span>
         <span>系统管理</span>
       </router-link>
     </nav>
 
     <div class="sidebar-footer">
-      <span class="user">👤 {{ auth.username || 'root' }}</span>
+      <span class="user">👤 {{ auth.isGuest?'访客 · 仅公共行情只读':auth.username || '管理员' }}</span>
       <button class="logout" @click="onLogout">退出登录</button>
     </div>
   </aside>
@@ -84,7 +84,7 @@ const router = useRouter()
 const auth = useAuthStore()
 const notifications=useNotificationsStore()
 let notificationTimer:ReturnType<typeof setInterval>|undefined
-function refreshNotifications(){if(!document.hidden && auth.isAuthenticated)notifications.refresh()}
+function refreshNotifications(){if(!document.hidden && auth.isAuthenticated && !auth.isGuest)notifications.refresh()}
 onMounted(()=>{refreshNotifications();notificationTimer=setInterval(refreshNotifications,60000);window.addEventListener('focus',refreshNotifications);window.addEventListener('stocks:notifications-changed',refreshNotifications);document.addEventListener('visibilitychange',refreshNotifications)})
 onUnmounted(()=>{if(notificationTimer)clearInterval(notificationTimer);window.removeEventListener('focus',refreshNotifications);window.removeEventListener('stocks:notifications-changed',refreshNotifications);document.removeEventListener('visibilitychange',refreshNotifications);notifications.stop()})
 

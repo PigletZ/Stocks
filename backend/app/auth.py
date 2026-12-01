@@ -12,7 +12,7 @@ import json
 import time
 from typing import Optional
 
-from fastapi import Header, HTTPException
+from fastapi import Header, HTTPException, Request
 
 from .config import settings
 
@@ -37,14 +37,15 @@ def _credential_tag() -> str:
     return _sign(json.dumps(["credentials-v1", settings.auth_username, settings.auth_password]))
 
 
-def create_token(username: str) -> dict:
+def create_token(username: str, role: str = 'admin') -> dict:
     """签发 token，返回 {token, expires_at}（expires_at 为 Unix 秒）。"""
-    expires_at = int(time.time()) + settings.auth_token_ttl
-    raw = _b64encode({"u": username, "exp": expires_at, "cv": _credential_tag()})
+    if role not in ('admin','guest'):raise ValueError('Invalid role')
+    expires_at = int(time.time()) + (min(settings.auth_token_ttl,7200) if role=='guest' else settings.auth_token_ttl)
+    raw = _b64encode({"u": username, "exp": expires_at, "cv": _credential_tag(), 'r':role})
     return {"token": f"{raw}.{_sign(raw)}", "expires_at": expires_at}
 
 
-def verify_token(token: str) -> Optional[str]:
+def principal(token: str) -> Optional[dict]:
     """校验 token，有效则返回用户名，否则返回 None。"""
     if not token or "." not in token:
         return None
@@ -60,14 +61,27 @@ def verify_token(token: str) -> Optional[str]:
     expires_at = payload.get("exp")
     if type(expires_at) is not int or expires_at <= time.time():
         return None
-    if payload.get("u") != settings.auth_username:
+    role=payload.get('r','admin')
+    if role not in ('admin','guest') or (role=='guest' and not settings.guest_enabled):
+        return None
+    if payload.get("u") != (settings.auth_username if role=='admin' else '访客'):
         return None
     credential_tag = payload.get("cv")
     if not isinstance(credential_tag, str) or not hmac.compare_digest(
         credential_tag.encode(), _credential_tag().encode()
     ):
         return None
-    return settings.auth_username
+    return {'username':payload['u'],'role':role}
+
+
+def verify_token(token: str) -> Optional[str]:
+    identity=principal(token)
+    return identity['username'] if identity else None
+
+
+def bearer_token(value):
+    value=value.strip()
+    return value[7:].strip() if value.lower().startswith('bearer ') else value
 
 
 def verify_credentials(username: str, password: str) -> bool:
@@ -77,12 +91,26 @@ def verify_credentials(username: str, password: str) -> bool:
     )
 
 
-def require_auth(authorization: str = Header(default="")) -> str:
+GUEST_GET = {
+    '/api/auth/me','/api/stocks','/api/stocks/industries','/api/stocks/{code}',
+    '/api/stocks/{code}/daily-history','/api/bars/{code}', '/api/overview/dashboard',
+    '/api/overview/trade-dates','/api/overview/market-history','/api/overview/index-bars/{code}',
+    '/api/overview/limit-up','/api/overview/limit-down','/api/overview/opened-limit',
+    '/api/overview/top-gainers','/api/overview/sectors-daily','/api/review/limit-ladder','/api/review/limit-performance',
+    '/api/etfs/dashboard','/api/etfs/list','/api/etfs/categories','/api/etfs/gainers',
+    '/api/financial/statements','/api/financial/highlight-rank',
+}
+
+
+def require_auth(authorization: str = Header(default=""), request: Request = None) -> str:
     """FastAPI 依赖：从 Authorization 头校验 Bearer token，失败抛 401。"""
-    token = authorization.strip()
-    if token.lower().startswith("bearer "):
-        token = token[7:].strip()
-    username = verify_token(token)
-    if not username:
+    token = bearer_token(authorization)
+    identity = principal(token)
+    if not identity:
         raise HTTPException(status_code=401, detail="未登录或登录已过期")
-    return username
+    if identity['role']=='guest':
+        route=getattr(request.scope.get('route'),'path','') if request is not None else ''
+        allowed=request is not None and ((request.method=='GET' and route in GUEST_GET) or
+            (request.method=='POST' and route=='/api/financial/compare'))
+        if not allowed:raise HTTPException(403,'访客仅可查看公共行情，不能访问个人记录或执行管理操作')
+    return identity['username']

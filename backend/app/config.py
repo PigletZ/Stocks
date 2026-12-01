@@ -34,6 +34,7 @@ def _load_tushare_token() -> str:
 
 
 class Settings(BaseSettings):
+    guest_enabled: bool = False
     database_url: str = "sqlite:///./stocks.db"
     tushare_token: str = ""
     public_host: str = ""  # 公网 IP 或域名，用于 CORS 白名单
