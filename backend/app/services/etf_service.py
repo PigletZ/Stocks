@@ -286,20 +286,53 @@ class EtfService:
         return self._cached_frame("basic", "ETF 基础资料", get_preferences().etf_basic_cache_seconds,
                                   lambda: self._get_tushare_pro().fund_basic(market="E"), normalize)
 
-    def _fetch_etf_daily_for_date(self, target_date: date) -> pd.DataFrame:
+    def _normalize_daily(self, df, target_date):
+        import numpy as np
+        date_str = target_date.strftime('%Y%m%d')
+        if df is None or df.empty or not {'ts_code','trade_date','close','pct_chg','amount'}.issubset(df.columns):
+            raise ValueError('empty fund quotes')
+        df = df.copy()
+        if (not df['trade_date'].astype(str).eq(date_str).all() or
+                not df['ts_code'].astype(str).str.fullmatch(r'\d{6}\.(SH|SZ)').all() or df['ts_code'].duplicated().any()):
+            raise ValueError('incorrect or duplicate fund quote identity')
+        for field in ('close','pct_chg','amount'):
+            df[field] = pd.to_numeric(df[field],errors='coerce')
+            if not np.isfinite(df[field]).all():raise ValueError('nonfinite fund quote')
+        if (df['close']<=0).any() or (df['amount']<0).any():raise ValueError('invalid fund price or amount')
+        df['code'] = df['ts_code'].str[:6]
+        basic = self._frame_cache.get('basic')
+        if basic is not None and 'code' in basic[1]:
+            members = basic[1]
+            if 'list_date' in members:
+                listed = pd.to_datetime(members['list_date'],format='%Y%m%d',errors='coerce')
+                members = members[listed.isna() | (listed.dt.date<=target_date)]
+            expected = set(members['code'].astype(str))
+            if len(expected)>=20 and len(expected & set(df['code']))<len(expected)*.9:
+                raise ValueError('fund quotes cover less than 90% of cached listed ETF universe')
+        return df
+
+    def _fetch_etf_daily_for_date(self, target_date: date, force=False) -> pd.DataFrame:
         """从 Tushare 获取指定交易日的全市场 ETF 日线"""
         date_str = target_date.strftime("%Y%m%d")
 
+        cached = self._frame_cache.get('daily-'+date_str)
         def normalize(df):
-            if df is None or df.empty or not {"ts_code", "trade_date", "close", "pct_chg", "amount"}.issubset(df.columns):
-                raise ValueError("empty fund quotes")
-            if not df["trade_date"].astype(str).eq(date_str).all():
-                raise ValueError("incorrect quote date")
-            df = df.copy()
-            df["code"] = df["ts_code"].astype(str).apply(self._ts_code_to_code)
-            return df
-        return self._cached_frame(f"daily-{date_str}", f"ETF 日线 {target_date.isoformat()}", get_preferences().etf_daily_cache_seconds,
-                                  lambda: self._get_tushare_pro().fund_daily(trade_date=date_str),
+            frame = self._normalize_daily(df,target_date)
+            if cached is not None and len(frame)<len(cached[1])*.95:
+                raise ValueError('fund quote response shrank; retaining previous data')
+            return frame
+        def fetch():
+            pages, seen = [], set()
+            for offset in range(0,50000,5000):
+                page = self._get_tushare_pro().fund_daily(trade_date=date_str,limit=5000,offset=offset)
+                if page is None:raise ValueError('missing quote page')
+                if page.empty:return pd.concat(pages,ignore_index=True) if pages else page
+                if 'ts_code' not in page or set(page['ts_code']) & seen:raise ValueError('repeated quote page')
+                seen.update(page['ts_code']);pages.append(page)
+                if len(page)<5000:return pd.concat(pages,ignore_index=True)
+            raise ValueError('fund quote pagination limit exceeded')
+        return self._cached_frame(f"daily-{date_str}", f"ETF 日线 {target_date.isoformat()}", 0 if force else get_preferences().etf_daily_cache_seconds,
+                                  fetch,
                                   normalize, allow_empty=True)
 
     def _fetch_etf_factors_for_date(self, target_date: date) -> pd.DataFrame:

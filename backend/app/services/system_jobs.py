@@ -9,6 +9,7 @@ from .job_monitor import process_alive,waiting_expired
 from .runtime_state import RuntimeStore, redact
 
 JOBS = [
+    {'key':'etf-quotes','name':'ETF 报价核对','impact':'ETF 行情与方向、区间报价端点及修订记录','log':'etf_quotes.log'},
     {'key':'backup','name':'数据库备份','impact':'每日一致性备份及自动副本保留','log':'backup.log'},
     {'key':'backup-restore','name':'隔离恢复演练','impact':'校验备份可恢复，不覆盖业务数据库','log':'backup_restore.log'},
     {'key':'broad-funds','name':'宽基资金观察采集','impact':'ETF 成交异动、份额估算和收盘提醒','log':'broad_funds.log'},
@@ -101,7 +102,9 @@ def discover_schedules(now):
             elif 'scripts/scan_short_term.py' in command:
                 keys=['short-term']
             elif "scripts/import_daily.py" in command:
-                keys = ["daily"]
+                keys = ["daily", "etf-quotes"]
+            elif 'scripts/sync_etf_quotes.py' in command:
+                keys = ['etf-quotes']
             elif "scripts/sync_fin_daily.py" in command:
                 keys = ["financial"]
             elif "scripts/sync_strategy_data.py" in command:

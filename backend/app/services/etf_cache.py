@@ -17,6 +17,7 @@ class EtfFrameCache:
     def __init__(self, directory=None):
         self.directory = Path(directory) if directory is not None else Path(__file__).resolve().parents[2] / ".cache" / "etf"
         self._memory = {}
+        self._versions = {}
 
     def _path(self, key):
         if not re.fullmatch(r"[a-z0-9-]+", key):
@@ -25,6 +26,13 @@ class EtfFrameCache:
 
     def get(self, key):
         cached = self._memory.get(key)
+        try:
+            stat = self._path(key).stat()
+            version = (stat.st_mtime_ns,stat.st_size)
+            if self._versions.get(key) != version:
+                cached = None
+        except OSError:
+            version = None
         if cached is None:
             try:
                 payload = json.loads(self._path(key).read_text(encoding="utf-8"))
@@ -36,6 +44,7 @@ class EtfFrameCache:
                 frame = pd.DataFrame(payload["frame"]["data"], columns=payload["frame"]["columns"])
                 cached = (fetched_at, frame)
                 self._memory[key] = cached
+                self._versions[key] = version
                 self._trim_memory()
             except (OSError, ValueError, KeyError, TypeError):
                 return None
@@ -54,6 +63,8 @@ class EtfFrameCache:
                 temporary = handle.name
                 json.dump(payload, handle, ensure_ascii=False)
             os.replace(temporary, self._path(key))
+            stat = self._path(key).stat()
+            self._versions[key] = (stat.st_mtime_ns,stat.st_size)
             # 与原内存缓存一致，仅保留最近写入的 100 个日线快照。
             for prefix in ('daily-', 'factor-'):
                 snapshots = sorted(self.directory.glob(prefix+'*.json'), key=lambda path: path.stat().st_mtime, reverse=True)

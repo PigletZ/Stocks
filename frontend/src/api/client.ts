@@ -1248,7 +1248,7 @@ export interface PriceCoverage {
   windows: { days: number; base_date: string | null; valid: number; total: number; missing_factors: number; coverage_pct: number | null }[]
 }
 export interface MaintenanceJob {
-  action: 'daily' | 'factors' | 'backup' | 'short_term' | 'hot_money' | 'broad_funds' | 'restore_check'; name: string; description: string; status: SystemState; message: string
+  action: 'daily' | 'factors' | 'backup' | 'short_term' | 'hot_money' | 'broad_funds' | 'restore_check' | 'etf_quotes'; name: string; description: string; status: SystemState; message: string
   requested_at: string | null; next_allowed_at: string | null; can_start: boolean; record: JobRunRecord | null
 }
 export async function fetchMaintenanceJobs(signal?: AbortSignal): Promise<MaintenanceJob[]> {
@@ -1256,6 +1256,23 @@ export async function fetchMaintenanceJobs(signal?: AbortSignal): Promise<Mainte
 }
 export async function startMaintenance(action: MaintenanceJob['action']): Promise<{accepted: boolean; job: MaintenanceJob}> {
   return (await api.post('/system/maintenance/' + action, undefined, {timeout: 15000})).data
+}
+
+export interface DataRevisionChange { field:string;label:string;before:unknown;after:unknown;kind:'added'|'removed'|'changed' }
+export interface DataRevisionRecord {
+  id:number;source:string;source_label:string;subject:string;business_date:string;captured_at:string;changed_fields:number;changes:DataRevisionChange[]
+}
+export interface DataRevisionList {
+  as_of:string;days:number;total:number;page:number;page_size:number;sources:{key:string;label:string}[];items:DataRevisionRecord[]
+}
+export interface DataRevisionDetail extends DataRevisionRecord {
+  impact:string;related:{observations:{id:number;date:string;reason:string}[];events:{id:number;date:string;title:string;mode:string}[];truncated:boolean;note:string}
+}
+export async function fetchDataRevisions(params:{as_of:string;days:number;source?:string;subject?:string;business_date?:string;page:number},signal?:AbortSignal):Promise<DataRevisionList> {
+  return (await api.get('/data-revisions',{params,signal,timeout:20000})).data
+}
+export async function fetchDataRevision(id:number,as_of:string,signal?:AbortSignal):Promise<DataRevisionDetail> {
+  return (await api.get('/data-revisions/'+id,{params:{as_of},signal,timeout:20000})).data
 }
 
 export interface ShortTermSettings {

@@ -14,8 +14,10 @@ try:
 except ImportError:
     fcntl = None
 
-Action = Literal['daily', 'factors', 'backup', 'short_term', 'hot_money', 'broad_funds', 'restore_check']
+Action = Literal['daily', 'factors', 'backup', 'short_term', 'hot_money', 'broad_funds', 'restore_check', 'etf_quotes']
 ACTIONS = {
+    'etf_quotes': {'key':'etf-quotes','name':'补齐 ETF 报价','description':'核对近期 ETF 日线及 2/5/10/20 日端点，保留旧缓存并记录已入库报价修订。',
+                   'script':'sync_etf_quotes.py','args':[],'log':'etf_quotes.log'},
     'restore_check': {'key':'backup-restore','name':'验证备份可恢复','description':'在私有临时数据库中恢复最近校验备份，核对结构和行数，完成后清理临时副本；不覆盖业务库。',
                       'script':'verify_backup_restore.py','args':[],'log':'backup_restore.log'},
     'broad_funds': {'key':'broad-funds','name':'核对宽基资金资料','description':'核对固定宽基篮子的行情、份额、单位净值和复权因子；不调用 AI。',

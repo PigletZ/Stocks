@@ -46,6 +46,7 @@
         </section>
       </div>
 
+      <DataRevisions v-if="tab === 'revisions'" />
       <div v-if="tab === 'settings'" class="section-stack">
         <SystemMaintenance @completed="load" />
         <section class="panel"><div class="section-heading"><div><h2>配置状态</h2><p>{{ status.configuration.note }}</p></div><small>版本 {{ status.runtime.version || '未知' }} · 服务启动 {{ formatTime(status.runtime.started_at) }}</small></div><div class="configuration-grid"><div><span>Tushare 凭据</span><strong>{{ status.configuration.tushare_configured ? '已配置，权限见诊断' : '未配置' }}</strong></div><div><span>登录验证</span><strong>{{ status.configuration.authentication_configured ? '已配置' : '未配置' }}</strong></div><div><span>公网访问白名单</span><strong>{{ status.configuration.public_host_configured ? '已配置' : '使用本地开发默认值' }}</strong></div></div></section>
@@ -59,19 +60,25 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useRoute,useRouter } from 'vue-router'
 import { checkSystemDataSource, fetchSystemStatus, saveSystemPreferences } from '../api/client'
 import type { SystemPreferences, SystemState, SystemStatus } from '../api/client'
 import SystemMaintenance from '../components/system/SystemMaintenance.vue'
 import SystemPriceCoverage from '../components/system/SystemPriceCoverage.vue'
+import DataRevisions from '../components/system/DataRevisions.vue'
+
+const route=useRoute(),router=useRouter()
 
 const status=ref<SystemStatus|null>(null), loading=ref(false), checking=ref(false), saving=ref(false)
-const error=ref(''),operationError=ref(''),notice=ref(''),tab=ref('overview'),autoRefresh=ref(false),showAllAlerts=ref(false)
+const error=ref(''),operationError=ref(''),notice=ref(''),tab=ref(['overview','data','settings','revisions'].includes(String(route.query.tab))?String(route.query.tab):'overview'),autoRefresh=ref(false),showAllAlerts=ref(false)
+watch(tab,value=>router.replace({query:{...route.query,tab:value}}))
+watch(()=>route.query.tab,value=>{tab.value=['overview','data','settings','revisions'].includes(String(value))?String(value):'overview'})
 const preferences=ref<SystemPreferences|null>(null),savedPreferences=ref<SystemPreferences|null>(null)
 const dirty=computed(()=>!!preferences.value && JSON.stringify(preferences.value)!==JSON.stringify(savedPreferences.value))
 const shownAlerts=computed(()=>showAllAlerts.value?status.value?.alerts:status.value?.alerts.slice(0,6))
 const runningJobs=computed(()=>status.value?.cron_jobs.filter(job=>job.status==='running').length || 0)
-const tabs=[{key:'overview',label:'运行概况'},{key:'data',label:'数据与任务'},{key:'settings',label:'配置与维护'}]
+const tabs=[{key:'overview',label:'运行概况'},{key:'data',label:'数据与任务'},{key:'revisions',label:'数据修订'},{key:'settings',label:'配置与维护'}]
 const fields:{key:keyof SystemPreferences;label:string;min:number;max:number;step?:number;unit:string;help:string}[]=[
   {key:'minute_hourly_limit',label:'已确认的分钟接口小时额度',min:1,max:6000,unit:'次 / 小时',help:'默认10；仅填写账号已确认额度，修改配置不会升级权限。检测到更低上游限制时会自动收紧；本地预算与退避跨进程保留。'},
   {key:'request_timeout',label:'接口请求超时',min:3,max:30,unit:'秒',help:'3–30 秒；避免请求长时间挂起'},

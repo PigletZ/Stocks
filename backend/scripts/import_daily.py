@@ -12,6 +12,7 @@ from app.services.job_monitor import tracked_job
 from app.services.review_workbench import today_shanghai
 from scripts.sync_price_factors import sync_recent_factors
 from app.services.collection_timing import collection_target
+from app.services.etf_sync import sync_recent_quotes
 
 
 @tracked_job("daily")
@@ -20,6 +21,7 @@ def main():
         target=collection_target()
         DailySyncService().sync_recent(target, session)
         sync_recent_factors(session, target)
+        sync_recent_quotes(session, target)
 
 
 if __name__ == "__main__":

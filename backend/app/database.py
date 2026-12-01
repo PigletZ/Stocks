@@ -9,6 +9,8 @@ engine = create_engine(
 
 def create_db_and_tables():
     SQLModel.metadata.create_all(engine)
+    from .services.data_revisions import install_triggers
+    install_triggers(engine)
 
 
 def get_session():

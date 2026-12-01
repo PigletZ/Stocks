@@ -159,6 +159,32 @@ class StockDailyQuote(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=datetime.utcnow)
 
 
+class EtfDailyQuote(SQLModel, table=True):
+    """后台核对通过的 ETF 源报价；金额保持 Tushare 原始千元口径。"""
+    __tablename__ = 'etf_daily_quote'
+    __table_args__ = (UniqueConstraint('stock_code', 'trade_date', name='uix_etf_quote_date'),)
+    id: Optional[int] = Field(default=None, primary_key=True)
+    stock_code: str = Field(index=True)
+    trade_date: date = Field(index=True)
+    close: float
+    pct_chg: float
+    amount: float
+    data_json: str
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class DataRevision(SQLModel, table=True):
+    """已入库源数据的追加式修订记录，与源更新处于同一 SQLite 事务。"""
+    __tablename__ = 'data_revision'
+    id: Optional[int] = Field(default=None, primary_key=True)
+    source: str = Field(index=True)
+    subject: str = Field(index=True)
+    business_date: date = Field(index=True)
+    before_json: str
+    after_json: str
+    captured_at: datetime = Field(default_factory=datetime.utcnow, index=True)
+
+
 class ReviewNote(SQLModel, table=True):
     """每日复盘笔记（一天一篇）"""
 
