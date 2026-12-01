@@ -140,3 +140,12 @@ class EtfBackgroundTests(unittest.TestCase):
         self.etf._frame_cache.put('basic',pd.DataFrame([{'code':str(510300+i),'list_date':'20200101'} for i in range(30)]))
         with self.assertRaises(RuntimeError):self.etf._fetch_etf_daily_for_date(self.dates[-1])
         self.assertIsNone(self.etf._frame_cache.get('daily-20261130'))
+
+    def test_unrelated_otc_fund_does_not_block_valid_exchange_quotes(self):
+        frame=self.frame('20261130')
+        otc=self.frame('20261130');otc['ts_code']='158008.OF'
+        self.pro.fund_daily.side_effect=None;self.pro.fund_daily.return_value=pd.concat([frame,otc],ignore_index=True)
+        result=self.etf._fetch_etf_daily_for_date(date(2026,11,30))
+        self.assertEqual(result['code'].tolist(),['510300'])
+        bad=frame.copy();bad['ts_code']='invalid';self.pro.fund_daily.return_value=bad
+        with self.assertRaises(RuntimeError):self.etf._fetch_etf_daily_for_date(date(2026,11,27))

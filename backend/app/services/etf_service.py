@@ -279,6 +279,7 @@ class EtfService:
             df = df.copy()
             df = df[df["name"].fillna("").str.upper().str.contains("ETF", regex=False)]
             df = df[df["status"] == "L"]
+            df = df[df['ts_code'].astype(str).str.fullmatch(r'\d{6}\.(SH|SZ)')]
             if df.empty:
                 raise ValueError("missing listed ETFs")
             df["code"] = df["ts_code"].astype(str).apply(self._ts_code_to_code)
@@ -292,6 +293,11 @@ class EtfService:
         if df is None or df.empty or not {'ts_code','trade_date','close','pct_chg','amount'}.issubset(df.columns):
             raise ValueError('empty fund quotes')
         df = df.copy()
+        # fund_daily 的部分历史响应混有 .OF 场外基金；明确排除，不能阻断整日场内报价。
+        if not df['ts_code'].astype(str).str.fullmatch(r'\d{6}\.(SH|SZ|OF)').all():
+            raise ValueError('incorrect fund quote symbol')
+        df = df[df['ts_code'].astype(str).str.fullmatch(r'\d{6}\.(SH|SZ)')].copy()
+        if df.empty:raise ValueError('no exchange-listed fund quotes')
         if (not df['trade_date'].astype(str).eq(date_str).all() or
                 not df['ts_code'].astype(str).str.fullmatch(r'\d{6}\.(SH|SZ)').all() or df['ts_code'].duplicated().any()):
             raise ValueError('incorrect or duplicate fund quote identity')
