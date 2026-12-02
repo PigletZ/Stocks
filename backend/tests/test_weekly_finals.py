@@ -13,7 +13,9 @@ from app.services.revision_reminders import known_observations,cutoff_for
 
 class WeeklyFinalTests(Shared):
     def report(self):
-        return WeeklyReview(self.now,calendar=Mock(return_value=None),notifications=Mock())
+        notifications=Mock()
+        notifications.get.return_value={'counts':{'groups_unread':0,'unread':0,'sources':{}}}
+        return WeeklyReview(self.now,calendar=Mock(return_value=None),notifications=notifications)
 
     def test_final_is_immutable_and_new_version_retains_previous_files(self):
         observation=self.observation(day=date(2026,11,26),created=datetime(2026,11,26,1))
