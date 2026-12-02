@@ -1345,7 +1345,7 @@ export async function fetchNotificationSummary(signal?:AbortSignal):Promise<{dat
 export async function markRevisionReminder(id:number,date:string,action:'read'|'ignore'|'reset'):Promise<{saved:boolean}>{return (await api.put(`/notifications/revisions/${id}/state`,{date,action})).data}
 export interface WeeklyObservation {id:number;code:string;date:string;deadline:string;reason:string;criterion:string;recorded_at:string;late:boolean;verdict:string;explanation:string;verified_on:string|null;verified_at:string|null;link:NotificationItem['link']}
 export interface WeeklyReport {
-  week_start:string;week_end:string;as_of:string;partial:boolean;generated_at:string;next_week_start:string;next_week_end:string
+  week_start:string;week_end:string;as_of:string;partial:boolean;can_finalize:boolean;generated_at:string;next_week_start:string;next_week_end:string;final?:{version:number;created_at:string}
   summary:{new_observations:number;late_observations:number;verification_updates:number;completed_updates:number;verdicts:Record<string,number>;trigger_cycles:number;late_trigger_cycles:number;
     signal_feedback:Record<string,number>;ai_feedback:Record<string,number>;unread_items:number|null;unread_records:number|null;unread_sources:Record<string,number>|null;overdue:number;remaining:number;next_week:number}
   coverage:{calendar_known:boolean;closed_trade_days:number|null;market_days:number|null;closed_through:string}
@@ -1354,6 +1354,14 @@ export interface WeeklyReport {
 }
 export async function fetchWeeklyReport(week:string,signal?:AbortSignal):Promise<WeeklyReport>{return (await api.get('/notifications/weekly',{params:{week},signal,timeout:30000})).data}
 export async function exportWeeklyReport(week:string,format:'markdown'|'csv',signal?:AbortSignal):Promise<Blob>{return (await api.get('/notifications/weekly/export',{params:{week,format},responseType:'blob',signal,timeout:30000})).data}
+export interface WeeklyFinal {id:number;week_start:string;version:number;created_at:string;digest:string}
+export interface WeeklyFinalResult {report:WeeklyReport;final:WeeklyFinal}
+export async function fetchWeeklyFinals(week:string,signal?:AbortSignal):Promise<{items:WeeklyFinal[]}>{return (await api.get('/notifications/weekly/finals',{params:{week},signal,timeout:30000})).data}
+export async function fetchWeeklyFinal(id:number,signal?:AbortSignal):Promise<WeeklyFinalResult>{return (await api.get(`/notifications/weekly/finals/${id}`,{signal,timeout:30000})).data}
+export async function saveWeeklyFinal(week:string,expected_version:number):Promise<WeeklyFinalResult>{return (await api.post('/notifications/weekly/finals',{week,expected_version},{timeout:30000})).data}
+export async function exportWeeklyFinal(id:number,format:'markdown'|'csv',signal?:AbortSignal):Promise<Blob>{return (await api.get(`/notifications/weekly/finals/${id}/export`,{params:{format},responseType:'blob',signal,timeout:30000})).data}
+export interface VerificationVersion {id:number;date:string;verdict:string;explanation:string;updated_at:string;legacy:boolean}
+export async function fetchVerificationHistory(id:number,date:string,page:number,signal?:AbortSignal):Promise<{items:VerificationVersion[];page:number;pages:number;total:number}>{return (await api.get(`/review/observations/${id}/verification-history`,{params:{date,page},signal})).data}
 export interface SignalFeedback {id:number;event_id:number;rating:'useful'|'noise'|'incorrect'|'clear';comment:string;date:string;created_at:string}
 export async function saveSignalFeedback(id:number,date:string,rating:SignalFeedback['rating'],comment:string):Promise<SignalFeedback>{
   return (await api.post(`/notifications/events/${id}/feedback`,{date,rating,comment})).data

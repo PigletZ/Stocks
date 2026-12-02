@@ -27,6 +27,7 @@
         <p v-if="detail.observation.explanation"><b>人工验证依据</b> {{ detail.observation.explanation }}</p>
         <button @click="openVerification">记录 {{ date }} 的验证</button>
         <form v-if="verificationOpen" class="verify-form" @submit.prevent="verify"><fieldset :disabled="verifying"><select v-model="verdict"><option>符合预期</option><option>不符合预期</option><option>继续观察</option></select><textarea v-model="explanation" maxlength="2000" rows="3" required placeholder="对照原始条件，说明哪些事实支持你的判断。"></textarea><div class="actions"><button class="primary" :disabled="verifying">{{ verifying?'保存中…':'保存人工验证' }}</button><button type="button" @click="verificationOpen=false">收起</button></div></fieldset></form>
+        <VerificationHistory :key="`${detail.observation.id}-${detail.observation.verified_at}`" :id="detail.observation.id" :date="date" />
         <ReviewObservationAssistant :key="detail.observation.id" :date="date" :observation="detail.observation" :entry="detail.entry" :ai="detail.ai" @changed="$emit('saved')" @feedback-changed="$emit('feedbackChanged')" />
       </template>
     </div>
@@ -49,6 +50,7 @@ import type { ReviewConditionSpec, ReviewObservationDetail, ReviewObservationPag
 import { createLatestLoader } from '../../utils/latestLoader'
 import ReviewStockSearch from './ReviewStockSearch.vue'
 import ReviewObservationAssistant from './ReviewObservationAssistant.vue'
+import VerificationHistory from './VerificationHistory.vue'
 const props=defineProps<{date:string;revision:number}>()
 const emit=defineEmits<{saved:[];open:[code:string,name:string];feedbackChanged:[]}>()
 const showForm=ref(false),saving=ref(false),notice=ref(''),error=ref(''),preset=ref('custom'),operator=ref<'ge'|'le'>('ge'),threshold=ref('0'),ruleConfirmed=ref(false)

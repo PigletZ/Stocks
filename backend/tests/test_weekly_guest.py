@@ -104,9 +104,9 @@ class WeeklyTests(Shared):
         self.observation(reason='=HYPERLINK("example")')
         service,_=self.report();result=service.get(self.session,self.day)
         rows=list(csv.reader(io.StringIO(csv_export(result))))
-        entry=next(row for row in rows if row[0]=='new_observations')
+        entry=next(row for row in rows if row[0]=='本周新增关注')
         self.assertTrue(entry[6].startswith("'="))
-        zero=next(row for row in rows if len(row)>6 and row[5]=='late_observations');self.assertEqual(zero[6],'0')
+        zero=next(row for row in rows if len(row)>6 and row[5]=='其中事后补录关注');self.assertEqual(zero[6],'0')
         self.assertIn('每周复盘',markdown(result))
 
 

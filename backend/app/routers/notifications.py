@@ -45,6 +45,48 @@ def weekly_export(week:Optional[date]=None,format:Literal['markdown','csv']='mar
         'Content-Disposition':f'attachment; filename="stocks-weekly-{report["week_start"]}.{extension}"','Cache-Control':'no-store'})
 
 
+class WeeklyFinalIn(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    week:date
+    expected_version:int=0
+
+
+@router.get('/weekly/finals')
+def weekly_finals(week:date,session:Session=Depends(get_session)):
+    from ..services.weekly_finals import listing
+    return {'items':listing(session,week)}
+
+
+@router.post('/weekly/finals')
+def save_weekly_final(body:WeeklyFinalIn,session:Session=Depends(get_session)):
+    from ..services.weekly_finals import save,FinalConflict
+    try:return save(session,body.week,body.expected_version)
+    except FinalConflict as error:raise HTTPException(409,str(error)) from None
+    except ValueError as error:raise HTTPException(400,str(error)) from None
+
+
+@router.get('/weekly/finals/{final_id}')
+def weekly_final(final_id:int,session:Session=Depends(get_session)):
+    import json
+    from ..services.weekly_finals import read,info
+    try:row=read(session,final_id)
+    except LookupError as error:raise HTTPException(404,str(error)) from None
+    except ValueError as error:raise HTTPException(409,str(error)) from None
+    return {'report':json.loads(row.report_json),'final':info(row)}
+
+
+@router.get('/weekly/finals/{final_id}/export')
+def export_weekly_final(final_id:int,format:Literal['markdown','csv']='markdown',session:Session=Depends(get_session)):
+    from ..services.weekly_finals import read
+    try:row=read(session,final_id)
+    except LookupError as error:raise HTTPException(404,str(error)) from None
+    except ValueError as error:raise HTTPException(409,str(error)) from None
+    content=row.markdown_text if format=='markdown' else row.csv_text
+    extension='md' if format=='markdown' else 'csv'
+    return Response(content,media_type='text/markdown' if format=='markdown' else 'text/csv',headers={
+        'Content-Disposition':f'attachment; filename="stocks-weekly-{row.week_start}-v{row.version}.{extension}"','Cache-Control':'no-store'})
+
+
 @router.get('')
 def notifications(target:Optional[date]=Query(None,alias='date'),days:int=Query(30,ge=1,le=90),
                   source:Literal['all','review','short_term','seat','etf','revision']='all',

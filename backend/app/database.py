@@ -11,6 +11,8 @@ def create_db_and_tables():
     SQLModel.metadata.create_all(engine)
     from .services.data_revisions import install_triggers
     install_triggers(engine)
+    from .services.verification_history import install
+    install(engine)
 
 
 def get_session():

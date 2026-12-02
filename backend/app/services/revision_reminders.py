@@ -18,7 +18,8 @@ def cutoff_for(day,now):
 
 def known_observations(session,day,cutoff):
     rows=session.exec(select(ReviewObservation).where(ReviewObservation.observation_date<=day,ReviewObservation.created_at<cutoff)).all()
-    verified=latest_records(session,ReviewVerification,[row.id for row in rows],ReviewVerification.review_date,day,recorded_before=cutoff)
+    from .verification_history import known_verifications
+    verified=known_verifications(session,[row.id for row in rows],day,cutoff)
     return rows,verified
 
 def material(row):

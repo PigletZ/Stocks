@@ -87,6 +87,25 @@ def verify_observation(observation_id: int, body: VerificationIn,
     return {"saved": True}
 
 
+@router.get('/observations/{observation_id}/verification-history')
+def verification_history(observation_id:int,target:date=Query(...,alias='date'),page:int=Query(1,ge=1),session:Session=Depends(get_session)):
+    from sqlalchemy import func
+    from ..models import ReviewVerificationVersion
+    from ..services.holding_scope import utc
+    from ..services.revision_reminders import cutoff_for
+    from ..services.runtime_state import utc_now
+    observation=session.get(ReviewObservation,observation_id)
+    if observation is None:raise HTTPException(404,'关注记录不存在')
+    if target>today_shanghai() or target<observation.observation_date:raise HTTPException(400,'请选择有效的查看日期')
+    statement=select(ReviewVerificationVersion).where(ReviewVerificationVersion.observation_id==observation_id,
+        ReviewVerificationVersion.review_date<=target,ReviewVerificationVersion.updated_at<cutoff_for(target,utc_now()))
+    total=session.exec(select(func.count()).select_from(statement.subquery())).one()
+    pages=max(1,(total+9)//10);page=min(page,pages)
+    rows=session.exec(statement.order_by(ReviewVerificationVersion.updated_at.desc(),ReviewVerificationVersion.id.desc()).offset((page-1)*10).limit(10)).all()
+    return {'items':[{'id':r.id,'date':str(r.review_date),'verdict':r.verdict,'explanation':r.explanation,
+        'updated_at':utc(r.updated_at).isoformat(),'legacy':r.legacy} for r in rows],'page':page,'pages':pages,'total':total}
+
+
 def _review_date(session, target):
     result = target or ReviewWorkbench.dates(session)[0]
     if result > today_shanghai():

@@ -232,6 +232,34 @@ class ReviewVerification(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=datetime.utcnow)
 
 
+class ReviewVerificationVersion(SQLModel, table=True):
+    """升级起留存的人工验证版本；legacy 只代表升级时仍存在的记录。"""
+    __tablename__ = "review_verification_version"
+    id: Optional[int] = Field(default=None, primary_key=True)
+    verification_id: int = Field(foreign_key="review_verification.id", index=True)
+    observation_id: int = Field(foreign_key="review_observation.id", index=True)
+    review_date: date = Field(index=True)
+    verdict: str
+    explanation: str = ""
+    updated_at: datetime
+    captured_at: datetime = Field(default_factory=datetime.utcnow)
+    legacy: bool = False
+
+
+class WeeklyReviewFinal(SQLModel, table=True):
+    """显式保存的周报版本及当时导出文件，追加后不可改写。"""
+    __tablename__ = "weekly_review_final"
+    __table_args__ = (UniqueConstraint("week_start", "version", name="uix_weekly_final_version"),)
+    id: Optional[int] = Field(default=None, primary_key=True)
+    week_start: date = Field(index=True)
+    version: int
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+    report_json: str
+    markdown_text: str
+    csv_text: str
+    digest: str
+
+
 class ReviewCondition(SQLModel, table=True):
     """经用户确认的量化条件；修改追加新版本，不覆盖原始关注文本。"""
     __tablename__ = "review_condition"
