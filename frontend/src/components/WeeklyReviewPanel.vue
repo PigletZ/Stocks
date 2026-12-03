@@ -43,7 +43,26 @@ function openArchivedFinal(week:string,id:number){
     emit('weekChange',week)
   }
 }
-async function finalize(){if(!data.value?.can_finalize||saving.value||selectedFinal.value)return;const week=props.week;error.value='';notice.value='';saving.value=true;try{const result=await saveWeeklyFinal(data.value.week_start,finals.value[0]?.version||0);if(disposed||week!==props.week)return;selectedFinal.value=result.final.id;await load();notice.value=`已保存第 ${result.final.version} 版定稿，旧版本和原始记录继续保留。`}catch(e:any){if(!disposed&&week===props.week){error.value=typeof e?.response?.data?.detail==='string'?e.response.data.detail:'保存结果未确认，请刷新版本列表核对后再试。'}}finally{if(!disposed)saving.value=false}}
+async function finalize(){
+  if(!data.value?.can_finalize||saving.value||selectedFinal.value)return
+  const week=props.week
+  error.value=''
+  notice.value=''
+  saving.value=true
+  try{
+    const result=await saveWeeklyFinal(data.value.week_start,finals.value[0]?.version||0)
+    if(disposed)return
+    archiveRevision.value++
+    if(week!==props.week)return
+    selectedFinal.value=result.final.id
+    await load()
+    notice.value=`已保存第 ${result.final.version} 版定稿，旧版本和原始记录继续保留。`
+  }catch(e:any){
+    if(!disposed&&week===props.week)error.value=typeof e?.response?.data?.detail==='string'?e.response.data.detail:'保存结果未确认，请刷新版本列表核对后再试。'
+  }finally{
+    if(!disposed)saving.value=false
+  }
+}
 async function download(format:'markdown'|'csv'){if(!data.value||exporting.value)return;const week=data.value.week_start,id=selectedFinal.value,version=data.value.final?.version;exporting.value=format;const request=new AbortController();exportController=request;try{const blob=await (id?exportWeeklyFinal(id,format,request.signal):exportWeeklyReport(week,format,request.signal));if(disposed||request.signal.aborted)return;const url=URL.createObjectURL(blob),anchor=document.createElement('a');anchor.href=url;anchor.download=`stocks-weekly-${week}${version?`-v${version}`:''}.${format==='csv'?'csv':'md'}`;anchor.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}catch{if(!disposed&&!request.signal.aborted)error.value='导出失败，请重试。'}finally{if(!disposed)exporting.value=''}}
 function time(value:string){return new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}).format(new Date(value))}
 function rating(value:string){return ({useful:'有帮助',noise:'重复／干扰',incorrect:'疑似误报',clear:'撤回',helpful:'有帮助',misunderstood:'理解有误',insufficient:'证据不足'} as Record<string,string>)[value]||value}

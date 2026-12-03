@@ -61,6 +61,6 @@ def known_verifications(session, ids, day, cutoff=None):
     result = {}
     for batch in chunks(ids):
         ranked = ranked_verifications(day, cutoff, batch)
-        for row in session.exec(select(ranked).where(ranked.c.rank == 1)).all():
+        for row in session.exec(select(*ranked.c).where(ranked.c.rank == 1)).all():
             result[row.observation_id] = row
     return result
