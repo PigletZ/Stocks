@@ -1,0 +1,9 @@
+[Unit]
+Description=Daily off-hours financial peer report coverage
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 07:20:00 Asia/Shanghai
+Persistent=false
+
+[Install]
+WantedBy=timers.target

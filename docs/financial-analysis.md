@@ -251,6 +251,8 @@ class FinCashflow(SQLModel, table=True):  # 同上，常用字段列 + data_json
 
 单季累计拆分与同行中位数已支持。同行对比使用本地可验证样本。可用 `backend/scripts/fill_financial_coverage.py` 按常看行业或显式 `--industry` 检查当季、上年同期及拆分单季所需前季累计数据。默认只读，确认范围后加 `--apply --max-stocks 10` 分批回源。一股最多请求三张报表，遇到 Tushare 接口错误结束本轮，相同缺口七天内不重复尝试。页面的样本分布仍由实际可用指标决定。
 
+可启用 `deploy/stocks-financial-coverage.timer`，工作日上午 07:20（北京时间）处理至多 10 只待补股票。与每日财报同步共用执行锁，运行记录各自保存。
+
 ## 9. 决策记录（2026-07-17 已逐条确认）
 
 | # | 议题 | 结论 |

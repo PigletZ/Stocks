@@ -18,7 +18,9 @@ def relevant_industries(session):
     counts = Counter()
     for codes in chunks(sorted(wanted)):
         counts.update(session.exec(select(Stock.industry).where(Stock.code.in_(codes), Stock.industry != '')).all())
-    return [industry for industry, _ in counts.most_common(5) if industry and '银行' not in industry]
+    mapped = [industry for industry, _ in counts.most_common()
+              if industry and industry.strip().lower() not in ('', 'none', 'nan', '未知') and '银行' not in industry]
+    return mapped[:5]
 
 
 def latest_cached_period(session, today):

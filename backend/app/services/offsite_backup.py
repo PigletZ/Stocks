@@ -88,6 +88,7 @@ def upload(remote, fingerprint, store=None, directory=None):
 def verify(remote, store=None, directory=None, name=None, digest=None, source_digest=None):
     store = store or RuntimeStore()
     root = backup_root(directory)
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
     proof = None
     if name is None:
         proof = store.read('backup-offsite')

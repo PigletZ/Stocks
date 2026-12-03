@@ -1,0 +1,11 @@
+[Unit]
+Description=Fill a bounded batch of financial peer coverage gaps
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/kimi/projects/Stocks/backend
+ExecStart=/kimi/projects/Stocks/backend/venv/bin/python scripts/fill_financial_coverage.py --apply --max-stocks 10
+UMask=0077
+TimeoutStartSec=15min
