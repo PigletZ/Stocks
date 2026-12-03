@@ -58,27 +58,57 @@
               <tr><th scope="col">股票</th><th scope="col">收盘与涨幅</th><th scope="col">成交额</th><th scope="col">突破与位置</th><th scope="col">操作</th></tr>
             </thead>
             <tbody>
-              <tr v-for="item in data.items" :key="item.code">
-                <td>
-                  <router-link :to="{ name: 'stock-detail', params: { code: item.code } }">{{ item.name }}</router-link>
-                  <small>{{ item.code }}<template v-if="item.industry"> · {{ item.industry }}</template></small>
-                </td>
-                <td>
-                  <strong>{{ item.close.toFixed(2) }} 元</strong>
-                  <small class="up">+{{ item.daily_change_pct.toFixed(2) }}% · 复权</small>
-                </td>
-                <td>
-                  <strong class="signal">{{ item.amount_multiple.toFixed(2) }} 倍</strong>
-                  <small>{{ yuan(item.amount) }} · 基准 {{ yuan(item.typical_amount) }}</small>
-                </td>
-                <td>
-                  <strong>高出前 {{ data.rules.breakout_days }} 日最高收盘 {{ item.breakout_pct.toFixed(2) }}%</strong>
-                  <small>突破位 {{ item.breakout_level.toFixed(2) }} 元 · 距前 {{ data.rules.history_days }} 日均价 +{{ item.average_distance_pct.toFixed(2) }}%</small>
-                </td>
-                <td><button :disabled="item.watched || saved[item.code] || saving[item.code]" @click="add(item)">
-                  {{ item.watched || saved[item.code] ? '已在自选' : saving[item.code] ? '添加中…' : '加自选' }}
-                </button></td>
-              </tr>
+              <template v-for="item in data.items" :key="item.code">
+                <tr>
+                  <td>
+                    <router-link :to="{ name: 'stock-detail', params: { code: item.code } }">{{ item.name }}</router-link>
+                    <small>{{ item.code }}<template v-if="item.industry"> · {{ item.industry }}</template></small>
+                    <button v-if="item.peer_evidence?.some(board => board.pool)" class="peer-trigger"
+                      :aria-expanded="selectedPeer === item.code" :aria-controls="'peer-' + item.code"
+                      @click="selectedPeer = selectedPeer === item.code ? '' : item.code">
+                      {{ peerSummary(item.peer_evidence) }}
+                    </button>
+                    <small v-else>{{ item.peer_evidence ? '三板暂无同业样本' : '缺行业分类，暂无佐证' }}</small>
+                  </td>
+                  <td>
+                    <strong>{{ item.close.toFixed(2) }} 元</strong>
+                    <small class="up">+{{ item.daily_change_pct.toFixed(2) }}% · 复权</small>
+                  </td>
+                  <td>
+                    <strong class="signal">{{ item.amount_multiple.toFixed(2) }} 倍</strong>
+                    <small>{{ yuan(item.amount) }} · 基准 {{ yuan(item.typical_amount) }}</small>
+                  </td>
+                  <td>
+                    <strong>高出前 {{ data.rules.breakout_days }} 日最高收盘 {{ item.breakout_pct.toFixed(2) }}%</strong>
+                    <small>突破位 {{ item.breakout_level.toFixed(2) }} 元 · 距前 {{ data.rules.history_days }} 日均价 +{{ item.average_distance_pct.toFixed(2) }}%</small>
+                  </td>
+                  <td><button :disabled="item.watched || saved[item.code] || saving[item.code]" @click="add(item)">
+                    {{ item.watched || saved[item.code] ? '已在自选' : saving[item.code] ? '添加中…' : '加自选' }}
+                  </button></td>
+                </tr>
+                <tr v-if="selectedPeer === item.code && item.peer_evidence" class="peer-row">
+                  <td colspan="5">
+                    <section :id="'peer-' + item.code" :aria-label="item.name + '同业佐证'">
+                      <h3>{{ item.industry }} · {{ data.date }} 同业佐证</h3>
+                      <div class="peer-grid">
+                        <article v-for="board in item.peer_evidence" :key="board.board">
+                          <strong>{{ boardLabels[board.board] }}</strong>
+                          <small v-if="board.pool">放量突破 {{ board.matches }} 只 · 可核对 {{ board.evaluated }}/{{ board.pool }} 只</small>
+                          <small v-else>当前行业没有同板样本</small>
+                          <small v-if="board.pool && !board.evaluated">日线或复权因子不足</small>
+                          <ul v-if="board.examples.length">
+                            <li v-for="example in board.examples" :key="example.code">
+                              <router-link :to="{ name: 'stock-detail', params: { code: example.code } }">{{ example.name }} {{ example.code }}</router-link>
+                              <small>+{{ example.daily_change_pct.toFixed(2) }}% · {{ example.amount_multiple.toFixed(2) }} 倍 · {{ yuan(example.amount) }}</small>
+                            </li>
+                          </ul>
+                          <small v-if="board.matches > board.examples.length">展示放量倍数最高的 {{ board.examples.length }} 只</small>
+                        </article>
+                      </div>
+                    </section>
+                  </td>
+                </tr>
+              </template>
             </tbody>
           </table>
         </div>
@@ -96,6 +126,7 @@
           <li>复权日涨幅 {{ data.rules.min_change_pct }}% 至 {{ data.rules.max_change_pct }}%，收盘突破此前 {{ data.rules.breakout_days }} 个交易日最高收盘。</li>
           <li>当日成交额至少 {{ yuan(data.rules.min_amount) }}，且达到此前 {{ data.rules.amount_days }} 日成交额中位数的 {{ data.rules.min_amount_multiple }} 倍。</li>
           <li>收盘不低于此前 {{ data.rules.history_days }} 日平均收盘价，距离不超过 {{ data.rules.max_average_distance_pct }}%。</li>
+          <li>同业佐证核对创业板、科创板和北交所。同日复权涨幅至少 {{ data.rules.min_change_pct }}%，突破同样的收盘区间，成交额至少 {{ yuan(data.peer_min_amount) }} 且达到基准的 {{ data.rules.min_amount_multiple }} 倍。候选范围和排序按主板规则执行。</li>
         </ul>
         <p v-if="data.coverage">行情窗口 {{ data.coverage.window_start }} 至 {{ data.coverage.window_end }}。</p>
         <p>基准窗口排除所选日。价格使用当日因子换算，缺行情或因子时不纳入筛选。历史日期按当前缓存及股票名单重新计算。</p>
@@ -107,7 +138,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { addToWatchlist, fetchStrategyDiscovery, type StrategyCandidate, type StrategyDiscovery } from '../api/client'
+import { addToWatchlist, fetchStrategyDiscovery, type StrategyCandidate, type StrategyDiscovery, type StrategyPeerBoard } from '../api/client'
 import { createLatestLoader } from '../utils/latestLoader'
 
 const route = useRoute()
@@ -123,6 +154,7 @@ const loading = ref(false)
 const page = ref(1)
 const error = ref('')
 const watchMessage = ref('')
+const selectedPeer = ref('')
 const saved = reactive<Record<string, boolean>>({})
 const saving = reactive<Record<string, boolean>>({})
 let disposed = false
@@ -134,6 +166,16 @@ const statusText = {
   non_trading_day: '所选日期为休市日，请选择有行情的交易日。',
   quotes_missing: '所选日期暂无股票池内的有效行情。',
   history_missing: '达到成交额门槛的股票尚缺足够的历史日线或复权因子。',
+}
+const boardLabels = { chinext: '创业板', star: '科创板', beijing: '北交所' }
+
+function peerSummary(boards: StrategyPeerBoard[]) {
+  const matches = boards.reduce((total, board) => total + board.matches, 0)
+  if (matches) return `同业佐证 ${matches} 只 · ${boards.filter(board => board.matches).length} 板`
+  const evaluated = boards.reduce((total, board) => total + board.evaluated, 0)
+  const pool = boards.reduce((total, board) => total + board.pool, 0)
+  if (!evaluated) return '同业资料待核对'
+  return evaluated < pool ? '已核对样本未见佐证' : '未见同业放量突破'
 }
 
 function errorText(value: unknown, fallback: string) {
@@ -150,6 +192,7 @@ const loader = createLatestLoader<StrategyDiscovery>({
 function load(next = 1) {
   error.value = ''
   watchMessage.value = ''
+  selectedPeer.value = ''
   return loader.load(signal => fetchStrategyDiscovery(selectedDate.value, next, signal))
 }
 
@@ -227,6 +270,13 @@ input[type=date] { color-scheme: dark; }
 .table-wrap { overflow-x: auto; margin-top: 10px; }
 table { width: 100%; border-collapse: collapse; font-size: 13px; }
 td, th { padding: 12px 9px; text-align: left; white-space: nowrap; border-bottom: 1px solid #2d405a; }
+.peer-trigger { margin-top: 5px; padding: 3px 7px; color: #acd3ff; font-size: 11px; }
+.peer-row > td { padding: 14px 10px; white-space: normal; background: #101a2a; }
+.peer-row h3 { margin: 0 0 10px; font-size: 14px; }
+.peer-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(188px,1fr)); gap: 9px; }
+.peer-grid article { min-width: 0; padding: 10px; background: #15263c; border-radius: 6px; }
+.peer-grid ul { margin: 8px 0 0; padding: 0; list-style: none; }
+.peer-grid li + li { margin-top: 6px; }
 th { color: #a9bad1; font-weight: 500; }
 small { display: block; margin-top: 3px; }
 a, .signal { color: #9ac9fc; text-decoration: none; }

@@ -31,12 +31,13 @@ class StrategyDiscoveryTests(unittest.TestCase):
         return [day for day in self.days + [self.today] if start <= day <= end], self.now
 
     def seed(self, code, name='样本', final_price=21, amount=150_000_000, missing_factor=None,
-             list_date=date(2018, 1, 1), earlier_prices=None):
-        self.session.add(Stock(code=code, exchange='SH', name=name, list_date=list_date))
+             list_date=date(2018, 1, 1), earlier_prices=None, exchange='SH', industry=None,
+             baseline_amount=100_000_000):
+        self.session.add(Stock(code=code, exchange=exchange, name=name, list_date=list_date, industry=industry))
         earlier_prices = earlier_prices or [10] * 20
         for day, price in zip(self.days, earlier_prices + [final_price]):
             self.session.add(StockDailyQuote(stock_code=code, trade_date=day, close=price,
-                                             amount=amount if day == self.trade_date else 100_000_000))
+                                             amount=amount if day == self.trade_date else baseline_amount))
             if day != missing_factor:
                 self.session.add(StockAdjustmentFactor(stock_code=code, trade_date=day,
                                                        factor='1' if day == self.trade_date else '2'))
@@ -105,3 +106,32 @@ class StrategyDiscoveryTests(unittest.TestCase):
         self.assertEqual(result['status'], 'calendar_missing')
         self.assertIsNone(result['date'])
         self.assertIsNone(result['total'])
+
+    def test_other_boards_provide_same_industry_evidence_without_changing_candidates(self):
+        industry = '元器件'
+        self.seed('600001', industry=industry)
+        original = self.read()
+        self.seed('300001', final_price=22, exchange='SZ', industry=industry)
+        self.seed('688001', final_price=23, industry=industry)
+        self.seed('920001', final_price=24, amount=30_000_000, baseline_amount=20_000_000,
+                  exchange='BJ', industry=industry)
+        self.seed('920002', final_price=24, amount=29_999_999, baseline_amount=15_000_000,
+                  exchange='BJ', industry=industry)
+        self.seed('301001', exchange='SZ', industry=industry, missing_factor=self.days[-3])
+        self.seed('300002', exchange='SZ', industry='软件服务')
+        self.seed('688002', name='*ST例子', industry=industry)
+
+        result = self.read()
+        self.assertEqual(result['total'], original['total'])
+        self.assertEqual(result['coverage'], original['coverage'])
+        self.assertEqual([row['code'] for row in result['items']], ['600001'])
+        boards = {row['board']: row for row in result['items'][0]['peer_evidence']}
+        for board, code, counts in [
+            ('chinext', '300001', (2, 1, 1)),
+            ('star', '688001', (1, 1, 1)),
+            ('beijing', '920001', (2, 2, 1)),
+        ]:
+            group = boards[board]
+            self.assertEqual((group['pool'], group['evaluated'], group['matches']), counts)
+            self.assertEqual([row['code'] for row in group['examples']], [code])
+            self.assertGreater(group['examples'][0]['daily_change_pct'], 7)

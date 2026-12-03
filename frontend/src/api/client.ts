@@ -653,6 +653,14 @@ export async function deleteWatchlistGroup(id: number): Promise<{ message: strin
   return data
 }
 
+export interface StrategyPeerBoard {
+  board: 'chinext' | 'star' | 'beijing'
+  pool: number
+  evaluated: number
+  matches: number
+  examples: { code: string; name: string; daily_change_pct: number; amount_multiple: number; amount: number }[]
+}
+
 export interface StrategyCandidate {
   rank: number
   code: string
@@ -667,6 +675,7 @@ export interface StrategyCandidate {
   amount: number
   typical_amount: number
   amount_multiple: number
+  peer_evidence: StrategyPeerBoard[] | null
 }
 
 export interface StrategyDiscovery {
@@ -680,6 +689,7 @@ export interface StrategyDiscovery {
   page: number
   pages: number
   total: number | null
+  peer_min_amount: number
   coverage: { universe: number; quoted: number; liquid: number; evaluated: number; window_start: string; window_end: string } | null
   rules: {
     history_days: number; breakout_days: number; amount_days: number; min_change_pct: number; max_change_pct: number

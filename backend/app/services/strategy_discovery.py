@@ -14,7 +14,7 @@ from .holding_scope import SH, utc
 from .price_basis import positive_decimal
 from .review_records import chunks
 from .runtime_state import utc_now
-from .stock_filters import is_delisted_stock, is_main_board, is_new_stock, is_st_stock
+from .stock_filters import is_cyb, is_delisted_stock, is_kcb, is_main_board, is_new_stock, is_st_stock
 
 
 STRATEGY = 'volume_price_strength'
@@ -29,6 +29,8 @@ RULES = {
     'max_average_distance_pct': 12,
 }
 PAGE_SIZE = 20
+PEER_BOARDS = ('chinext', 'star', 'beijing')
+PEER_MIN_AMOUNT = 30_000_000
 
 
 def _universe(session, day):
@@ -95,6 +97,64 @@ def _matches(metrics):
     )
 
 
+def _industry(value):
+    name = (value or '').strip()
+    return name if name.lower() not in ('', 'none', 'nan', '未知', '未分类', '--') else None
+
+
+def _peer_board(stock):
+    if stock.exchange == 'SZ' and is_cyb(stock.code):
+        return 'chinext'
+    if stock.exchange == 'SH' and (is_kcb(stock.code) or stock.code.startswith('689')):
+        return 'star'
+    if stock.exchange == 'BJ':
+        return 'beijing'
+    return None
+
+
+def _peer_evidence(session, industries, window):
+    """只核对当页候选行业，示例来自同一个交易日。"""
+    if not industries:
+        return {}
+    days = window[-(max(RULES['breakout_days'], RULES['amount_days']) + 1):]
+    groups = {
+        industry: {board: {'board': board, 'pool': 0, 'evaluated': 0, 'matches': 0, 'examples': []}
+                   for board in PEER_BOARDS}
+        for industry in industries
+    }
+    peers = {}
+    for stock in session.exec(select(Stock).where(func.trim(Stock.industry).in_(industries))).all():
+        board = _peer_board(stock)
+        if board is None or is_st_stock(stock.name) or is_delisted_stock(stock.name):
+            continue
+        if not stock.list_date or stock.list_date > days[0]:
+            continue
+        group = groups[_industry(stock.industry)][board]
+        group['pool'] += 1
+        peers[stock.code] = (stock, group)
+
+    history = _history(session, peers, days)
+    for code, (stock, group) in peers.items():
+        metrics = _metrics(history.get(code, {}), days)
+        if metrics is None:
+            continue
+        group['evaluated'] += 1
+        if (metrics['daily_change_pct'] >= RULES['min_change_pct'] and metrics['breakout_pct'] > 0
+                and metrics['amount'] >= PEER_MIN_AMOUNT
+                and metrics['amount_multiple'] >= Decimal(str(RULES['min_amount_multiple']))):
+            group['matches'] += 1
+            group['examples'].append({
+                'code': code, 'name': stock.name, 'daily_change_pct': float(metrics['daily_change_pct']),
+                'amount_multiple': float(metrics['amount_multiple']), 'amount': float(metrics['amount']),
+            })
+
+    for boards in groups.values():
+        for group in boards.values():
+            group['examples'].sort(key=lambda row: (-row['amount_multiple'], -row['daily_change_pct'], row['code']))
+            group['examples'] = group['examples'][:3]
+    return {industry: list(boards.values()) for industry, boards in groups.items()}
+
+
 def discover(session, target=None, page=1, now=None, calendar=None):
     local = utc(now or utc_now()).astimezone(SH)
     today = local.date()
@@ -106,7 +166,7 @@ def discover(session, target=None, page=1, now=None, calendar=None):
         'strategy': STRATEGY, 'rule_version': 1, 'status': 'calendar_missing', 'rules': RULES,
         'date': str(target) if target else None, 'latest_closed': None, 'latest_available': None,
         'target': str(target) if target else None, 'dates': [], 'page': 1, 'pages': 1,
-        'total': None, 'items': [], 'coverage': None,
+        'total': None, 'items': [], 'coverage': None, 'peer_min_amount': PEER_MIN_AMOUNT,
     }
     cached = calendar(end - timedelta(days=65), end)
     if cached is None:
@@ -175,9 +235,12 @@ def discover(session, target=None, page=1, now=None, calendar=None):
     current = matches[start:start + PAGE_SIZE]
     watched = set(session.exec(select(WatchlistItem.stock_code).where(
         WatchlistItem.stock_code.in_([code for code, _ in current]))).all()) if current else set()
+    industries = {_industry(stocks[code].industry) for code, _ in current} - {None}
+    evidence = _peer_evidence(session, industries, window)
     result.update(status='ready', page=page, pages=pages, total=total, items=[
         {'code': code, 'name': stocks[code].name, 'industry': stocks[code].industry,
          'watched': code in watched, 'rank': start + index,
+         'peer_evidence': evidence.get(_industry(stocks[code].industry)),
          **{key: float(value) for key, value in metrics.items()}}
         for index, (code, metrics) in enumerate(current, 1)
     ])
