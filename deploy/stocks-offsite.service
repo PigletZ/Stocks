@@ -1,0 +1,13 @@
+[Unit]
+Description=Encrypt and transfer the latest verified Stocks database backup
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/kimi/stocks/offsite.env
+
+[Service]
+Type=oneshot
+WorkingDirectory=/kimi/projects/Stocks/backend
+EnvironmentFile=/etc/kimi/stocks/offsite.env
+ExecStart=/kimi/projects/Stocks/backend/venv/bin/python scripts/backup_offsite.py
+UMask=0077
+TimeoutStartSec=90min

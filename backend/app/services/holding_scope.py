@@ -12,6 +12,11 @@ def utc(value):
     return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
 
 
+def cutoff_for(day, now=None):
+    next_midnight = datetime.combine(day + timedelta(days=1), time.min, tzinfo=SH)
+    return min(utc(now or utc_now()), utc(next_midnight)).replace(tzinfo=None)
+
+
 def positions(session, day, now=None):
     now = utc(now or utc_now())
     cutoff = min(now, datetime.combine(day+timedelta(days=1), time.min, tzinfo=SH).astimezone(timezone.utc))

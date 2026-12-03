@@ -33,6 +33,10 @@ class WeeklyFinalTests(Shared):
         second=weekly_finals.save(self.session,week,1,service)
         self.assertEqual(second['final']['version'],2)
         self.assertEqual([r['version'] for r in weekly_finals.listing(self.session,week)],[2,1])
+        archived=weekly_finals.archive(self.session,1)
+        self.assertEqual(archived['total'],1)
+        self.assertEqual(archived['items'][0]['id'],second['final']['id'])
+        self.assertEqual(archived['items'][0]['versions'],2)
         self.assertEqual(weekly_finals.read(self.session,first.id).report_json,original[0])
         with self.assertRaises(LookupError):weekly_finals.read(self.session,9999)
 
@@ -89,6 +93,17 @@ class VerificationHistoryTests(Shared):
         self.assertEqual([v.verdict for v in versions],['继续观察','符合预期']);self.assertFalse(versions[-1].legacy)
         rows,known=known_observations(self.session,date(2026,11,29),cutoff_for(date(2026,11,29),self.now))
         self.assertEqual(known[observation.id].explanation,'old basis')
+        from app.services.review_tracking import list_observations,observation_detail
+        from app.services.review_assistant import ReviewAssistant
+        from app.services.outcome_review import OutcomeReview
+        as_of=date(2026,11,29)
+        assistant=ReviewAssistant(calendar=Mock(return_value=None))
+        listing=list_observations(self.session,as_of,assistant=assistant)
+        self.assertEqual(listing['items'][0]['explanation'],'old basis')
+        self.assertEqual(observation_detail(self.session,observation,as_of,assistant)['observation']['explanation'],'old basis')
+        outcome=OutcomeReview(self.now,calendar=Mock(return_value=None)).get(self.session,as_of,source='observations')
+        self.assertEqual(outcome['items'][0]['verdict'],'继续观察')
+        self.assertEqual(WeeklyReview(self.now,calendar=Mock(return_value=None)).get(self.session,as_of)['verification_updates'][0]['explanation'],'old basis')
         rows,known=known_observations(self.session,self.day,cutoff_for(self.day,self.now))
         self.assertEqual(known[observation.id].explanation,'new basis')
         current.explanation='rolled back';self.session.add(current);self.session.flush();self.session.rollback()

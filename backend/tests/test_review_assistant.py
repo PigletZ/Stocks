@@ -118,7 +118,7 @@ class AssistantTests(unittest.TestCase):
     def test_manual_pass_with_counterexample_gets_a_conflict_without_overwrite(self):
         self.rule()
         self.session.add(ReviewVerification(observation_id=self.obs.id, review_date=self.end,
-            verdict='符合预期', explanation='manual evidence'))
+            verdict='符合预期', explanation='manual evidence', updated_at=datetime.combine(self.end,datetime.min.time())))
         self.session.commit()
         dashboard = self.assistant.dashboard(self.session, self.end)
         self.assertTrue(any(row['kind'] == 'conflict' for row in dashboard['reminders']))

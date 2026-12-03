@@ -4,21 +4,18 @@ from datetime import datetime,time,timedelta,date
 from decimal import Decimal,InvalidOperation
 from sqlalchemy import func
 from sqlmodel import select
-from ..models import DataRevision,RevisionReminderState,ReviewObservation,ReviewVerification,Stock
+from ..models import DataRevision,RevisionReminderState,ReviewObservation,Stock
 from .data_revisions import changes,SOURCES
-from .holding_scope import positions,utc,SH
+from .holding_scope import positions,utc,SH,cutoff_for
 from .runtime_state import utc_now
-from .review_records import latest_records,chunks,PENDING
+from .review_records import chunks,PENDING
+from .verification_history import known_verifications
 
 SUPPORTED=('stock_quotes','stock_factors','etf_quotes','financial_income','financial_balance','financial_cashflow')
 METADATA={'ts_code','end_date','ann_date','f_ann_date','cached_f_ann_date','comp_type','end_type','update_flag'}
 
-def cutoff_for(day,now):
-    return min(utc(now),datetime.combine(day+timedelta(days=1),time.min,tzinfo=SH).astimezone(utc(now).tzinfo)).replace(tzinfo=None)
-
 def known_observations(session,day,cutoff):
     rows=session.exec(select(ReviewObservation).where(ReviewObservation.observation_date<=day,ReviewObservation.created_at<cutoff)).all()
-    from .verification_history import known_verifications
     verified=known_verifications(session,[row.id for row in rows],day,cutoff)
     return rows,verified
 

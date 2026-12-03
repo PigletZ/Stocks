@@ -11,10 +11,11 @@ from sqlalchemy import and_
 from sqlmodel import select
 
 from ..models import (MarketDailyStat, ReviewAudit, ReviewCondition, ReviewObservation,
-                      ReviewReminderState, ReviewVerification, StockDailyQuote, Stock)
+                      ReviewReminderState, StockDailyQuote, Stock)
 from .etf_service import EtfService
 from .review_workbench import today_shanghai
 from .review_records import PENDING, chunks, latest_records, observation_query
+from .verification_history import known_verifications
 from .price_basis import load_stock_factors, price_change
 
 PROMPT_VERSION = 4
@@ -93,7 +94,7 @@ class ReviewAssistant:
         """最新版本及报价分批读取，记录数量不再直接变成查询次数。"""
         ids = [row.id for row in observations]
         loaded = {"rules": latest_records(session, ReviewCondition, ids, ReviewCondition.effective_date, as_of),
-                  "verifications": latest_records(session, ReviewVerification, ids, ReviewVerification.review_date, as_of),
+                  "verifications": known_verifications(session, ids, as_of),
                   "audits": latest_records(session, ReviewAudit, ids, ReviewAudit.review_date, as_of) if include_audits else {}, "prices": {}}
         for batch in chunks(observations):
             rows = session.exec(select(StockDailyQuote.stock_code, StockDailyQuote.trade_date, StockDailyQuote.close)
@@ -131,8 +132,7 @@ class ReviewAssistant:
             rule = session.exec(select(ReviewCondition).where(ReviewCondition.observation_id == observation.id,
                 ReviewCondition.effective_date <= as_of).order_by(ReviewCondition.effective_date.desc(), ReviewCondition.id.desc())).first()
         if _loaded is None and verification is None:
-            verification = session.exec(select(ReviewVerification).where(ReviewVerification.observation_id == observation.id,
-                ReviewVerification.review_date <= as_of).order_by(ReviewVerification.review_date.desc(), ReviewVerification.id.desc())).first()
+            verification = known_verifications(session, [observation.id], as_of).get(observation.id)
         # 仅使用截至所选日且不超过原始期限的报价；远期价格不能改变原条件的结果。
         end = min(as_of, observation.deadline)
         if _loaded is None:

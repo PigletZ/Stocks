@@ -75,6 +75,12 @@ def weekly_final(final_id:int,session:Session=Depends(get_session)):
     return {'report':json.loads(row.report_json),'final':info(row)}
 
 
+@router.get('/weekly/archive')
+def weekly_archive(page:int=Query(1,ge=1),session:Session=Depends(get_session)):
+    from ..services.weekly_finals import archive
+    return archive(session,page)
+
+
 @router.get('/weekly/finals/{final_id}/export')
 def export_weekly_final(final_id:int,format:Literal['markdown','csv']='markdown',session:Session=Depends(get_session)):
     from ..services.weekly_finals import read

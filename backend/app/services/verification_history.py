@@ -1,8 +1,8 @@
 """SQLite 同事务留存人工验证；不恢复升级前已被覆盖的内容。"""
-from sqlalchemy import func
+from sqlalchemy import func, literal, union_all
 from sqlmodel import select
 from ..models import ReviewVerification, ReviewVerificationVersion, WeeklyReviewFinal
-from .review_records import chunks
+from .holding_scope import cutoff_for
 
 
 def install(engine):
@@ -31,23 +31,36 @@ def install(engine):
                     BEFORE {event} ON {table} BEGIN SELECT RAISE(ABORT,'Saved review versions are immutable'); END''')
 
 
-def known_verifications(session, ids, day, cutoff):
-    """优先使用保留下来的版本；尚无版本的原记录供旧测试/迁移前读取兼容。"""
-    result={}
+def ranked_verifications(day, cutoff, ids=None):
+    """业务日期优先，同日使用在截止前实际保存的最新版本。"""
+    version = ReviewVerificationVersion
+    original = ReviewVerification
+
+    def candidates(model, versioned):
+        query = select(model.id, model.observation_id, model.review_date, model.updated_at,
+                       model.verdict, model.explanation, literal(versioned).label('versioned')).where(
+            model.review_date <= day, model.updated_at < cutoff)
+        if ids is not None:
+            query = query.where(model.observation_id.in_(ids))
+        return query
+
+    # 旧库中仍未版本化的原件也可读。一旦有版本，以版本表为准。
+    unversioned = candidates(original, False).where(
+        ~select(version.id).where(version.verification_id == original.id).exists())
+    rows = union_all(candidates(version, True), unversioned).subquery()
+    return select(rows, func.row_number().over(
+        partition_by=rows.c.observation_id,
+        order_by=(rows.c.review_date.desc(), rows.c.updated_at.desc(),
+                  rows.c.versioned.desc(), rows.c.id.desc())).label('rank')).subquery()
+
+
+def known_verifications(session, ids, day, cutoff=None):
+    from .review_records import chunks
+
+    cutoff = cutoff or cutoff_for(day)
+    result = {}
     for batch in chunks(ids):
-        ranked=select(ReviewVerificationVersion.id.label('rid'),func.row_number().over(
-            partition_by=ReviewVerificationVersion.observation_id,
-            order_by=(ReviewVerificationVersion.review_date.desc(),ReviewVerificationVersion.id.desc())).label('n')).where(
-            ReviewVerificationVersion.observation_id.in_(batch),ReviewVerificationVersion.review_date<=day,
-            ReviewVerificationVersion.updated_at<cutoff).subquery()
-        rows=session.exec(select(ReviewVerificationVersion).join(ranked,ReviewVerificationVersion.id==ranked.c.rid).where(ranked.c.n==1)).all()
-        candidates=list(rows)
-        versioned=select(ReviewVerificationVersion.verification_id)
-        candidates.extend(session.exec(select(ReviewVerification).where(ReviewVerification.observation_id.in_(batch),
-            ReviewVerification.id.notin_(versioned),ReviewVerification.review_date<=day,ReviewVerification.updated_at<cutoff)).all())
-        for row in candidates:
-            old=result.get(row.observation_id)
-            # 不同验证所属日仍以业务日期为先；同日用实际更新时间比较。
-            if old is None or (row.review_date,row.updated_at,row.id)>(old.review_date,old.updated_at,old.id):
-                result[row.observation_id]=row
+        ranked = ranked_verifications(day, cutoff, batch)
+        for row in session.exec(select(ranked).where(ranked.c.rank == 1)).all():
+            result[row.observation_id] = row
     return result

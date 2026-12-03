@@ -2,6 +2,7 @@
   <section class="weekly">
     <header><div><span class="eyebrow">把一周留下的记录放在一起核对</span><h2>每周复盘</h2><p>选择一周中的任意日期，按周一至周日汇总；当前周仅统计到今天。</p></div><div class="tools"><button :disabled="loading" @click="shift(-7)">前一周</button><button :disabled="loading||!nextAllowed" @click="shift(7)">后一周</button><button :disabled="!data||loading||!!exporting" @click="download('markdown')">{{ exporting==='markdown'?'导出中…':'导出 Markdown' }}</button><button :disabled="!data||loading||!!exporting" @click="download('csv')">{{ exporting==='csv'?'导出中…':'导出 CSV' }}</button></div></header>
     <div class="archive-tools"><label>查看版本 <select aria-label="周报版本" :value="selectedFinal" :disabled="loading||saving" @change="selectVersion"><option :value="0">实时汇总</option><option v-for="item in finals" :key="item.id" :value="item.id">定稿第 {{ item.version }} 版 · {{ time(item.created_at) }}</option></select></label><button :disabled="!data||loading||saving||selectedFinal!==0||!data.can_finalize" @click="finalize">{{ saving?'正在保存…':finals.length?'另存新定稿':'保存本周定稿' }}</button><small>本周结束后可定稿。按保存时的资料重新汇总，新版本保留旧稿。</small></div>
+    <WeeklyArchive :revision="archiveRevision + refreshToken" :disabled="loading || saving" @select="openArchivedFinal" />
     <p v-if="notice" class="note" role="status">{{ notice }}</p><p v-if="error" class="message error" role="alert">{{ error }}</p><p v-if="loading" class="empty">正在核对本周留存记录…</p>
     <template v-if="data&&!loading">
       <p class="period">{{ data.week_start }} 至 {{ data.week_end }} · 截至 {{ data.as_of }} <b>{{ data.final?`已保存定稿 · 第 ${data.final.version} 版`:data.partial?'本周阶段总结':'实时汇总，未定稿' }}</b><small>生成于 {{ time(data.generated_at) }}。{{ data.final?'正在查看保存时的内容；导出使用当时保存的文件。':'导出会重新汇总并标明生成时间。' }}</small></p>
@@ -17,9 +18,12 @@
 import {computed,onUnmounted,ref,watch} from 'vue'
 import {fetchWeeklyReport,exportWeeklyReport,fetchWeeklyFinals,fetchWeeklyFinal,saveWeeklyFinal,exportWeeklyFinal,type WeeklyFinal,type WeeklyReport,type WeeklyObservation} from '../api/client'
 import {createLatestLoader} from '../utils/latestLoader'
+import WeeklyArchive from './WeeklyArchive.vue'
 const props=defineProps<{week:string;refreshToken:number}>(),emit=defineEmits<{weekChange:[date:string]}>()
 const data=ref<WeeklyReport|null>(null),loading=ref(false),error=ref(''),exporting=ref(''),saving=ref(false),notice=ref('')
 const finals=ref<WeeklyFinal[]>([]),selectedFinal=ref(0)
+const archiveRevision=ref(0)
+let archiveSelection: {week:string;id:number}|null=null
 let disposed=false,exportController:AbortController|null=null
 const loader=createLatestLoader<{report:WeeklyReport;items:WeeklyFinal[]}>({pending:value=>loading.value=value,resolve:value=>{data.value=value.report;finals.value=value.items},reject:(e:any)=>{data.value=null;finals.value=[];error.value=typeof e?.response?.data?.detail==='string'?e.response.data.detail:'周报读取失败，请重试。'}})
 const sections=[{key:'new_observations',title:'本周新录入的关注'},{key:'verification_updates',title:'本周人工验证更新'},{key:'overdue',title:'已到期仍待验证'},{key:'remaining',title:'本周剩余待办'},{key:'next_week',title:'下周待办'}]
@@ -29,11 +33,27 @@ const nextAllowed=computed(()=>!!data.value&&data.value.next_week_start<=today)
 function shift(days:number){const date=new Date((data.value?.week_start||props.week)+'T00:00:00Z');date.setUTCDate(date.getUTCDate()+days);emit('weekChange',date.toISOString().slice(0,10))}
 async function load(){error.value='';exportController?.abort();const week=props.week,id=selectedFinal.value;await loader.load(async signal=>{const [report,versions]=await Promise.all([id?fetchWeeklyFinal(id,signal).then(value=>value.report):fetchWeeklyReport(week,signal),fetchWeeklyFinals(week,signal)]);return {report,items:versions.items}})}
 function selectVersion(event:Event){selectedFinal.value=Number((event.target as HTMLSelectElement).value);notice.value='';load()}
+function openArchivedFinal(week:string,id:number){
+  notice.value=''
+  if(week===props.week){
+    selectedFinal.value=id
+    load()
+  }else{
+    archiveSelection={week,id}
+    emit('weekChange',week)
+  }
+}
 async function finalize(){if(!data.value?.can_finalize||saving.value||selectedFinal.value)return;const week=props.week;error.value='';notice.value='';saving.value=true;try{const result=await saveWeeklyFinal(data.value.week_start,finals.value[0]?.version||0);if(disposed||week!==props.week)return;selectedFinal.value=result.final.id;await load();notice.value=`已保存第 ${result.final.version} 版定稿，旧版本和原始记录继续保留。`}catch(e:any){if(!disposed&&week===props.week){error.value=typeof e?.response?.data?.detail==='string'?e.response.data.detail:'保存结果未确认，请刷新版本列表核对后再试。'}}finally{if(!disposed)saving.value=false}}
 async function download(format:'markdown'|'csv'){if(!data.value||exporting.value)return;const week=data.value.week_start,id=selectedFinal.value,version=data.value.final?.version;exporting.value=format;const request=new AbortController();exportController=request;try{const blob=await (id?exportWeeklyFinal(id,format,request.signal):exportWeeklyReport(week,format,request.signal));if(disposed||request.signal.aborted)return;const url=URL.createObjectURL(blob),anchor=document.createElement('a');anchor.href=url;anchor.download=`stocks-weekly-${week}${version?`-v${version}`:''}.${format==='csv'?'csv':'md'}`;anchor.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}catch{if(!disposed&&!request.signal.aborted)error.value='导出失败，请重试。'}finally{if(!disposed)exporting.value=''}}
 function time(value:string){return new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}).format(new Date(value))}
 function rating(value:string){return ({useful:'有帮助',noise:'重复／干扰',incorrect:'疑似误报',clear:'撤回',helpful:'有帮助',misunderstood:'理解有误',insufficient:'证据不足'} as Record<string,string>)[value]||value}
-watch(()=>props.week,()=>{selectedFinal.value=0;finals.value=[];notice.value='';load()},{immediate:true})
+watch(()=>props.week,week=>{
+  selectedFinal.value=archiveSelection?.week===week?archiveSelection.id:0
+  archiveSelection=null
+  finals.value=[]
+  notice.value=''
+  load()
+},{immediate:true})
 watch(()=>props.refreshToken,()=>load())
 onUnmounted(()=>{disposed=true;loader.dispose();exportController?.abort()})
 </script>

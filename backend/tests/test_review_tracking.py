@@ -1,5 +1,5 @@
 import unittest
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from unittest.mock import patch
 
@@ -27,7 +27,8 @@ class TrackingTests(unittest.TestCase):
         self.session.flush()
         if completed:
             self.session.add_all([ReviewVerification(observation_id=row.id, review_date=self.end,
-                verdict='不符合预期', explanation='completed') for row in records])
+                verdict='不符合预期', explanation='completed',
+                updated_at=datetime.combine(self.end, datetime.min.time())) for row in records])
         self.session.commit()
         return records
 
@@ -89,8 +90,10 @@ class TrackingTests(unittest.TestCase):
 
     def test_status_uses_latest_verdict_up_to_selected_date(self):
         self.session.add_all([
-            ReviewVerification(observation_id=self.obs.id, review_date=self.day, verdict='不符合预期'),
-            ReviewVerification(observation_id=self.obs.id, review_date=self.end, verdict='继续观察')])
+            ReviewVerification(observation_id=self.obs.id, review_date=self.day, verdict='不符合预期',
+                               updated_at=datetime.combine(self.day, datetime.min.time())),
+            ReviewVerification(observation_id=self.obs.id, review_date=self.end, verdict='继续观察',
+                               updated_at=datetime.combine(self.end, datetime.min.time()))])
         self.session.commit()
         before = list_observations(self.session, self.day, status='pending', assistant=self.assistant)
         after = list_observations(self.session, self.end, status='pending', assistant=self.assistant)
@@ -140,7 +143,8 @@ class TrackingTests(unittest.TestCase):
     def test_new_rule_and_verification_are_listed_as_changes(self):
         self.report()
         self.rule()
-        self.session.add(ReviewVerification(observation_id=self.obs.id, review_date=self.end, verdict='继续观察', explanation='new explanation'))
+        self.session.add(ReviewVerification(observation_id=self.obs.id, review_date=self.end, verdict='继续观察',
+                                            explanation='new explanation', updated_at=datetime.combine(self.end, datetime.min.time())))
         self.session.commit()
         audit = observation_detail(self.session, self.obs, self.end, self.assistant)['entry']['audit']
         self.assertIn('已确认的量化规则有变化', audit['changes'])

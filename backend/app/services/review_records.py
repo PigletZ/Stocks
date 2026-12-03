@@ -2,30 +2,29 @@
 from sqlalchemy import and_, exists, func, or_
 from sqlmodel import select
 
-from ..models import ReviewCondition, ReviewObservation, ReviewVerification, Stock
+from ..models import ReviewCondition, ReviewObservation, Stock
+from .holding_scope import cutoff_for
+from .verification_history import ranked_verifications
 
 PENDING = ("待验证", "继续观察")
 
 
 def observation_query(as_of, status="all", search="", reminders=False):
-    latest_id = (select(ReviewVerification.id).where(
-        ReviewVerification.observation_id == ReviewObservation.id,
-        ReviewVerification.review_date <= as_of)
-        .order_by(ReviewVerification.review_date.desc(), ReviewVerification.id.desc())
-        .limit(1).correlate(ReviewObservation).scalar_subquery())
-    statement = (select(ReviewObservation).outerjoin(ReviewVerification, ReviewVerification.id == latest_id)
-                 .where(ReviewObservation.observation_date <= as_of))
-    pending = func.coalesce(ReviewVerification.verdict, "待验证").in_(PENDING)
-    if reminders:
-        has_rule = exists(select(ReviewCondition.id).where(
-            ReviewCondition.observation_id == ReviewObservation.id, ReviewCondition.effective_date <= as_of))
-        statement = statement.where(or_(pending, and_(ReviewVerification.verdict == "符合预期", has_rule)))
-    elif status in ("pending", "due"):
-        statement = statement.where(pending)
-        if status == "due":
-            statement = statement.where(ReviewObservation.deadline <= as_of)
-    elif status == "completed":
-        statement = statement.where(~pending)
+    statement = select(ReviewObservation).where(ReviewObservation.observation_date <= as_of)
+    if reminders or status in ("pending", "due", "completed"):
+        latest = ranked_verifications(as_of, cutoff_for(as_of))
+        statement = statement.outerjoin(latest, and_(latest.c.observation_id == ReviewObservation.id, latest.c.rank == 1))
+        pending = func.coalesce(latest.c.verdict, "待验证").in_(PENDING)
+        if reminders:
+            has_rule = exists(select(ReviewCondition.id).where(
+                ReviewCondition.observation_id == ReviewObservation.id, ReviewCondition.effective_date <= as_of))
+            statement = statement.where(or_(pending, and_(latest.c.verdict == "符合预期", has_rule)))
+        elif status == "completed":
+            statement = statement.where(~pending)
+        else:
+            statement = statement.where(pending)
+            if status == "due":
+                statement = statement.where(ReviewObservation.deadline <= as_of)
     if search.strip():
         keyword = search.strip()
         statement = statement.outerjoin(Stock, Stock.code == ReviewObservation.stock_code).where(or_(

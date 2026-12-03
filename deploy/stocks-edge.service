@@ -1,0 +1,25 @@
+[Unit]
+Description=Stocks public HTTPS entry point
+After=network-online.target stocks.service
+Wants=network-online.target
+
+[Service]
+User=stocks-edge
+Group=stocks-edge
+Environment=XDG_DATA_HOME=/var/lib/stocks-edge
+Environment=XDG_CONFIG_HOME=/var/lib/stocks-edge
+EnvironmentFile=/etc/stocks-edge/edge.env
+ExecStart=/usr/local/bin/stocks-caddy run --config /etc/stocks-edge/Caddyfile --adapter caddyfile
+Restart=on-failure
+RestartSec=5s
+StateDirectory=stocks-edge
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

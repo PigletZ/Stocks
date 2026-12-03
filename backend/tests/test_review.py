@@ -62,7 +62,8 @@ class ReviewTests(unittest.TestCase):
         self.session.add(Stock(code='000001',name='Example',exchange='SZ'))
         row=ReviewObservation(stock_code='000001',observation_date=self.prev,reason='original',criterion='test',deadline=self.day)
         self.session.add(row);self.session.commit();self.session.refresh(row)
-        self.session.add(ReviewVerification(observation_id=row.id,review_date=self.day,verdict='符合预期'))
+        self.session.add(ReviewVerification(observation_id=row.id,review_date=self.day,verdict='符合预期',
+                                            updated_at=datetime.combine(self.day,datetime.min.time())))
         for d,price in [(self.prev,10),(self.day,20)]:
             self.session.add(StockDailyQuote(stock_code='000001',trade_date=d,close=price))
         self.session.commit()

@@ -116,14 +116,15 @@ def record_progress(**values):
         run.record(**values)
 
 
-def tracked_job(key):
+def tracked_job(key, *, lock_key=None):
     def decorate(function):
         @wraps(function)
         def wrapper(*args, **kwargs):
             store = RuntimeStore()
             store.directory.mkdir(parents=True, exist_ok=True)
-            handle = (store.directory / f"job-{key}.lock").open("a+")
-            local_lock = _local_locks.setdefault(key, threading.Lock())
+            lock_name = lock_key or key
+            handle = (store.directory / f"job-{lock_name}.lock").open("a+")
+            local_lock = _local_locks.setdefault(lock_name, threading.Lock())
             locked = False
             try:
                 try:

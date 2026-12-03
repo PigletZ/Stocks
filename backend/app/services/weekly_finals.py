@@ -27,6 +27,23 @@ def listing(session,week):
     return [info(row) for row in rows]
 
 
+def archive(session, page, page_size=12):
+    final = WeeklyReviewFinal
+    weeks = select(final.week_start.label('week_start'),
+                   func.max(final.version).label('latest_version'),
+                   func.count().label('versions')).group_by(final.week_start).subquery()
+    total = session.exec(select(func.count()).select_from(weeks)).one()
+    pages = max(1, (total + page_size - 1) // page_size)
+    page = min(page, pages)
+    rows = session.exec(
+        select(final.id, final.week_start, final.version, final.created_at, final.digest, weeks.c.versions)
+        .join(weeks, (weeks.c.week_start == final.week_start) & (weeks.c.latest_version == final.version))
+        .order_by(final.week_start.desc()).offset((page - 1) * page_size).limit(page_size)
+    ).all()
+    return {'items': [{**info(row), 'week_end': str(row.week_start + timedelta(days=6)),
+                       'versions': row.versions} for row in rows], 'page': page, 'pages': pages, 'total': total}
+
+
 def read(session,final_id):
     row=session.get(WeeklyReviewFinal,final_id)
     if row is None:raise LookupError('定稿不存在')

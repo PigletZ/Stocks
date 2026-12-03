@@ -897,6 +897,7 @@ export interface ReviewObservation {
   id: number; code: string; name: string; observation_date: string; deadline: string
   reason: string; criterion: string; created_at: string; base_close: number | null; close: number | null
   price_change: number | null; verdict: string; explanation: string; verified_on: string | null; verified_at: string | null
+  verification_late: boolean
   adjusted_price_change: number | null; price_basis: 'adjusted'; price_basis_label: string
 }
 export interface ReviewWorkbenchData {
@@ -1356,6 +1357,10 @@ export async function fetchWeeklyReport(week:string,signal?:AbortSignal):Promise
 export async function exportWeeklyReport(week:string,format:'markdown'|'csv',signal?:AbortSignal):Promise<Blob>{return (await api.get('/notifications/weekly/export',{params:{week,format},responseType:'blob',signal,timeout:30000})).data}
 export interface WeeklyFinal {id:number;week_start:string;version:number;created_at:string;digest:string}
 export interface WeeklyFinalResult {report:WeeklyReport;final:WeeklyFinal}
+export interface WeeklyArchive {items:(WeeklyFinal & {week_end:string;versions:number})[];page:number;pages:number;total:number}
+export async function fetchWeeklyArchive(page:number,signal?:AbortSignal):Promise<WeeklyArchive>{
+  return (await api.get('/notifications/weekly/archive',{params:{page},signal})).data
+}
 export async function fetchWeeklyFinals(week:string,signal?:AbortSignal):Promise<{items:WeeklyFinal[]}>{return (await api.get('/notifications/weekly/finals',{params:{week},signal,timeout:30000})).data}
 export async function fetchWeeklyFinal(id:number,signal?:AbortSignal):Promise<WeeklyFinalResult>{return (await api.get(`/notifications/weekly/finals/${id}`,{signal,timeout:30000})).data}
 export async function saveWeeklyFinal(week:string,expected_version:number):Promise<WeeklyFinalResult>{return (await api.post('/notifications/weekly/finals',{week,expected_version},{timeout:30000})).data}

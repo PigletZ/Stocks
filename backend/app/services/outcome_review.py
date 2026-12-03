@@ -6,13 +6,14 @@ from decimal import Decimal
 from statistics import median
 from sqlalchemy import and_,func,or_
 from sqlmodel import select
-from ..models import (ShortTermEvent,ReviewObservation,ReviewVerification,Stock,
+from ..models import (ShortTermEvent,ReviewObservation,Stock,
     StockDailyQuote,StockAdjustmentFactor)
 from .etf_service import EtfService
-from .holding_scope import SH,utc
+from .holding_scope import SH,utc,cutoff_for
 from .runtime_state import utc_now
 from .price_basis import price_change,positive_decimal
-from .review_records import chunks,latest_records
+from .review_records import chunks
+from .verification_history import known_verifications
 from .signal_feedback import latest_cycles
 
 HORIZONS=(1,3,5)
@@ -42,7 +43,7 @@ class OutcomeReview:
         if source=='observations':
             records=session.exec(select(ReviewObservation).where(ReviewObservation.observation_date>=start,
                 ReviewObservation.observation_date<=day).order_by(ReviewObservation.observation_date,ReviewObservation.id)).all()
-            verified=latest_records(session,ReviewVerification,[row.id for row in records],ReviewVerification.review_date,day)
+            verified=known_verifications(session,[row.id for row in records],day,cutoff_for(day,self.now))
             result=[]
             for row in records:
                 verification=verified.get(row.id)

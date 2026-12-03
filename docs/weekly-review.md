@@ -14,6 +14,8 @@
 
 已结束的周可点击“保存本周定稿”。保存时重新汇总本地资料，固定当时内容、Markdown 与 CSV；在版本选择中查看和导出，后续补录或数据修订不会改变已保存文件。重新定稿追加版本，保留旧稿；本周即使已到周日，也须等下周再定稿。历史未知不会因定稿变成零。
 
+“查看周报归档”按周展示已保存的最新定稿及版本数。选择一周后，可以直接查看并导出定稿，或切换到该周的旧版本。
+
 管理员接口：`GET /api/notifications/weekly/finals?week=` 列版本，`POST /weekly/finals` 接受 `{week, expected_version}`（首次为0）保存；版本冲突返回409，刷新后再试。`GET /weekly/finals/{id}` 读取定稿，`GET /weekly/finals/{id}/export?format=markdown|csv` 下载保存文件。读取均不自动创建定稿，访客无权访问。SHA-256 校验保存的报告内容，SQLite 触发器阻止改写／删除已保存版本。
 
 部署前备份数据库，再运行 `cd backend && python scripts/migrate_add_weekly_finals.py`；迁移只增加两张表、索引和触发器，既有验证记录的内容和更新时间不变。重复运行不会重复留存旧版本。应用启动也会检查安装。

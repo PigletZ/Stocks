@@ -11,6 +11,7 @@ from .routers import stocks, bars, watchlist, overview, auth as auth_routes, etf
 from .auth import require_auth
 from .routers import data_revisions
 from .access import GuestContextMiddleware
+from .request_limits import RequestLimitsMiddleware
 from .config import settings
 
 
@@ -27,6 +28,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 app.add_middleware(GuestContextMiddleware)
+app.add_middleware(RequestLimitsMiddleware)
 
 # CORS：允许本地开发环境以及公网 IP 访问
 # 警告：直接暴露到公网存在安全风险，建议配合 Nginx 基本认证或 VPN 使用
@@ -74,7 +76,7 @@ def health():
 
 
 # 如果前端构建产物存在，则挂载静态文件服务
-# 这样生产环境只需启动后端，访问 http://公网IP:8000 即可
+# 生产环境由 HTTPS 入口转发至本机应用，开发环境直接访问 Vite。
 _dist_path = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
 class ImmutableStaticFiles(StaticFiles):
     """带内容 hash 的静态资源（JS/CSS），使用长期不可变缓存。

@@ -4,8 +4,9 @@ from statistics import median
 
 from sqlmodel import select
 from ..models import (LimitUpDaily, MarketDailyStat, StockDailyQuote, Stock,
-                      ReviewObservation, ReviewVerification)
+                      ReviewObservation)
 from .dashboard_service import DashboardService
+from .verification_history import known_verifications
 
 
 def today_shanghai():
@@ -90,13 +91,13 @@ class ReviewWorkbench:
     def observations(session, d, records=None):
         observations = records if records is not None else session.exec(select(ReviewObservation).where(ReviewObservation.observation_date <= d)
             .order_by(ReviewObservation.observation_date.desc(), ReviewObservation.id.desc()).limit(500)).all()
-        from .review_records import chunks, latest_records
+        from .review_records import chunks
         codes = {r.stock_code for r in observations}
         names = {}
         for batch in chunks(list(codes)):
             names.update({r.code: r.name for r in session.exec(select(Stock).where(Stock.code.in_(batch))).all()})
         ids = [r.id for r in observations]
-        latest = latest_records(session, ReviewVerification, ids, ReviewVerification.review_date, d)
+        latest = known_verifications(session, ids, d)
         prices = {}
         for batch in chunks(observations):
             dates = {r.observation_date for r in batch} | {d}
@@ -120,5 +121,6 @@ class ReviewWorkbench:
                            "price_basis": "adjusted", "price_basis_label": "复权区间价格变化",
                            "verdict": v.verdict if v else "待验证", "explanation": v.explanation if v else "",
                            "verified_on": v.review_date.isoformat() if v else None,
-                           "verified_at": v.updated_at.replace(tzinfo=timezone.utc).isoformat() if v else None})
+                           "verified_at": v.updated_at.replace(tzinfo=timezone.utc).isoformat() if v else None,
+                           "verification_late": bool(v and (v.updated_at + timedelta(hours=8)).date() > v.review_date)})
         return result

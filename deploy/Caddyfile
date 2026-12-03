@@ -1,0 +1,18 @@
+{
+	admin off
+}
+
+https://{$STOCKS_PUBLIC_HOST} {
+	tls {
+		issuer acme {$STOCKS_ACME_DIRECTORY:https://acme-v02.api.letsencrypt.org/directory} {
+			profile {$STOCKS_ACME_PROFILE:shortlived}
+		}
+	}
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy same-origin
+	}
+	reverse_proxy {$STOCKS_UPSTREAM:127.0.0.1:18000}
+}
+
+import /etc/stocks-edge/legacy.caddy

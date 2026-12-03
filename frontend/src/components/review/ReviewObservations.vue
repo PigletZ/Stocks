@@ -23,7 +23,8 @@
         <header class="detail-title"><button class="stock-link" @click="$emit('open',detail.observation.code,detail.observation.name)">{{ detail.observation.name }} {{ detail.observation.code }}</button><span>{{ detail.observation.verdict }}</span><small>{{ detail.observation.observation_date }} → {{ detail.observation.deadline }}</small></header>
         <p><b>原始理由</b> {{ detail.observation.reason }}</p><p><b>原始条件</b> {{ detail.observation.criterion }}</p>
         <div class="facts"><span>关注日原始收盘 {{ detail.observation.base_close??'—' }}</span><span>所选日原始收盘 {{ detail.observation.close??'—' }}</span><span>复权区间变化 {{ detail.observation.adjusted_price_change==null?'—':detail.observation.adjusted_price_change+'%' }}</span><span>原始收盘变化 {{ detail.observation.price_change==null?'—':detail.observation.price_change+'%' }}</span></div>
-        <small>实际录入 {{ time(detail.observation.created_at) }}<template v-if="detail.observation.verified_on"> · 验证所属 {{ detail.observation.verified_on }} · 实际保存 {{ time(detail.observation.verified_at!) }}</template></small>
+        <small>实际录入 {{ time(detail.observation.created_at) }}<template v-if="detail.observation.verified_on"> · 验证所属 {{ detail.observation.verified_on }} · 实际保存 {{ time(detail.observation.verified_at!) }}<b v-if="detail.observation.verification_late" class="warning"> · 事后补录</b></template></small>
+        <small v-if="date < today">人工验证显示截至所选日的留存版本。今天补录的验证可在今天的复盘中查看。</small>
         <p v-if="detail.observation.explanation"><b>人工验证依据</b> {{ detail.observation.explanation }}</p>
         <button @click="openVerification">记录 {{ date }} 的验证</button>
         <form v-if="verificationOpen" class="verify-form" @submit.prevent="verify"><fieldset :disabled="verifying"><select v-model="verdict"><option>符合预期</option><option>不符合预期</option><option>继续观察</option></select><textarea v-model="explanation" maxlength="2000" rows="3" required placeholder="对照原始条件，说明哪些事实支持你的判断。"></textarea><div class="actions"><button class="primary" :disabled="verifying">{{ verifying?'保存中…':'保存人工验证' }}</button><button type="button" @click="verificationOpen=false">收起</button></div></fieldset></form>
@@ -52,6 +53,7 @@ import ReviewStockSearch from './ReviewStockSearch.vue'
 import ReviewObservationAssistant from './ReviewObservationAssistant.vue'
 import VerificationHistory from './VerificationHistory.vue'
 const props=defineProps<{date:string;revision:number}>()
+const today = new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Shanghai'})
 const emit=defineEmits<{saved:[];open:[code:string,name:string];feedbackChanged:[]}>()
 const showForm=ref(false),saving=ref(false),notice=ref(''),error=ref(''),preset=ref('custom'),operator=ref<'ge'|'le'>('ge'),threshold=ref('0'),ruleConfirmed=ref(false)
 const form=reactive({code:'',reason:'',criterion:'',deadline:''})
@@ -102,7 +104,7 @@ async function verify(){
   const current=generation,focused=detailGeneration,id=detail.value.observation.id,date=props.date
   const submittedVerdict=verdict.value,submittedExplanation=explanation.value
   verifying.value=true;error.value='';notice.value=''
-  try{await verifyReviewObservation(id,date,submittedVerdict,submittedExplanation);if(disposed||generation!==current)return;notice.value='人工验证已保存，原始理由继续保留。';if(detailGeneration===focused)verificationOpen.value=false;emit('saved')}
+  try{await verifyReviewObservation(id,date,submittedVerdict,submittedExplanation);if(disposed||generation!==current)return;notice.value=date < today?'人工验证已补录，切换到今天可查看本次保存。':'人工验证已保存。';if(detailGeneration===focused)verificationOpen.value=false;emit('saved')}
   catch(e:any){if(!disposed&&generation===current)error.value=message(e,'验证结果尚未确认，请刷新核对。')}
   finally{if(generation===current)verifying.value=false}
 }
