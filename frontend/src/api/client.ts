@@ -676,12 +676,7 @@ export interface StrategyPeerBoard {
   }[]
 }
 
-export interface StrategyCandidate {
-  rank: number
-  code: string
-  name: string
-  industry: string | null
-  watched: boolean
+export interface StrategyMetrics {
   close: number
   daily_change_pct: number
   breakout_pct: number
@@ -690,6 +685,14 @@ export interface StrategyCandidate {
   amount: number
   typical_amount: number
   amount_multiple: number
+}
+
+export interface StrategyCandidate extends StrategyMetrics {
+  rank: number
+  code: string
+  name: string
+  industry: string | null
+  watched: boolean
   peer_evidence: StrategyPeerBoard[] | null
   index_confirmation: StrategyIndexConfirmation
 }
@@ -705,18 +708,43 @@ export interface StrategyDiscovery {
   page: number
   pages: number
   total: number | null
+  view: StrategyView
+  counts: Record<StrategyView, number> | null
   peer_min_amount: number
   index_rules: { baseline_days: number; min_index_change_pct: number; min_excess_pct: number }
   coverage: { universe: number; quoted: number; liquid: number; evaluated: number; window_start: string; window_end: string } | null
   rules: {
-    history_days: number; breakout_days: number; amount_days: number; min_change_pct: number; max_change_pct: number
+    history_days: number; breakout_days: number; amount_days: number; min_change_pct: number; max_change_pct: number; near_min_change_pct: number
     min_amount: number; min_amount_multiple: number; max_average_distance_pct: number
   }
   items: StrategyCandidate[]
 }
 
-export async function fetchStrategyDiscovery(date: string | undefined, page: number, signal?: AbortSignal): Promise<StrategyDiscovery> {
-  return (await api.get('/strategies/volume-price-strength', { params: { date, page }, signal })).data
+export type StrategyView = 'candidate' | 'near' | 'extended'
+export type StrategyCheck = 'daily_change' | 'breakout' | 'amount' | 'relative_amount' | 'average_distance'
+export interface StrategyDiagnosisDay {
+  date: string
+  state: StrategyView | 'not_matched' | 'data_missing' | 'out_of_universe'
+  scope_issue: string | null
+  metrics: StrategyMetrics | null
+  checks: Record<StrategyCheck, boolean> | null
+}
+
+export interface StrategyDiagnosis {
+  status: 'ready' | 'calendar_missing' | 'window_missing' | 'session_open' | 'non_trading_day'
+  date: string | null
+  stock: { code: string; name: string; industry: string | null }
+  rules: StrategyDiscovery['rules']
+  history: StrategyDiagnosisDay[]
+  index_confirmation: StrategyIndexConfirmation | null
+}
+
+export async function fetchStrategyDiscovery(date: string | undefined, page: number, signal?: AbortSignal, view: StrategyView = 'candidate'): Promise<StrategyDiscovery> {
+  return (await api.get('/strategies/volume-price-strength', { params: { date, page, view }, signal })).data
+}
+
+export async function fetchStrategyDiagnosis(code: string, date?: string, signal?: AbortSignal): Promise<StrategyDiagnosis> {
+  return (await api.get('/strategies/volume-price-strength/diagnose', { params: { code, date }, signal })).data
 }
 
 export async function addToWatchlist(code: string, groupId?: number): Promise<{ code: string; group_id: number }> {

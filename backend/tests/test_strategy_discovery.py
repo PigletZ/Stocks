@@ -11,7 +11,7 @@ with patch.dict(os.environ, {
     'AUTH_SECRET': 'strategy-fixture-signing-key-' * 3,
 }):
     from app.models import IndexDaily, Stock, StockAdjustmentFactor, StockDailyQuote, WatchlistItem
-    from app.services.strategy_discovery import discover
+    from app.services.strategy_discovery import diagnose, discover
 
 
 class StrategyDiscoveryTests(unittest.TestCase):
@@ -113,6 +113,34 @@ class StrategyDiscoveryTests(unittest.TestCase):
         self.assertEqual(result['status'], 'calendar_missing')
         self.assertIsNone(result['date'])
         self.assertIsNone(result['total'])
+
+    def test_diagnosis_and_each_observation_list_share_the_same_boundaries(self):
+        self.seed('600001', final_price=20.4)
+        self.seed('600002', final_price=20.3)
+        self.seed('600003', earlier_prices=[5] * 10 + [10] * 10)
+        self.seed('600004', final_price=20.29)
+        self.seed('600005', final_price=20.35, amount=99_999_999)
+        self.seed('600006', missing_factor=self.days[-4])
+        self.seed('300001', final_price=20.35, exchange='SZ')
+
+        codes = {'candidate': '600001', 'near': '600002', 'extended': '600003'}
+        for view, code in codes.items():
+            result = self.read(view=view)
+            self.assertEqual(result['counts'], dict.fromkeys(codes, 1))
+            self.assertEqual([row['code'] for row in result['items']], [code])
+            detail = diagnose(self.session, code, now=self.now, calendar=self.calendar)
+            self.assertEqual(len(detail['history']), 10)
+            self.assertEqual(detail['history'][0]['state'], view)
+            self.assertEqual(detail['date'], str(self.trade_date))
+            failed = [key for key, passed in detail['history'][0]['checks'].items() if not passed]
+            self.assertEqual(failed, {'candidate': [], 'near': ['daily_change'], 'extended': ['average_distance']}[view])
+            self.assertEqual(detail['history'][-1]['state'], 'data_missing')
+
+        for code, state in [('600004', 'not_matched'), ('600005', 'not_matched'),
+                            ('600006', 'data_missing'), ('300001', 'out_of_universe')]:
+            row = diagnose(self.session, code, now=self.now, calendar=self.calendar)['history'][0]
+            self.assertEqual(row['state'], state)
+        self.assertIsNone(diagnose(self.session, '600999', now=self.now, calendar=self.calendar))
 
     def test_other_boards_provide_same_industry_evidence_without_changing_candidates(self):
         industry = '元器件'

@@ -24,6 +24,7 @@ RULES = {
     'breakout_days': 10,
     'amount_days': 10,
     'min_change_pct': 2,
+    'near_min_change_pct': 1.5,
     'max_change_pct': 7,
     'min_amount': 100_000_000,
     'min_amount_multiple': 1.5,
@@ -32,15 +33,23 @@ RULES = {
 PAGE_SIZE = 20
 PEER_BOARDS = ('chinext', 'star', 'beijing')
 PEER_MIN_AMOUNT = 30_000_000
+VIEWS = ('candidate', 'near', 'extended')
+DIAGNOSIS_DAYS = 10
+
+
+def _pool_issue(stock, day):
+    if stock.exchange not in ('SH', 'SZ') or not is_main_board(stock.code):
+        return '当前候选范围为沪深主板'
+    if is_st_stock(stock.name) or is_delisted_stock(stock.name):
+        return '当前名称显示为 ST 或退市股票'
+    if is_new_stock(stock.list_date, day):
+        return '上市未满一年或上市日期未知'
+    return None
 
 
 def _universe(session, day):
     stocks = session.exec(select(Stock).where(Stock.exchange.in_(('SH', 'SZ')))).all()
-    return {
-        stock.code: stock for stock in stocks
-        if is_main_board(stock.code) and not is_st_stock(stock.name)
-        and not is_delisted_stock(stock.name) and not is_new_stock(stock.list_date, day)
-    }
+    return {stock.code: stock for stock in stocks if _pool_issue(stock, day) is None}
 
 
 def _history(session, codes, days):
@@ -89,13 +98,26 @@ def _metrics(rows, days):
         return None
 
 
-def _matches(metrics):
-    return (
-        RULES['min_change_pct'] <= metrics['daily_change_pct'] <= RULES['max_change_pct']
-        and metrics['breakout_pct'] > 0
-        and 0 <= metrics['average_distance_pct'] <= RULES['max_average_distance_pct']
-        and metrics['amount_multiple'] >= Decimal(str(RULES['min_amount_multiple']))
-    )
+def _checks(metrics):
+    return {
+        'daily_change': RULES['min_change_pct'] <= metrics['daily_change_pct'] <= RULES['max_change_pct'],
+        'breakout': metrics['breakout_pct'] > 0,
+        'amount': metrics['amount'] >= RULES['min_amount'],
+        'relative_amount': metrics['amount_multiple'] >= Decimal(str(RULES['min_amount_multiple'])),
+        'average_distance': 0 <= metrics['average_distance_pct'] <= RULES['max_average_distance_pct'],
+    }
+
+
+def _classification(metrics, checks):
+    if all(checks.values()):
+        return 'candidate'
+    if not (checks['breakout'] and checks['amount'] and checks['relative_amount']):
+        return 'not_matched'
+    if checks['average_distance'] and Decimal(str(RULES['near_min_change_pct'])) <= metrics['daily_change_pct'] < RULES['min_change_pct']:
+        return 'near'
+    if checks['daily_change'] and metrics['average_distance_pct'] > RULES['max_average_distance_pct']:
+        return 'extended'
+    return 'not_matched'
 
 
 def _industry(value):
@@ -157,7 +179,7 @@ def _peer_evidence(session, industries, window, market_context):
     return {industry: list(boards.values()) for industry, boards in groups.items()}
 
 
-def discover(session, target=None, page=1, now=None, calendar=None):
+def _selection(session, target, now, calendar):
     local = utc(now or utc_now()).astimezone(SH)
     today = local.date()
     if target and (target > today or target < date(2000, 1, 1)):
@@ -165,15 +187,13 @@ def discover(session, target=None, page=1, now=None, calendar=None):
     end = target or today
     calendar = calendar or EtfService().cached_trade_dates
     result = {
-        'strategy': STRATEGY, 'rule_version': 1, 'status': 'calendar_missing', 'rules': RULES,
+        'status': 'calendar_missing',
         'date': str(target) if target else None, 'latest_closed': None, 'latest_available': None,
-        'target': str(target) if target else None, 'dates': [], 'page': 1, 'pages': 1,
-        'total': None, 'items': [], 'coverage': None, 'peer_min_amount': PEER_MIN_AMOUNT,
-        'index_rules': INDEX_RULES,
+        'target': str(target) if target else None, 'dates': [],
     }
     cached = calendar(end - timedelta(days=65), end)
     if cached is None:
-        return result
+        return result, []
 
     official = sorted(day for day in set(cached[0]) if day <= end)
     closed = [day for day in official if day < today or local.hour >= 15]
@@ -182,23 +202,35 @@ def discover(session, target=None, page=1, now=None, calendar=None):
         result['latest_closed'] = str(closed[-1])
     if not closed:
         result['status'] = 'window_missing'
-        return result
+        return result, []
 
     quote = StockDailyQuote
     available = session.exec(select(func.max(quote.trade_date)).where(quote.trade_date.in_(closed))).one()
     result['latest_available'] = str(available) if available else None
     if target and target not in closed:
         result['status'] = 'session_open' if target in official else 'non_trading_day'
-        return result
+        return result, []
 
     selected = target or available or closed[-1]
     result['date'] = str(selected)
-    window_size = RULES['history_days'] + 1
-    window = [day for day in closed if day <= selected][-window_size:]
-    if len(window) != window_size:
-        result['status'] = 'window_missing'
+    sessions = [day for day in closed if day <= selected]
+    result['status'] = 'ready' if len(sessions) > RULES['history_days'] else 'window_missing'
+    return result, sessions
+
+
+def discover(session, target=None, page=1, now=None, calendar=None, view='candidate'):
+    selection, sessions = _selection(session, target, now, calendar)
+    result = {
+        **selection, 'strategy': STRATEGY, 'rule_version': 1, 'rules': RULES, 'view': view,
+        'page': 1, 'pages': 1, 'total': None, 'counts': None, 'items': [], 'coverage': None,
+        'peer_min_amount': PEER_MIN_AMOUNT, 'index_rules': INDEX_RULES,
+    }
+    if selection['status'] != 'ready':
         return result
 
+    selected = sessions[-1]
+    window = sessions[-(RULES['history_days'] + 1):]
+    quote = StockDailyQuote
     stocks = _universe(session, selected)
     rows = session.exec(select(quote.stock_code, quote.close, quote.amount).where(quote.trade_date == selected)).all()
     quoted, liquid = set(), set()
@@ -217,19 +249,21 @@ def discover(session, target=None, page=1, now=None, calendar=None):
         return result
 
     history = _history(session, liquid, window)
-    matches = []
+    groups = {key: [] for key in VIEWS}
     for code in liquid:
         metrics = _metrics(history.get(code, {}), window)
         if metrics is None:
             continue
         coverage['evaluated'] += 1
-        if _matches(metrics):
-            matches.append((code, metrics))
+        classification = _classification(metrics, _checks(metrics))
+        if classification in groups:
+            groups[classification].append((code, metrics))
 
     if liquid and not coverage['evaluated']:
         result['status'] = 'history_missing'
         return result
 
+    matches = groups[view]
     matches.sort(key=lambda pair: (-pair[1]['amount_multiple'], -pair[1]['breakout_pct'], pair[0]))
     total = len(matches)
     pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
@@ -241,7 +275,8 @@ def discover(session, target=None, page=1, now=None, calendar=None):
     industries = {_industry(stocks[code].industry) for code, _ in current} - {None}
     market_context = index_contexts(session, window) if current else {}
     evidence = _peer_evidence(session, industries, window, market_context)
-    result.update(status='ready', page=page, pages=pages, total=total, items=[
+    result.update(status='ready', page=page, pages=pages, total=total,
+                  counts={key: len(items) for key, items in groups.items()}, items=[
         {'code': code, 'name': stocks[code].name, 'industry': stocks[code].industry,
          'watched': code in watched, 'rank': start + index,
          'peer_evidence': evidence.get(_industry(stocks[code].industry)),
@@ -249,4 +284,38 @@ def discover(session, target=None, page=1, now=None, calendar=None):
          **{key: float(value) for key, value in metrics.items()}}
         for index, (code, metrics) in enumerate(current, 1)
     ])
+    return result
+
+
+def diagnose(session, code, target=None, now=None, calendar=None):
+    stock = session.exec(select(Stock).where(Stock.code == code)).first()
+    if stock is None:
+        return None
+    selection, sessions = _selection(session, target, now, calendar)
+    result = {
+        **selection, 'stock': {'code': stock.code, 'name': stock.name, 'industry': stock.industry},
+        'rules': RULES, 'history': [], 'index_confirmation': None,
+    }
+    if selection['status'] != 'ready':
+        return result
+
+    width = RULES['history_days'] + 1
+    dates = sessions[-(width + DIAGNOSIS_DAYS - 1):]
+    quotes = _history(session, [stock.code], dates).get(stock.code, {})
+    for end in reversed(range(max(0, len(dates) - DIAGNOSIS_DAYS), len(dates))):
+        day = dates[end]
+        issue = _pool_issue(stock, day)
+        row = {'date': str(day), 'state': 'data_missing', 'scope_issue': issue, 'metrics': None, 'checks': None}
+        window = dates[max(0, end - width + 1):end + 1]
+        metrics = _metrics(quotes, window) if len(window) == width else None
+        if metrics is not None:
+            checks = _checks(metrics)
+            row.update(state=_classification(metrics, checks), checks=checks,
+                       metrics={key: float(value) for key, value in metrics.items()})
+            if end == len(dates) - 1 and stock.exchange in ('SH', 'SZ'):
+                context = index_contexts(session, window)[stock.exchange]
+                result['index_confirmation'] = confirmation(context, metrics['daily_change_pct'])
+        if issue:
+            row['state'] = 'out_of_universe'
+        result['history'].append(row)
     return result

@@ -14,13 +14,14 @@
       </div>
     </header>
 
+    <StrategyDiagnosis :date="selectedDate ?? data?.date ?? undefined" />
     <p v-if="error" class="state error" role="alert">{{ error }}</p>
     <p v-else-if="loading" class="state" role="status">正在核对日线与复权因子…</p>
     <template v-else-if="data">
       <section class="overview" aria-label="筛选概况">
         <div class="headline">
-          <span>符合条件</span>
-          <strong>{{ data.total === null ? '—' : data.total }} <small v-if="data.total !== null">只</small></strong>
+          <span>正式候选</span>
+          <strong>{{ data.counts?.candidate ?? '—' }} <small v-if="data.counts">只</small></strong>
           <span>行情 {{ data.date || '待确认' }}</span>
         </div>
         <div v-if="data.coverage" class="coverage">
@@ -47,9 +48,20 @@
 
       <section v-if="data.status === 'ready'" class="results" aria-labelledby="candidate-heading">
         <header>
-          <h2 id="candidate-heading">候选股票</h2>
+          <h2 id="candidate-heading">{{ strategyViewLabels[data.view] }}</h2>
           <span v-if="data.total">按放量倍数排序</span>
         </header>
+        <nav class="strategy-views" aria-label="查看策略结果">
+          <button v-for="mode in views" :key="mode" :aria-pressed="mode === data.view" @click="setView(mode)">
+            {{ strategyViewLabels[mode] }} <b>{{ data.counts?.[mode] ?? '—' }}</b>
+          </button>
+        </nav>
+        <p v-if="data.view === 'near'" class="view-note">
+          复权日涨幅达到 {{ data.rules.near_min_change_pct }}% 且不足 {{ data.rules.min_change_pct }}%，其余条件均达标。
+        </p>
+        <p v-if="data.view === 'extended'" class="view-note">
+          距前 {{ data.rules.history_days }} 日均价高于 {{ data.rules.max_average_distance_pct }}%，其余条件均达标。
+        </p>
         <p v-if="watchMessage" class="notice" role="status">{{ watchMessage }}</p>
         <p v-if="data.total === 0" class="state">所选交易日暂无符合条件的股票。</p>
         <div v-if="data.items.length" class="table-wrap">
@@ -163,12 +175,16 @@
 <script setup lang="ts">
 import { computed, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { addToWatchlist, fetchStrategyDiscovery, type StrategyCandidate, type StrategyDiscovery, type StrategyPeerBoard } from '../api/client'
+import { addToWatchlist, fetchStrategyDiscovery, type StrategyCandidate, type StrategyDiscovery, type StrategyPeerBoard, type StrategyView } from '../api/client'
+import StrategyDiagnosis from '../components/StrategyDiagnosis.vue'
 import { createLatestLoader } from '../utils/latestLoader'
+import { signed, strategyViewLabels, yuan } from '../utils/strategyDisplay'
 
 const route = useRoute()
 const router = useRouter()
 const selectedDate = computed(() => typeof route.query.date === 'string' ? route.query.date : undefined)
+const views: StrategyView[] = ['candidate', 'near', 'extended']
+const view = computed<StrategyView>(() => route.query.view === 'near' || route.query.view === 'extended' ? route.query.view : 'candidate')
 const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' })
 const data = ref<StrategyDiscovery | null>(null)
 const previousDate = computed(() => {
@@ -204,10 +220,6 @@ function toggleEvidence(code: string, kind: EvidenceKind) {
   expandedEvidence.value = isExpanded(code, kind) ? null : { code, kind }
 }
 
-function signed(value: number | null, unit: string) {
-  return value === null ? '—' : `${value > 0 ? '+' : ''}${value.toFixed(2)}${unit}`
-}
-
 function peerSummary(boards: StrategyPeerBoard[]) {
   const matches = boards.reduce((total, board) => total + board.matches, 0)
   if (matches) return `同业佐证 ${matches} 只 · ${boards.filter(board => board.matches).length} 板`
@@ -232,7 +244,11 @@ function load(next = 1) {
   error.value = ''
   watchMessage.value = ''
   expandedEvidence.value = null
-  return loader.load(signal => fetchStrategyDiscovery(selectedDate.value, next, signal))
+  return loader.load(signal => fetchStrategyDiscovery(selectedDate.value, next, signal, view.value))
+}
+
+function setView(next: StrategyView) {
+  if (next !== view.value) router.replace({ query: { ...route.query, view: next === 'candidate' ? undefined : next } })
 }
 
 function setDate(date?: string) {
@@ -249,10 +265,6 @@ function changeDate(event: Event) {
 
 function latest() {
   setDate()
-}
-
-function yuan(value: number) {
-  return value >= 100_000_000 ? `${(value / 100_000_000).toFixed(2)} 亿` : `${(value / 10_000).toFixed(2)} 万`
 }
 
 async function add(item: StrategyCandidate) {
@@ -274,7 +286,7 @@ async function add(item: StrategyCandidate) {
   }
 }
 
-watch(selectedDate, () => load(), { immediate: true })
+watch([selectedDate, view], () => load(), { immediate: true })
 onUnmounted(() => { disposed = true; loader.dispose() })
 </script>
 
@@ -306,6 +318,10 @@ input[type=date] { color-scheme: dark; }
 .warning button { margin-left: 8px; }
 .error { color: #fecaca; }
 .notice { color: #a9c9f6; }
+.strategy-views { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.strategy-views button[aria-pressed=true] { background: #24446a; border-color: #78a5d1; }
+.strategy-views b { margin-left: 5px; color: #b0d5ff; }
+.view-note { color: #f4cf8b; margin: 8px 0 0; }
 .table-wrap { overflow-x: auto; margin-top: 10px; }
 table { width: 100%; border-collapse: collapse; font-size: 13px; }
 td, th { padding: 12px 9px; text-align: left; white-space: nowrap; border-bottom: 1px solid #2d405a; }
