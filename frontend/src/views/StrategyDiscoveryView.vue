@@ -8,6 +8,7 @@
       <div class="date-tools">
         <label for="strategy-date">行情日期</label>
         <input id="strategy-date" type="date" :value="selectedDate || data?.date || ''" :max="today" @change="changeDate" />
+        <button :disabled="!previousDate || loading" @click="setDate(previousDate)">前一交易日</button>
         <button @click="latest">最新</button>
         <button :disabled="loading" @click="load(page)">刷新</button>
       </div>
@@ -44,7 +45,7 @@
         </button>
       </div>
 
-      <section class="results" aria-labelledby="candidate-heading">
+      <section v-if="data.status === 'ready'" class="results" aria-labelledby="candidate-heading">
         <header>
           <h2 id="candidate-heading">候选股票</h2>
           <span v-if="data.total">按放量倍数排序</span>
@@ -94,7 +95,7 @@
           <li>沪深主板。排除 ST、退市、上市未满一年及上市日期未知的股票。</li>
           <li>复权日涨幅 {{ data.rules.min_change_pct }}% 至 {{ data.rules.max_change_pct }}%，收盘突破此前 {{ data.rules.breakout_days }} 个交易日最高收盘。</li>
           <li>当日成交额至少 {{ yuan(data.rules.min_amount) }}，且达到此前 {{ data.rules.amount_days }} 日成交额中位数的 {{ data.rules.min_amount_multiple }} 倍。</li>
-          <li>收盘位于此前 {{ data.rules.history_days }} 日平均收盘价上方，距离不超过 {{ data.rules.max_average_distance_pct }}%。</li>
+          <li>收盘不低于此前 {{ data.rules.history_days }} 日平均收盘价，距离不超过 {{ data.rules.max_average_distance_pct }}%。</li>
         </ul>
         <p v-if="data.coverage">行情窗口 {{ data.coverage.window_start }} 至 {{ data.coverage.window_end }}。</p>
         <p>基准窗口排除所选日。价格使用当日因子换算，缺行情或因子时不纳入筛选。历史日期按当前缓存及股票名单重新计算。</p>
@@ -114,6 +115,10 @@ const router = useRouter()
 const selectedDate = computed(() => typeof route.query.date === 'string' ? route.query.date : undefined)
 const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' })
 const data = ref<StrategyDiscovery | null>(null)
+const previousDate = computed(() => {
+  const current = selectedDate.value || data.value?.date
+  return current ? data.value?.dates.find(day => day < current) : undefined
+})
 const loading = ref(false)
 const page = ref(1)
 const error = ref('')

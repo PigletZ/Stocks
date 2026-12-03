@@ -55,6 +55,7 @@ class StrategyDiscoveryTests(unittest.TestCase):
         self.seed('688001')
         self.seed('600006', list_date=self.trade_date - timedelta(days=100))
         self.seed('600007', earlier_prices=[5] * 10 + [10] * 10)
+        self.seed('600008', amount=99_999_999)
         self.session.add(WatchlistItem(stock_code='600001'))
         self.session.commit()
 
@@ -68,8 +69,8 @@ class StrategyDiscoveryTests(unittest.TestCase):
         self.assertEqual(boundary['breakout_level'], 20)
         self.assertEqual(boundary['amount_multiple'], 1.5)
         self.assertEqual(boundary['typical_amount'], 100_000_000)
-        self.assertEqual(result['coverage']['universe'], 5)
-        self.assertEqual(result['coverage']['evaluated'], 4)
+        self.assertEqual(result['coverage']['universe'], 6)
+        self.assertEqual(result['coverage']['evaluated'], 5)
 
     def test_missing_factor_never_falls_back_to_raw_and_is_distinct_from_zero_candidates(self):
         self.seed('600001', missing_factor=self.days[-4])
