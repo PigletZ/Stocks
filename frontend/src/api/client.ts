@@ -653,6 +653,45 @@ export async function deleteWatchlistGroup(id: number): Promise<{ message: strin
   return data
 }
 
+export interface StrategyCandidate {
+  rank: number
+  code: string
+  name: string
+  industry: string | null
+  watched: boolean
+  close: number
+  daily_change_pct: number
+  breakout_pct: number
+  breakout_level: number
+  average_distance_pct: number
+  amount: number
+  typical_amount: number
+  amount_multiple: number
+}
+
+export interface StrategyDiscovery {
+  strategy: string
+  rule_version: number
+  status: 'ready' | 'calendar_missing' | 'window_missing' | 'session_open' | 'non_trading_day' | 'quotes_missing' | 'history_missing'
+  date: string | null
+  latest_closed: string | null
+  latest_available: string | null
+  dates: string[]
+  page: number
+  pages: number
+  total: number | null
+  coverage: { universe: number; quoted: number; liquid: number; evaluated: number; window_start: string; window_end: string } | null
+  rules: {
+    history_days: number; breakout_days: number; amount_days: number; min_change_pct: number; max_change_pct: number
+    min_amount: number; min_amount_multiple: number; max_average_distance_pct: number
+  }
+  items: StrategyCandidate[]
+}
+
+export async function fetchStrategyDiscovery(date: string | undefined, page: number, signal?: AbortSignal): Promise<StrategyDiscovery> {
+  return (await api.get('/strategies/volume-price-strength', { params: { date, page }, signal })).data
+}
+
 export async function addToWatchlist(code: string, groupId?: number): Promise<{ code: string; group_id: number }> {
   const { data } = await api.post(`/watchlist/${code}`, null, {
     params: { group_id: groupId },

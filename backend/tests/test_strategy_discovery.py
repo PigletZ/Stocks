@@ -1,0 +1,106 @@
+import os
+import unittest
+from datetime import date, datetime, timedelta, timezone
+from unittest.mock import patch
+
+from sqlmodel import SQLModel, Session, create_engine
+
+with patch.dict(os.environ, {
+    'AUTH_USERNAME': 'strategy-fixture',
+    'AUTH_PASSWORD': 'fixture-only',
+    'AUTH_SECRET': 'strategy-fixture-signing-key-' * 3,
+}):
+    from app.models import Stock, StockAdjustmentFactor, StockDailyQuote, WatchlistItem
+    from app.services.strategy_discovery import discover
+
+
+class StrategyDiscoveryTests(unittest.TestCase):
+    def setUp(self):
+        engine = create_engine('sqlite://')
+        SQLModel.metadata.create_all(engine)
+        self.session = Session(engine)
+        self.addCleanup(engine.dispose)
+        self.addCleanup(self.session.close)
+        self.now = datetime(2026, 12, 3, 6, tzinfo=timezone.utc)
+        self.today = date(2026, 12, 3)
+        self.days = [self.today - timedelta(days=i) for i in range(45, 0, -1)
+                     if (self.today - timedelta(days=i)).weekday() < 5][-21:]
+        self.trade_date = self.days[-1]
+
+    def calendar(self, start, end):
+        return [day for day in self.days + [self.today] if start <= day <= end], self.now
+
+    def seed(self, code, name='样本', final_price=21, amount=150_000_000, missing_factor=None,
+             list_date=date(2018, 1, 1), earlier_prices=None):
+        self.session.add(Stock(code=code, exchange='SH', name=name, list_date=list_date))
+        earlier_prices = earlier_prices or [10] * 20
+        for day, price in zip(self.days, earlier_prices + [final_price]):
+            self.session.add(StockDailyQuote(stock_code=code, trade_date=day, close=price,
+                                             amount=amount if day == self.trade_date else 100_000_000))
+            if day != missing_factor:
+                self.session.add(StockAdjustmentFactor(stock_code=code, trade_date=day,
+                                                       factor='1' if day == self.trade_date else '2'))
+        self.session.commit()
+
+    def read(self, **kwargs):
+        return discover(self.session, now=self.now, calendar=self.calendar, **kwargs)
+
+    def test_adjusted_breakout_amount_baseline_order_and_watchlist(self):
+        # 原始价 10 -> 21，复权后是 20 -> 21。当日既不进突破基准，也不进成交额基准。
+        self.seed('600001', amount=150_000_000)
+        self.seed('600002', amount=220_000_000)
+        self.seed('600003', amount=149_999_999)
+        self.seed('600004', final_price=22)
+        self.seed('600005', name='*ST示例')
+        self.seed('688001')
+        self.seed('600006', list_date=self.trade_date - timedelta(days=100))
+        self.seed('600007', earlier_prices=[5] * 10 + [10] * 10)
+        self.session.add(WatchlistItem(stock_code='600001'))
+        self.session.commit()
+
+        result = self.read()
+        self.assertEqual(result['status'], 'ready')
+        self.assertEqual(result['date'], str(self.trade_date))
+        self.assertEqual([row['code'] for row in result['items']], ['600002', '600001'])
+        boundary = result['items'][1]
+        self.assertTrue(boundary['watched'])
+        self.assertEqual(boundary['daily_change_pct'], 5)
+        self.assertEqual(boundary['breakout_level'], 20)
+        self.assertEqual(boundary['amount_multiple'], 1.5)
+        self.assertEqual(boundary['typical_amount'], 100_000_000)
+        self.assertEqual(result['coverage']['universe'], 5)
+        self.assertEqual(result['coverage']['evaluated'], 4)
+
+    def test_missing_factor_never_falls_back_to_raw_and_is_distinct_from_zero_candidates(self):
+        self.seed('600001', missing_factor=self.days[-4])
+        result = self.read()
+        self.assertEqual(result['status'], 'history_missing')
+        self.assertIsNone(result['total'])
+        self.assertEqual(result['coverage']['liquid'], 1)
+        self.assertEqual(result['coverage']['evaluated'], 0)
+        self.seed('600002', amount=140_000_000)
+        result = self.read()
+        self.assertEqual(result['status'], 'ready')
+        self.assertEqual(result['total'], 0)
+        self.assertEqual(result['coverage']['evaluated'], 1)
+
+    def test_date_guards_and_stale_default_show_exact_trade_dates(self):
+        self.seed('600001')
+        self.assertEqual(self.read(target=self.today)['status'], 'session_open')
+        self.assertEqual(self.read(target=date(2026, 11, 29))['status'], 'non_trading_day')
+        self.assertEqual(self.read(target=self.trade_date)['date'], str(self.trade_date))
+        with self.assertRaises(ValueError):
+            self.read(target=self.today + timedelta(days=1))
+        self.now += timedelta(hours=2)
+        latest = self.read()
+        self.assertEqual(latest['latest_closed'], str(self.today))
+        self.assertEqual(latest['latest_available'], str(self.trade_date))
+        self.assertEqual(latest['date'], str(self.trade_date))
+        self.assertEqual(self.read(target=self.today)['status'], 'quotes_missing')
+
+    def test_no_official_calendar_does_not_use_cached_quotes_as_trading_calendar(self):
+        self.seed('600001')
+        result = discover(self.session, now=self.now, calendar=lambda *_: None)
+        self.assertEqual(result['status'], 'calendar_missing')
+        self.assertIsNone(result['date'])
+        self.assertIsNone(result['total'])

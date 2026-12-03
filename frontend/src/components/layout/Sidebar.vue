@@ -16,6 +16,9 @@
         <span class="icon">💰</span>
         <span>财务分析</span>
       </router-link>
+      <router-link v-if="!auth.isGuest" to="/strategies" class="nav-item" :class="{ active: $route.name === 'strategy-discovery' }">
+        <span class="icon">🔎</span><span>策略发现</span>
+      </router-link>
 
       <div class="nav-group">
         <div class="nav-group-title" @click="aSharesExpanded = !aSharesExpanded">

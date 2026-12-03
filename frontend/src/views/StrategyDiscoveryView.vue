@@ -1,0 +1,237 @@
+<template>
+  <main class="discovery">
+    <header class="page-header">
+      <div>
+        <h1>策略发现</h1>
+        <p>短线量价转强 · 按收盘数据找出值得进一步核对的股票</p>
+      </div>
+      <div class="date-tools">
+        <label for="strategy-date">行情日期</label>
+        <input id="strategy-date" type="date" :value="selectedDate || data?.date || ''" :max="today" @change="changeDate" />
+        <button @click="latest">最新</button>
+        <button :disabled="loading" @click="load(page)">刷新</button>
+      </div>
+    </header>
+
+    <p v-if="error" class="state error" role="alert">{{ error }}</p>
+    <p v-else-if="loading" class="state" role="status">正在核对日线与复权因子…</p>
+    <template v-else-if="data">
+      <section class="overview" aria-label="筛选概况">
+        <div class="headline">
+          <span>符合条件</span>
+          <strong>{{ data.total === null ? '—' : data.total }} <small v-if="data.total !== null">只</small></strong>
+          <span>行情 {{ data.date || '待确认' }}</span>
+        </div>
+        <div v-if="data.coverage" class="coverage">
+          <div>
+            <b>{{ data.coverage.quoted }} / {{ data.coverage.universe }}</b>
+            <span>股票池有有效当日报价</span>
+          </div>
+          <div>
+            <b>{{ data.coverage.evaluated }} / {{ data.coverage.liquid }}</b>
+            <span>达到成交额门槛且具备所需历史数据</span>
+          </div>
+        </div>
+        <div v-if="data.latest_available && data.latest_closed && data.latest_available < data.latest_closed" class="state warning">
+          已确认收盘至 {{ data.latest_closed }}，最新可用日线为 {{ data.latest_available }}。
+        </div>
+      </section>
+
+      <div v-if="data.status !== 'ready'" class="state warning" role="status">
+        {{ statusText[data.status] }}
+        <button v-if="data.latest_available && data.latest_available !== data.date" @click="setDate(data.latest_available)">
+          查看 {{ data.latest_available }}
+        </button>
+      </div>
+
+      <section class="results" aria-labelledby="candidate-heading">
+        <header>
+          <h2 id="candidate-heading">候选股票</h2>
+          <span v-if="data.total">按放量倍数排序</span>
+        </header>
+        <p v-if="watchMessage" class="notice" role="status">{{ watchMessage }}</p>
+        <p v-if="data.total === 0" class="state">所选交易日暂无符合条件的股票。</p>
+        <div v-if="data.items.length" class="table-wrap">
+          <table>
+            <thead>
+              <tr><th scope="col">股票</th><th scope="col">收盘与涨幅</th><th scope="col">成交额</th><th scope="col">突破与位置</th><th scope="col">操作</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="item in data.items" :key="item.code">
+                <td>
+                  <router-link :to="{ name: 'stock-detail', params: { code: item.code } }">{{ item.name }}</router-link>
+                  <small>{{ item.code }}<template v-if="item.industry"> · {{ item.industry }}</template></small>
+                </td>
+                <td>
+                  <strong>{{ item.close.toFixed(2) }} 元</strong>
+                  <small class="up">+{{ item.daily_change_pct.toFixed(2) }}% · 复权</small>
+                </td>
+                <td>
+                  <strong class="signal">{{ item.amount_multiple.toFixed(2) }} 倍</strong>
+                  <small>{{ yuan(item.amount) }} · 基准 {{ yuan(item.typical_amount) }}</small>
+                </td>
+                <td>
+                  <strong>高出前 {{ data.rules.breakout_days }} 日最高收盘 {{ item.breakout_pct.toFixed(2) }}%</strong>
+                  <small>突破位 {{ item.breakout_level.toFixed(2) }} 元 · 距前 {{ data.rules.history_days }} 日均价 +{{ item.average_distance_pct.toFixed(2) }}%</small>
+                </td>
+                <td><button :disabled="item.watched || saved[item.code] || saving[item.code]" @click="add(item)">
+                  {{ item.watched || saved[item.code] ? '已在自选' : saving[item.code] ? '添加中…' : '加自选' }}
+                </button></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <nav v-if="data.pages > 1" class="paging" aria-label="候选分页">
+          <button :disabled="data.page <= 1" @click="load(data.page - 1)">上一页</button>
+          <span>{{ data.page }} / {{ data.pages }} 页 · {{ data.total }} 只</span>
+          <button :disabled="data.page >= data.pages" @click="load(data.page + 1)">下一页</button>
+        </nav>
+      </section>
+
+      <details class="rules">
+        <summary>筛选条件与数据口径</summary>
+        <ul>
+          <li>沪深主板。排除 ST、退市、上市未满一年及上市日期未知的股票。</li>
+          <li>复权日涨幅 {{ data.rules.min_change_pct }}% 至 {{ data.rules.max_change_pct }}%，收盘突破此前 {{ data.rules.breakout_days }} 个交易日最高收盘。</li>
+          <li>当日成交额至少 {{ yuan(data.rules.min_amount) }}，且达到此前 {{ data.rules.amount_days }} 日成交额中位数的 {{ data.rules.min_amount_multiple }} 倍。</li>
+          <li>收盘位于此前 {{ data.rules.history_days }} 日平均收盘价上方，距离不超过 {{ data.rules.max_average_distance_pct }}%。</li>
+        </ul>
+        <p v-if="data.coverage">行情窗口 {{ data.coverage.window_start }} 至 {{ data.coverage.window_end }}。</p>
+        <p>基准窗口排除所选日。价格使用当日因子换算，缺行情或因子时不纳入筛选。历史日期按当前缓存及股票名单重新计算。</p>
+      </details>
+    </template>
+  </main>
+</template>
+
+<script setup lang="ts">
+import { computed, onUnmounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { addToWatchlist, fetchStrategyDiscovery, type StrategyCandidate, type StrategyDiscovery } from '../api/client'
+import { createLatestLoader } from '../utils/latestLoader'
+
+const route = useRoute()
+const router = useRouter()
+const selectedDate = computed(() => typeof route.query.date === 'string' ? route.query.date : undefined)
+const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' })
+const data = ref<StrategyDiscovery | null>(null)
+const loading = ref(false)
+const page = ref(1)
+const error = ref('')
+const watchMessage = ref('')
+const saved = reactive<Record<string, boolean>>({})
+const saving = reactive<Record<string, boolean>>({})
+let disposed = false
+
+const statusText = {
+  calendar_missing: '本地交易日历尚未确认，暂时无法选择真实交易日。',
+  window_missing: '已确认的交易日不足以覆盖筛选窗口。',
+  session_open: '所选交易日尚未收盘，收盘日线入库后可以查看。',
+  non_trading_day: '所选日期为休市日，请选择有行情的交易日。',
+  quotes_missing: '所选日期暂无股票池内的有效行情。',
+  history_missing: '达到成交额门槛的股票尚缺足够的历史日线或复权因子。',
+}
+
+function errorText(value: unknown, fallback: string) {
+  const detail = (value as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
+  return typeof detail === 'string' ? detail : fallback
+}
+
+const loader = createLatestLoader<StrategyDiscovery>({
+  pending: value => loading.value = value,
+  resolve: value => { data.value = value; page.value = value.page },
+  reject: value => { data.value = null; error.value = errorText(value, '筛选读取失败，请刷新重试。') },
+})
+
+function load(next = 1) {
+  error.value = ''
+  watchMessage.value = ''
+  return loader.load(signal => fetchStrategyDiscovery(selectedDate.value, next, signal))
+}
+
+function setDate(date?: string) {
+  if (date === selectedDate.value) {
+    load()
+  } else {
+    router.replace({ query: { ...route.query, date } })
+  }
+}
+
+function changeDate(event: Event) {
+  setDate((event.target as HTMLInputElement).value || undefined)
+}
+
+function latest() {
+  setDate()
+}
+
+function yuan(value: number) {
+  return value >= 100_000_000 ? `${(value / 100_000_000).toFixed(2)} 亿` : `${(value / 10_000).toFixed(2)} 万`
+}
+
+async function add(item: StrategyCandidate) {
+  if (item.watched || saved[item.code] || saving[item.code]) return
+  saving[item.code] = true
+  watchMessage.value = ''
+  try {
+    await addToWatchlist(item.code)
+    if (disposed) return
+    saved[item.code] = true
+    watchMessage.value = `${item.name}已加入默认自选分组。`
+  } catch (reason) {
+    if (disposed) return
+    const status = (reason as { response?: { status?: number } })?.response?.status
+    if (status === 409) saved[item.code] = true
+    watchMessage.value = errorText(reason, '自选添加未确认，请在自选页核对。')
+  } finally {
+    delete saving[item.code]
+  }
+}
+
+watch(selectedDate, () => load(), { immediate: true })
+onUnmounted(() => { disposed = true; loader.dispose() })
+</script>
+
+<style scoped>
+.discovery { max-width: 1400px; margin: auto; padding: 26px; min-width: 0; color: #d7dfec; font-variant-numeric: tabular-nums; }
+.page-header, .date-tools, .results header, .paging { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.page-header, .results header { justify-content: space-between; }
+h1 { margin: 0 0 8px; color: #f2f6fc; font-size: 27px; }
+h2 { font-size: 17px; margin: 0; }
+p, li, .date-tools, .results header span { line-height: 1.7; font-size: 13px; }
+.page-header p, .results header span { color: #a9bad1; margin: 0; }
+button, input { background: #132036; border: 1px solid #405471; border-radius: 6px; padding: 8px 10px; color: #e4ebf6; font: inherit; font-size: 12px; }
+button { cursor: pointer; white-space: nowrap; }
+button:disabled { opacity: .48; cursor: default; }
+button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid #93c5fd; outline-offset: 2px; }
+input[type=date] { color-scheme: dark; }
+.overview, .results, .rules { padding: 18px; margin: 18px 0; background: #111c2c; border: 1px solid #2d405a; border-radius: 10px; }
+.overview { display: grid; grid-template-columns: minmax(125px, .6fr) minmax(0, 2fr); gap: 16px; align-items: center; }
+.headline { display: grid; gap: 6px; color: #a9bad1; font-size: 12px; }
+.headline strong { color: #e5f0ff; font-size: 34px; }
+.headline small { display: inline; font-weight: 400; }
+.coverage { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
+.coverage div { min-width: 0; padding: 12px; background: #15263c; border-radius: 7px; }
+.coverage b, .coverage span { display: block; }
+.coverage b { font-size: 17px; margin-bottom: 6px; }
+.coverage span, small { color: #a9bad1; font-size: 12px; line-height: 1.6; }
+.state { padding: 10px; color: #b2c1d6; font-size: 13px; line-height: 1.7; }
+.warning { grid-column: 1 / -1; background: #2c2318; border: 1px solid #58422a; border-radius: 7px; color: #f4cf8b; }
+.warning button { margin-left: 8px; }
+.error { color: #fecaca; }
+.notice { color: #a9c9f6; }
+.table-wrap { overflow-x: auto; margin-top: 10px; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+td, th { padding: 12px 9px; text-align: left; white-space: nowrap; border-bottom: 1px solid #2d405a; }
+th { color: #a9bad1; font-weight: 500; }
+small { display: block; margin-top: 3px; }
+a, .signal { color: #9ac9fc; text-decoration: none; }
+.up { color: #ff9a9c; }
+.paging { justify-content: flex-end; margin-top: 14px; font-size: 12px; }
+.rules summary { cursor: pointer; font-size: 14px; }
+.rules ul { padding-left: 20px; }
+.rules p, .rules li { color: #a9bad1; }
+@media (max-width: 870px) {
+  .discovery { padding: 18px; }
+  .overview { grid-template-columns: 1fr; }
+}
+</style>
