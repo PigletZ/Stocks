@@ -653,12 +653,27 @@ export async function deleteWatchlistGroup(id: number): Promise<{ message: strin
   return data
 }
 
+export interface StrategyIndexConfirmation {
+  code: string
+  name: string
+  date: string
+  status: 'aligned' | 'inactive' | 'unknown'
+  valid_days: number
+  required_days: number
+  change_pct: number | null
+  average_distance_pct: number | null
+  excess_pct: number | null
+}
+
 export interface StrategyPeerBoard {
   board: 'chinext' | 'star' | 'beijing'
   pool: number
   evaluated: number
   matches: number
-  examples: { code: string; name: string; daily_change_pct: number; amount_multiple: number; amount: number }[]
+  examples: {
+    code: string; name: string; daily_change_pct: number; amount_multiple: number; amount: number
+    index_confirmation: StrategyIndexConfirmation
+  }[]
 }
 
 export interface StrategyCandidate {
@@ -676,6 +691,7 @@ export interface StrategyCandidate {
   typical_amount: number
   amount_multiple: number
   peer_evidence: StrategyPeerBoard[] | null
+  index_confirmation: StrategyIndexConfirmation
 }
 
 export interface StrategyDiscovery {
@@ -690,6 +706,7 @@ export interface StrategyDiscovery {
   pages: number
   total: number | null
   peer_min_amount: number
+  index_rules: { baseline_days: number; min_index_change_pct: number; min_excess_pct: number }
   coverage: { universe: number; quoted: number; liquid: number; evaluated: number; window_start: string; window_end: string } | null
   rules: {
     history_days: number; breakout_days: number; amount_days: number; min_change_pct: number; max_change_pct: number

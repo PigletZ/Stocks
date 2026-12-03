@@ -3,14 +3,14 @@ import unittest
 from datetime import date, datetime, timedelta, timezone
 from unittest.mock import patch
 
-from sqlmodel import SQLModel, Session, create_engine
+from sqlmodel import SQLModel, Session, create_engine, select
 
 with patch.dict(os.environ, {
     'AUTH_USERNAME': 'strategy-fixture',
     'AUTH_PASSWORD': 'fixture-only',
     'AUTH_SECRET': 'strategy-fixture-signing-key-' * 3,
 }):
-    from app.models import Stock, StockAdjustmentFactor, StockDailyQuote, WatchlistItem
+    from app.models import IndexDaily, Stock, StockAdjustmentFactor, StockDailyQuote, WatchlistItem
     from app.services.strategy_discovery import discover
 
 
@@ -45,6 +45,13 @@ class StrategyDiscoveryTests(unittest.TestCase):
 
     def read(self, **kwargs):
         return discover(self.session, now=self.now, calendar=self.calendar, **kwargs)
+
+    def seed_index(self, code, closes):
+        for day, close in zip(self.days[-len(closes):], closes):
+            self.session.add(IndexDaily(code=code, name='测试指数', trade_date=day,
+                                        open=close, close=close, high=close, low=close,
+                                        volume=1, amount=1, change=0, change_pct=0))
+        self.session.commit()
 
     def test_adjusted_breakout_amount_baseline_order_and_watchlist(self):
         # 原始价 10 -> 21，复权后是 20 -> 21。当日既不进突破基准，也不进成交额基准。
@@ -135,3 +142,34 @@ class StrategyDiscoveryTests(unittest.TestCase):
             self.assertEqual((group['pool'], group['evaluated'], group['matches']), counts)
             self.assertEqual([row['code'] for row in group['examples']], [code])
             self.assertGreater(group['examples'][0]['daily_change_pct'], 7)
+
+    def test_index_confirmation_uses_same_market_and_same_closed_session(self):
+        self.seed('600001', industry='元器件')
+        self.seed('600002', final_price=20.4)
+        self.seed('000001', exchange='SZ')
+        self.seed('300001', exchange='SZ', industry='元器件')
+        self.seed_index('000001', [100] * 5 + [101.5])
+        self.seed_index('399001', [110] * 4 + [100, 100.5])
+        self.seed_index('399006', [100] * 5 + [100.3])
+
+        by_code = {row['code']: row for row in self.read()['items']}
+        self.assertEqual(set(by_code), {'600001', '600002', '000001'})
+        sh = by_code['600001']['index_confirmation']
+        self.assertEqual((sh['code'], sh['status'], sh['excess_pct']), ('000001', 'aligned', 3.5))
+        self.assertEqual(by_code['600002']['index_confirmation']['status'], 'inactive')
+        sz = by_code['000001']['index_confirmation']
+        self.assertEqual((sz['code'], sz['status']), ('399001', 'inactive'))
+        self.assertGreater(sz['change_pct'], 0.3)
+        self.assertLess(sz['average_distance_pct'], 0)
+        peer = by_code['600001']['peer_evidence'][0]['examples'][0]['index_confirmation']
+        self.assertEqual((peer['code'], peer['status']), ('399006', 'aligned'))
+
+        missing = self.session.exec(select(IndexDaily).where(
+            IndexDaily.code == '000001', IndexDaily.trade_date == self.days[-4]
+        )).one()
+        self.session.delete(missing)
+        self.session.commit()
+        updated = next(row for row in self.read()['items'] if row['code'] == '600001')['index_confirmation']
+        self.assertEqual((updated['status'], updated['valid_days'], updated['required_days']), ('unknown', 5, 6))
+        self.assertEqual(updated['change_pct'], 1.5)
+        self.assertIsNone(updated['average_distance_pct'])

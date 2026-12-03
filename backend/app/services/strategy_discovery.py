@@ -15,6 +15,7 @@ from .price_basis import positive_decimal
 from .review_records import chunks
 from .runtime_state import utc_now
 from .stock_filters import is_cyb, is_delisted_stock, is_kcb, is_main_board, is_new_stock, is_st_stock
+from .strategy_index_confirmation import INDEX_RULES, confirmation, index_contexts
 
 
 STRATEGY = 'volume_price_strength'
@@ -112,7 +113,7 @@ def _peer_board(stock):
     return None
 
 
-def _peer_evidence(session, industries, window):
+def _peer_evidence(session, industries, window, market_context):
     """只核对当页候选行业，示例来自同一个交易日。"""
     if not industries:
         return {}
@@ -146,6 +147,7 @@ def _peer_evidence(session, industries, window):
             group['examples'].append({
                 'code': code, 'name': stock.name, 'daily_change_pct': float(metrics['daily_change_pct']),
                 'amount_multiple': float(metrics['amount_multiple']), 'amount': float(metrics['amount']),
+                'index_confirmation': confirmation(market_context[group['board']], metrics['daily_change_pct']),
             })
 
     for boards in groups.values():
@@ -167,6 +169,7 @@ def discover(session, target=None, page=1, now=None, calendar=None):
         'date': str(target) if target else None, 'latest_closed': None, 'latest_available': None,
         'target': str(target) if target else None, 'dates': [], 'page': 1, 'pages': 1,
         'total': None, 'items': [], 'coverage': None, 'peer_min_amount': PEER_MIN_AMOUNT,
+        'index_rules': INDEX_RULES,
     }
     cached = calendar(end - timedelta(days=65), end)
     if cached is None:
@@ -236,11 +239,13 @@ def discover(session, target=None, page=1, now=None, calendar=None):
     watched = set(session.exec(select(WatchlistItem.stock_code).where(
         WatchlistItem.stock_code.in_([code for code, _ in current]))).all()) if current else set()
     industries = {_industry(stocks[code].industry) for code, _ in current} - {None}
-    evidence = _peer_evidence(session, industries, window)
+    market_context = index_contexts(session, window) if current else {}
+    evidence = _peer_evidence(session, industries, window, market_context)
     result.update(status='ready', page=page, pages=pages, total=total, items=[
         {'code': code, 'name': stocks[code].name, 'industry': stocks[code].industry,
          'watched': code in watched, 'rank': start + index,
          'peer_evidence': evidence.get(_industry(stocks[code].industry)),
+         'index_confirmation': confirmation(market_context[stocks[code].exchange], metrics['daily_change_pct']),
          **{key: float(value) for key, value in metrics.items()}}
         for index, (code, metrics) in enumerate(current, 1)
     ])

@@ -63,12 +63,19 @@
                   <td>
                     <router-link :to="{ name: 'stock-detail', params: { code: item.code } }">{{ item.name }}</router-link>
                     <small>{{ item.code }}<template v-if="item.industry"> · {{ item.industry }}</template></small>
-                    <button v-if="item.peer_evidence?.some(board => board.pool)" class="peer-trigger"
-                      :aria-expanded="selectedPeer === item.code" :aria-controls="'peer-' + item.code"
-                      @click="selectedPeer = selectedPeer === item.code ? '' : item.code">
-                      {{ peerSummary(item.peer_evidence) }}
-                    </button>
-                    <small v-else>{{ item.peer_evidence ? '三板暂无同业样本' : '缺行业分类，暂无佐证' }}</small>
+                    <div class="evidence-actions">
+                      <button class="index-trigger" :class="{ aligned: item.index_confirmation.status === 'aligned' }"
+                        :aria-expanded="isExpanded(item.code, 'index')" :aria-controls="'index-' + item.code"
+                        @click="toggleEvidence(item.code, 'index')">
+                        {{ indexLabels[item.index_confirmation.status] }}
+                      </button>
+                      <button v-if="item.peer_evidence?.some(board => board.pool)" class="peer-trigger"
+                        :aria-expanded="isExpanded(item.code, 'peer')" :aria-controls="'peer-' + item.code"
+                        @click="toggleEvidence(item.code, 'peer')">
+                        {{ peerSummary(item.peer_evidence) }}
+                      </button>
+                    </div>
+                    <small v-if="!item.peer_evidence?.some(board => board.pool)">{{ item.peer_evidence ? '三板暂无同业样本' : '缺行业分类，暂无佐证' }}</small>
                   </td>
                   <td>
                     <strong>{{ item.close.toFixed(2) }} 元</strong>
@@ -86,7 +93,23 @@
                     {{ item.watched || saved[item.code] ? '已在自选' : saving[item.code] ? '添加中…' : '加自选' }}
                   </button></td>
                 </tr>
-                <tr v-if="selectedPeer === item.code && item.peer_evidence" class="peer-row">
+                <tr v-if="isExpanded(item.code, 'index')" class="index-row">
+                  <td colspan="5">
+                    <section :id="'index-' + item.code" :aria-label="item.name + '指数背景'">
+                      <h3>{{ item.index_confirmation.name }} · {{ item.index_confirmation.date }}</h3>
+                      <div class="index-metrics">
+                        <div><strong>{{ signed(item.index_confirmation.change_pct, '%') }}</strong><small>指数日涨幅</small></div>
+                        <div><strong>{{ signed(item.index_confirmation.average_distance_pct, '%') }}</strong><small>指数距前 {{ data.index_rules.baseline_days }} 日均价</small></div>
+                        <div><strong>{{ signed(item.index_confirmation.excess_pct, ' 个百分点') }}</strong><small>个股涨幅较指数</small></div>
+                      </div>
+                      <p v-if="item.index_confirmation.status === 'unknown'" class="notice">
+                        指数行情覆盖 {{ item.index_confirmation.valid_days }}/{{ item.index_confirmation.required_days }} 日，暂无法确认共振。
+                      </p>
+                      <p class="index-rule">指数日涨幅至少 {{ data.index_rules.min_index_change_pct }}%，站上前 {{ data.index_rules.baseline_days }} 日均价，个股涨幅高出指数至少 {{ data.index_rules.min_excess_pct }} 个百分点。</p>
+                    </section>
+                  </td>
+                </tr>
+                <tr v-if="isExpanded(item.code, 'peer') && item.peer_evidence" class="peer-row">
                   <td colspan="5">
                     <section :id="'peer-' + item.code" :aria-label="item.name + '同业佐证'">
                       <h3>{{ item.industry }} · {{ data.date }} 同业佐证</h3>
@@ -100,6 +123,7 @@
                             <li v-for="example in board.examples" :key="example.code">
                               <router-link :to="{ name: 'stock-detail', params: { code: example.code } }">{{ example.name }} {{ example.code }}</router-link>
                               <small>+{{ example.daily_change_pct.toFixed(2) }}% · {{ example.amount_multiple.toFixed(2) }} 倍 · {{ yuan(example.amount) }}</small>
+                              <small v-if="example.index_confirmation.status === 'aligned'" class="peer-index">与{{ example.index_confirmation.name }}共振</small>
                             </li>
                           </ul>
                           <small v-if="board.matches > board.examples.length">展示放量倍数最高的 {{ board.examples.length }} 只</small>
@@ -127,6 +151,7 @@
           <li>当日成交额至少 {{ yuan(data.rules.min_amount) }}，且达到此前 {{ data.rules.amount_days }} 日成交额中位数的 {{ data.rules.min_amount_multiple }} 倍。</li>
           <li>收盘不低于此前 {{ data.rules.history_days }} 日平均收盘价，距离不超过 {{ data.rules.max_average_distance_pct }}%。</li>
           <li>同业佐证核对创业板、科创板和北交所。同日复权涨幅至少 {{ data.rules.min_change_pct }}%，突破同样的收盘区间，成交额至少 {{ yuan(data.peer_min_amount) }} 且达到基准的 {{ data.rules.min_amount_multiple }} 倍。候选范围和排序按主板规则执行。</li>
+          <li>指数共振参考同日收盘。沪市主板看上证指数，深市主板看深证成指，三板佐证分别看创业板指、科创50、北证50。</li>
         </ul>
         <p v-if="data.coverage">行情窗口 {{ data.coverage.window_start }} 至 {{ data.coverage.window_end }}。</p>
         <p>基准窗口排除所选日。价格使用当日因子换算，缺行情或因子时不纳入筛选。历史日期按当前缓存及股票名单重新计算。</p>
@@ -154,7 +179,8 @@ const loading = ref(false)
 const page = ref(1)
 const error = ref('')
 const watchMessage = ref('')
-const selectedPeer = ref('')
+type EvidenceKind = 'index' | 'peer'
+const expandedEvidence = ref<{ code: string; kind: EvidenceKind } | null>(null)
 const saved = reactive<Record<string, boolean>>({})
 const saving = reactive<Record<string, boolean>>({})
 let disposed = false
@@ -168,6 +194,19 @@ const statusText = {
   history_missing: '达到成交额门槛的股票尚缺足够的历史日线或复权因子。',
 }
 const boardLabels = { chinext: '创业板', star: '科创板', beijing: '北交所' }
+const indexLabels = { aligned: '指数共振', inactive: '指数未达共振', unknown: '指数待核对' }
+
+function isExpanded(code: string, kind: EvidenceKind) {
+  return expandedEvidence.value?.code === code && expandedEvidence.value.kind === kind
+}
+
+function toggleEvidence(code: string, kind: EvidenceKind) {
+  expandedEvidence.value = isExpanded(code, kind) ? null : { code, kind }
+}
+
+function signed(value: number | null, unit: string) {
+  return value === null ? '—' : `${value > 0 ? '+' : ''}${value.toFixed(2)}${unit}`
+}
 
 function peerSummary(boards: StrategyPeerBoard[]) {
   const matches = boards.reduce((total, board) => total + board.matches, 0)
@@ -192,7 +231,7 @@ const loader = createLatestLoader<StrategyDiscovery>({
 function load(next = 1) {
   error.value = ''
   watchMessage.value = ''
-  selectedPeer.value = ''
+  expandedEvidence.value = null
   return loader.load(signal => fetchStrategyDiscovery(selectedDate.value, next, signal))
 }
 
@@ -270,11 +309,17 @@ input[type=date] { color-scheme: dark; }
 .table-wrap { overflow-x: auto; margin-top: 10px; }
 table { width: 100%; border-collapse: collapse; font-size: 13px; }
 td, th { padding: 12px 9px; text-align: left; white-space: nowrap; border-bottom: 1px solid #2d405a; }
-.peer-trigger { margin-top: 5px; padding: 3px 7px; color: #acd3ff; font-size: 11px; }
-.peer-row > td { padding: 14px 10px; white-space: normal; background: #101a2a; }
-.peer-row h3 { margin: 0 0 10px; font-size: 14px; }
-.peer-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(188px,1fr)); gap: 9px; }
-.peer-grid article { min-width: 0; padding: 10px; background: #15263c; border-radius: 6px; }
+.evidence-actions { display: flex; flex-wrap: wrap; gap: 5px; max-width: 225px; margin-top: 5px; }
+.peer-trigger, .index-trigger { padding: 3px 7px; font-size: 11px; }
+.peer-trigger { color: #acd3ff; }
+.index-trigger { color: #b9c8dc; }
+.index-trigger.aligned { background: #193833; border-color: #3e7467; color: #b2eadb; }
+.peer-index { color: #b2eadb; }
+.peer-row > td, .index-row > td { padding: 14px 10px; white-space: normal; background: #101a2a; }
+.peer-row h3, .index-row h3 { margin: 0 0 10px; font-size: 14px; }
+.peer-grid, .index-metrics { display: grid; grid-template-columns: repeat(auto-fit,minmax(188px,1fr)); gap: 9px; }
+.peer-grid article, .index-metrics div { min-width: 0; padding: 10px; background: #15263c; border-radius: 6px; }
+.index-rule { color: #a9bad1; margin: 10px 0 0; }
 .peer-grid ul { margin: 8px 0 0; padding: 0; list-style: none; }
 .peer-grid li + li { margin-top: 6px; }
 th { color: #a9bad1; font-weight: 500; }
