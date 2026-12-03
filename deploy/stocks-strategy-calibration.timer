@@ -1,0 +1,9 @@
+[Unit]
+Description=Refresh Stocks strategy calibration on weekday mornings
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 07:00:00 Asia/Shanghai
+Persistent=false
+
+[Install]
+WantedBy=timers.target

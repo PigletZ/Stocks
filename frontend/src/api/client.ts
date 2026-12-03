@@ -724,6 +724,8 @@ export type StrategyView = 'candidate' | 'near' | 'extended'
 export type StrategyCheck = 'daily_change' | 'breakout' | 'amount' | 'relative_amount' | 'average_distance'
 export interface StrategyDiagnosisDay {
   date: string
+  rule_version: number
+  rules: StrategyDiscovery['rules']
   state: StrategyView | 'not_matched' | 'data_missing' | 'out_of_universe'
   scope_issue: string | null
   metrics: StrategyMetrics | null
@@ -745,6 +747,63 @@ export async function fetchStrategyDiscovery(date: string | undefined, page: num
 
 export async function fetchStrategyDiagnosis(code: string, date?: string, signal?: AbortSignal): Promise<StrategyDiagnosis> {
   return (await api.get('/strategies/volume-price-strength/diagnose', { params: { code, date }, signal })).data
+}
+
+export type StrategyParameter = 'min_change_pct' | 'min_amount_multiple' | 'max_average_distance_pct'
+export type StrategyParameters = Record<StrategyParameter, number>
+export interface StrategyRuleVersion {
+  id: number
+  version: number
+  effective_on: string | null
+  parameters: StrategyParameters
+  action: 'baseline' | 'adopt' | 'rollback'
+  evidence: Partial<CalibrationReport> & { restored_version?: number } | null
+}
+export interface CalibrationComparison {
+  days: number
+  baseline_samples: number
+  challenger_samples: number
+  baseline_excess_pct: number
+  challenger_excess_pct: number
+  improvement_pct: number
+  better_days: number
+}
+export interface CalibrationTrial {
+  parameters: StrategyParameters
+  training: CalibrationComparison | null
+}
+export interface CalibrationReport {
+  id: string
+  base_parameters: StrategyParameters
+  status: 'coverage_missing' | 'stale_data' | 'waiting_new_samples' | 'training_weak' | 'validation_missing' | 'validation_weak' | 'recommended'
+  generated_at: string
+  analysis_date: string | null
+  horizon: number
+  training: { start: string; end: string; days: number; covered_days: number | null } | null
+  holdout: CalibrationReport['training']
+  selected: (CalibrationTrial & { validation: CalibrationComparison | null }) | null
+  trials: CalibrationTrial[]
+  used_until?: string
+  scheduled_version?: number
+  effective_on?: string
+  schedule_issue?: string
+}
+export interface StrategyCalibration {
+  active: StrategyRuleVersion
+  latest: StrategyRuleVersion
+  versions: StrategyRuleVersion[]
+  report: CalibrationReport | null
+  effective_on: string | null
+}
+const calibrationPath = '/strategies/volume-price-strength/calibration'
+export async function fetchStrategyCalibration(): Promise<StrategyCalibration> {
+  return (await api.get(calibrationPath)).data
+}
+export async function runStrategyCalibration(): Promise<StrategyCalibration> {
+  return (await api.post(calibrationPath + '/run', undefined, { timeout: 140000 })).data
+}
+export async function restoreStrategyCalibration(expected_id: number): Promise<StrategyRuleVersion> {
+  return (await api.post(calibrationPath + '/rollback', { expected_id })).data
 }
 
 export async function addToWatchlist(code: string, groupId?: number): Promise<{ code: string; group_id: number }> {

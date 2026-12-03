@@ -16,20 +16,10 @@ from .review_records import chunks
 from .runtime_state import utc_now
 from .stock_filters import is_cyb, is_delisted_stock, is_kcb, is_main_board, is_new_stock, is_st_stock
 from .strategy_index_confirmation import INDEX_RULES, confirmation, index_contexts
+from .strategy_rules import DEFAULT_RULES as RULES, as_of, compile_rules, timeline, version_view
 
 
 STRATEGY = 'volume_price_strength'
-RULES = {
-    'history_days': 20,
-    'breakout_days': 10,
-    'amount_days': 10,
-    'min_change_pct': 2,
-    'near_min_change_pct': 1.5,
-    'max_change_pct': 7,
-    'min_amount': 100_000_000,
-    'min_amount_multiple': 1.5,
-    'max_average_distance_pct': 12,
-}
 PAGE_SIZE = 20
 PEER_BOARDS = ('chinext', 'star', 'beijing')
 PEER_MIN_AMOUNT = 30_000_000
@@ -98,24 +88,24 @@ def _metrics(rows, days):
         return None
 
 
-def _checks(metrics):
+def _checks(metrics, rules=RULES):
     return {
-        'daily_change': RULES['min_change_pct'] <= metrics['daily_change_pct'] <= RULES['max_change_pct'],
+        'daily_change': rules['min_change_pct'] <= metrics['daily_change_pct'] <= rules['max_change_pct'],
         'breakout': metrics['breakout_pct'] > 0,
-        'amount': metrics['amount'] >= RULES['min_amount'],
-        'relative_amount': metrics['amount_multiple'] >= Decimal(str(RULES['min_amount_multiple'])),
-        'average_distance': 0 <= metrics['average_distance_pct'] <= RULES['max_average_distance_pct'],
+        'amount': metrics['amount'] >= rules['min_amount'],
+        'relative_amount': metrics['amount_multiple'] >= Decimal(str(rules['min_amount_multiple'])),
+        'average_distance': 0 <= metrics['average_distance_pct'] <= rules['max_average_distance_pct'],
     }
 
 
-def _classification(metrics, checks):
+def _classification(metrics, checks, rules=RULES):
     if all(checks.values()):
         return 'candidate'
     if not (checks['breakout'] and checks['amount'] and checks['relative_amount']):
         return 'not_matched'
-    if checks['average_distance'] and Decimal(str(RULES['near_min_change_pct'])) <= metrics['daily_change_pct'] < RULES['min_change_pct']:
+    if checks['average_distance'] and Decimal(str(rules['near_min_change_pct'])) <= metrics['daily_change_pct'] < rules['min_change_pct']:
         return 'near'
-    if checks['daily_change'] and metrics['average_distance_pct'] > RULES['max_average_distance_pct']:
+    if checks['daily_change'] and metrics['average_distance_pct'] > rules['max_average_distance_pct']:
         return 'extended'
     return 'not_matched'
 
@@ -229,6 +219,9 @@ def discover(session, target=None, page=1, now=None, calendar=None, view='candid
         return result
 
     selected = sessions[-1]
+    active = version_view(as_of(timeline(session), selected))
+    rules = compile_rules(active['parameters'])
+    result.update(rules=rules, rule_version=active['version'])
     window = sessions[-(RULES['history_days'] + 1):]
     quote = StockDailyQuote
     stocks = _universe(session, selected)
@@ -255,7 +248,7 @@ def discover(session, target=None, page=1, now=None, calendar=None, view='candid
         if metrics is None:
             continue
         coverage['evaluated'] += 1
-        classification = _classification(metrics, _checks(metrics))
+        classification = _classification(metrics, _checks(metrics, rules), rules)
         if classification in groups:
             groups[classification].append((code, metrics))
 
@@ -302,15 +295,19 @@ def diagnose(session, code, target=None, now=None, calendar=None):
     width = RULES['history_days'] + 1
     dates = sessions[-(width + DIAGNOSIS_DAYS - 1):]
     quotes = _history(session, [stock.code], dates).get(stock.code, {})
+    versions = timeline(session)
     for end in reversed(range(max(0, len(dates) - DIAGNOSIS_DAYS), len(dates))):
         day = dates[end]
         issue = _pool_issue(stock, day)
-        row = {'date': str(day), 'state': 'data_missing', 'scope_issue': issue, 'metrics': None, 'checks': None}
+        version = version_view(as_of(versions, day))
+        rules = compile_rules(version['parameters'])
+        row = {'date': str(day), 'state': 'data_missing', 'scope_issue': issue, 'metrics': None, 'checks': None,
+               'rules': rules, 'rule_version': version['version']}
         window = dates[max(0, end - width + 1):end + 1]
         metrics = _metrics(quotes, window) if len(window) == width else None
         if metrics is not None:
-            checks = _checks(metrics)
-            row.update(state=_classification(metrics, checks), checks=checks,
+            checks = _checks(metrics, rules)
+            row.update(state=_classification(metrics, checks, rules), checks=checks,
                        metrics={key: float(value) for key, value in metrics.items()})
             if end == len(dates) - 1 and stock.exchange in ('SH', 'SZ'):
                 context = index_contexts(session, window)[stock.exchange]

@@ -1,0 +1,10 @@
+[Unit]
+Description=Evaluate bounded Stocks strategy parameter changes
+After=stocks.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/kimi/projects/Stocks/backend
+ExecStart=/kimi/projects/Stocks/backend/venv/bin/python scripts/calibrate_strategy.py
+UMask=0077
+TimeoutStartSec=150

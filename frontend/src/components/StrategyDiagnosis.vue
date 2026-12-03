@@ -18,7 +18,7 @@
         <h3><router-link :to="{ name: 'stock-detail', params: { code: result.stock.code } }">
           {{ result.stock.name }} {{ result.stock.code }}
         </router-link></h3>
-        <strong v-if="day">{{ day.date }} · {{ labels[day.state] }}</strong>
+        <strong v-if="day">{{ day.date }} · {{ labels[day.state] }} · 规则 v{{ day.rule_version }}</strong>
       </header>
       <p v-if="result.status !== 'ready'" class="notice">{{ unavailable[result.status] }}</p>
       <template v-else-if="day">
@@ -95,7 +95,7 @@ function submit() {
 }
 
 const checklist = computed(() => {
-  const rules = result.value?.rules
+  const rules = day.value?.rules
   const metrics = day.value?.metrics
   const checks = day.value?.checks
   if (!rules || !metrics || !checks) return []

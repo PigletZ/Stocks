@@ -15,6 +15,7 @@
     </header>
 
     <StrategyDiagnosis :date="selectedDate ?? data?.date ?? undefined" />
+    <StrategyCalibration />
     <p v-if="error" class="state error" role="alert">{{ error }}</p>
     <p v-else-if="loading" class="state" role="status">正在核对日线与复权因子…</p>
     <template v-else-if="data">
@@ -22,7 +23,7 @@
         <div class="headline">
           <span>正式候选</span>
           <strong>{{ data.counts?.candidate ?? '—' }} <small v-if="data.counts">只</small></strong>
-          <span>行情 {{ data.date || '待确认' }}</span>
+          <span>行情 {{ data.date || '待确认' }} · 规则 v{{ data.rule_version }}</span>
         </div>
         <div v-if="data.coverage" class="coverage">
           <div>
@@ -162,7 +163,7 @@
           <li>复权日涨幅 {{ data.rules.min_change_pct }}% 至 {{ data.rules.max_change_pct }}%，收盘突破此前 {{ data.rules.breakout_days }} 个交易日最高收盘。</li>
           <li>当日成交额至少 {{ yuan(data.rules.min_amount) }}，且达到此前 {{ data.rules.amount_days }} 日成交额中位数的 {{ data.rules.min_amount_multiple }} 倍。</li>
           <li>收盘不低于此前 {{ data.rules.history_days }} 日平均收盘价，距离不超过 {{ data.rules.max_average_distance_pct }}%。</li>
-          <li>同业佐证核对创业板、科创板和北交所。同日复权涨幅至少 {{ data.rules.min_change_pct }}%，突破同样的收盘区间，成交额至少 {{ yuan(data.peer_min_amount) }} 且达到基准的 {{ data.rules.min_amount_multiple }} 倍。候选范围和排序按主板规则执行。</li>
+          <li>同业佐证核对创业板、科创板和北交所。同日复权涨幅至少 2%，突破同样的收盘区间，成交额至少 {{ yuan(data.peer_min_amount) }} 且达到基准的 1.5 倍。</li>
           <li>指数共振参考同日收盘。沪市主板看上证指数，深市主板看深证成指，三板佐证分别看创业板指、科创50、北证50。</li>
         </ul>
         <p v-if="data.coverage">行情窗口 {{ data.coverage.window_start }} 至 {{ data.coverage.window_end }}。</p>
@@ -177,6 +178,7 @@ import { computed, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { addToWatchlist, fetchStrategyDiscovery, type StrategyCandidate, type StrategyDiscovery, type StrategyPeerBoard, type StrategyView } from '../api/client'
 import StrategyDiagnosis from '../components/StrategyDiagnosis.vue'
+import StrategyCalibration from '../components/StrategyCalibration.vue'
 import { createLatestLoader } from '../utils/latestLoader'
 import { signed, strategyViewLabels, yuan } from '../utils/strategyDisplay'
 

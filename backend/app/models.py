@@ -260,6 +260,20 @@ class WeeklyReviewFinal(SQLModel, table=True):
     digest: str
 
 
+class StrategyRuleVersion(SQLModel, table=True):
+    """策略参数及采纳依据。回退同样追加一版。"""
+    __tablename__ = "strategy_rule_version"
+    __table_args__ = (UniqueConstraint("previous_id", name="uix_strategy_rule_previous"),)
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    previous_id: int
+    effective_on: date = Field(index=True)
+    parameters_json: str
+    evidence_json: str
+    action: str
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+
+
 class ReviewCondition(SQLModel, table=True):
     """经用户确认的量化条件；修改追加新版本，不覆盖原始关注文本。"""
     __tablename__ = "review_condition"

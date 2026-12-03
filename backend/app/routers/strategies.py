@@ -2,9 +2,11 @@ from datetime import date
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
 from sqlmodel import Session
 
 from ..database import get_session
+from ..services import strategy_calibration as calibration
 from ..services.strategy_discovery import diagnose, discover
 
 
@@ -37,3 +39,27 @@ def diagnose_volume_price_strength(
     if result is None:
         raise HTTPException(404, '本地股票名单没有该代码')
     return result
+
+
+class RestoreRequest(BaseModel):
+    expected_id: int = Field(ge=1)
+
+
+@router.get('/volume-price-strength/calibration')
+def calibration_status(session: Session = Depends(get_session)):
+    return calibration.dashboard(session)
+
+
+@router.post('/volume-price-strength/calibration/run')
+def run_calibration(session: Session = Depends(get_session)):
+    if calibration.run_calibration(session) is None:
+        raise HTTPException(409, '已经有校准任务正在执行，请稍后刷新')
+    return calibration.dashboard(session)
+
+
+@router.post('/volume-price-strength/calibration/rollback')
+def restore_calibration(body: RestoreRequest, session: Session = Depends(get_session)):
+    try:
+        return calibration.rollback(session, body.expected_id)
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from None

@@ -13,6 +13,8 @@ def create_db_and_tables():
     install_triggers(engine)
     from .services.verification_history import install
     install(engine)
+    from .services.strategy_rules import install_history
+    install_history(engine)
 
 
 def get_session():
