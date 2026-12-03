@@ -87,6 +87,15 @@ class StrategyCalibrationTests(unittest.TestCase):
             self.assertEqual(positions[-1] + calibration.HORIZON, len(days) - 1)
             return {i: result for i in positions}, set(positions)
 
+        late_indices = {key: value for key, value in index_data.items() if key[1] in closed[-8:]}
+        with patch.object(calibration, '_index_prices', return_value=late_indices), \
+                patch.object(calibration, 'sample_signals', side_effect=sample):
+            missing = calibration.calculate(self.session, now=self.now, calendar=self.calendar)
+            self.assertEqual(missing['status'], 'index_missing')
+            self.assertEqual(missing['training']['covered_days'], 10)
+            self.assertEqual(missing['training']['index_days'], 0)
+            self.assertEqual(missing['holdout']['index_days'], 5)
+
         with patch.object(calibration, '_index_prices', return_value=index_data), \
                 patch.object(calibration, 'sample_signals', side_effect=sample) as sampled:
             report = calibration.calculate(self.session, now=self.now, calendar=self.calendar)

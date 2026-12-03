@@ -22,8 +22,8 @@
         </p>
         <p v-if="data.report.used_until">等待完整的 5 个新验证日。上次调整使用的验证样本截至 {{ data.report.used_until }}。</p>
         <div class="periods">
-          <p v-if="data.report.training?.covered_days != null">训练 {{ data.report.training.start }} 至 {{ data.report.training.end }} · 覆盖 {{ data.report.training.covered_days }}/{{ data.report.training.days }} 日</p>
-          <p v-if="data.report.holdout?.covered_days != null">验证 {{ data.report.holdout.start }} 至 {{ data.report.holdout.end }} · 覆盖 {{ data.report.holdout.covered_days }}/{{ data.report.holdout.days }} 日</p>
+          <p v-if="data.report.training?.covered_days != null">训练 {{ data.report.training.start }} 至 {{ data.report.training.end }} · 个股 {{ data.report.training.covered_days }}/{{ data.report.training.days }} 日 · 指数 {{ data.report.training.index_days }}/{{ data.report.training.days }} 日</p>
+          <p v-if="data.report.holdout?.covered_days != null">验证 {{ data.report.holdout.start }} 至 {{ data.report.holdout.end }} · 个股 {{ data.report.holdout.covered_days }}/{{ data.report.holdout.days }} 日 · 指数 {{ data.report.holdout.index_days }}/{{ data.report.holdout.days }} 日</p>
         </div>
         <div v-if="data.report.selected" class="recommendation">
           <strong>{{ difference(data.report.base_parameters, data.report.selected.parameters) }}</strong>
@@ -83,6 +83,7 @@ const labels = { min_change_pct: '日涨幅下限', min_amount_multiple: '放量
 const keys = Object.keys(labels) as StrategyParameter[]
 const statuses = {
   coverage_missing: '历史数据覆盖不足',
+  index_missing: '参考指数缺少可比区间',
   stale_data: '行情或参考指数落后超过 3 个交易日',
   waiting_new_samples: '等待新样本成熟',
   training_weak: '训练样本未支持调整',

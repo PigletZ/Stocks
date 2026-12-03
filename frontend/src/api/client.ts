@@ -775,11 +775,11 @@ export interface CalibrationTrial {
 export interface CalibrationReport {
   id: string
   base_parameters: StrategyParameters
-  status: 'coverage_missing' | 'stale_data' | 'waiting_new_samples' | 'training_weak' | 'validation_missing' | 'validation_weak' | 'recommended'
+  status: 'coverage_missing' | 'index_missing' | 'stale_data' | 'waiting_new_samples' | 'training_weak' | 'validation_missing' | 'validation_weak' | 'recommended'
   generated_at: string
   analysis_date: string | null
   horizon: number
-  training: { start: string; end: string; days: number; covered_days: number | null } | null
+  training: { start: string; end: string; days: number; covered_days: number | null; index_days: number } | null
   holdout: CalibrationReport['training']
   selected: (CalibrationTrial & { validation: CalibrationComparison | null }) | null
   trials: CalibrationTrial[]

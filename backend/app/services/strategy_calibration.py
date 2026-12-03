@@ -183,9 +183,15 @@ def calculate(session, *, now=None, calendar=None):
     train = list(range(DEFAULT_RULES['history_days'], DEFAULT_RULES['history_days'] + TRAIN_DAYS))
     test_start = train[-1] + HORIZON + 1
     test = list(range(test_start, test_start + HOLDOUT_DAYS))
+    indexed = {
+        i for i in train + test
+        if all(index_map.get((INDEX_BY_MARKET[market], days[j]))
+               for market in ('SH', 'SZ') for j in (i, i + HORIZON))
+    }
     for name, sample in [('training', train), ('holdout', test)]:
         report[name] = {'start': str(days[sample[0]]), 'end': str(days[sample[-1]]),
-                        'days': len(sample), 'covered_days': None}
+                        'days': len(sample), 'covered_days': None,
+                        'index_days': sum(i in indexed for i in sample)}
     last_adopted = next((version_view(row) for row in versions if row.action == 'adopt'), None)
     if last_adopted:
         used_until = last_adopted['evidence']['holdout']['end']
@@ -196,7 +202,10 @@ def calculate(session, *, now=None, calendar=None):
         report[name]['covered_days'] = sum(i in valid for i in sample)
     if sum(i in valid for i in train) < 7 or any(i not in valid for i in test):
         return report
-    selected, trials, status = evaluate_options([groups[i] for i in train if i in valid],
+    comparable = valid & indexed
+    if sum(i in comparable for i in train) < 7 or any(i not in comparable for i in test):
+        return {**report, 'status': 'index_missing'}
+    selected, trials, status = evaluate_options([groups[i] for i in train if i in comparable],
                                                 [groups[i] for i in test], options)
     return {**report, 'status': status, 'selected': selected, 'trials': trials}
 
