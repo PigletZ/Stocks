@@ -57,7 +57,7 @@ def confirmation(context, stock_change):
     if move is not None and distance is not None:
         aligned = (move >= Decimal(str(INDEX_RULES['min_index_change_pct']))
                    and distance > 0 and excess >= INDEX_RULES['min_excess_pct'])
-        status = 'aligned' if aligned else 'mixed'
+        status = 'aligned' if aligned else 'inactive'
     return {
         **context, 'status': status,
         'change_pct': float(move) if move is not None else None,
