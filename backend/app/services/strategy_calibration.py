@@ -209,12 +209,12 @@ def calculate(session, *, now=None, calendar=None):
                         'days': len(sample), 'covered_days': None,
                         'index_days': sum(i in indexed for i in sample)}
     last_adopted = next((version_view(row) for row in versions if row.action == 'adopt'), None)
-    groups, valid = sample_signals(session, days, train + test, options)
-    report['execution'] = summarize_execution([groups[i][0] for i in train + test if i in valid and i in indexed])
     if last_adopted:
         used_until = last_adopted['evidence']['holdout']['end']
         if report['holdout']['start'] <= used_until or versions[0].id != active['id']:
             return {**report, 'status': 'waiting_new_samples', 'used_until': used_until}
+    groups, valid = sample_signals(session, days, train + test, options)
+    report['execution'] = summarize_execution([groups[i][0] for i in train + test if i in valid and i in indexed])
     for name, sample in [('training', train), ('holdout', test)]:
         report[name]['covered_days'] = sum(i in valid for i in sample)
     if sum(i in valid for i in train) < 7 or any(i not in valid for i in test):

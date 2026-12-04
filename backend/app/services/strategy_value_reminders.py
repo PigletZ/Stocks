@@ -11,6 +11,8 @@ PHASES = {
     'confirmed': ('估值修复确认', 2),
     'fundamentals': ('修复跟踪中财务依据转弱', 2),
 }
+FINANCIAL_EVIDENCE = {'profit': '扣非盈利转弱', 'cash': '经营现金流覆盖未达标',
+                      'debt': '负债或权益未达到财务要求', 'earnings_quality': '盈利质量未达标'}
 
 
 def save_value_reminders(session, day, repair, now):
@@ -40,7 +42,8 @@ def save_value_reminders(session, day, repair, now):
         threshold = repair.get('min_relative_return', .015)
         rule = '从收盘数据核对折价变化、可比同行表现和最新已披露财务。'
         if phase == 'fundamentals':
-            rule = '已触发修复的股票出现盈利基准下降或财务条件转弱。'
+            evidence = FINANCIAL_EVIDENCE.get(row.get('financial_failure'), '正常化盈利基准下降')
+            rule = f'已触发修复的股票出现财务变化。{evidence}。'
         event = candidate(day, 'value', 'value_repair_' + phase, row['code'], f"{row['name']} · {title}", level,
                           f'{excess * 100:.2f}' if excess is not None else '', f'{threshold * 100:.2f}',
                           rule, now.isoformat(), unit=' 个百分点', name=row['name'])

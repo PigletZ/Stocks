@@ -36,7 +36,7 @@
             <tr v-if="expanded === row.code" class="detail">
               <td colspan="4">
                 <p v-if="row.entered_on">本轮入榜 {{ row.entered_on }}</p>
-                <p v-if="row.risk">{{ risks[row.risk] }}</p>
+                <p v-if="row.risk">{{ row.financial_failure ? financialRisks[row.financial_failure] : risks[row.risk] }}</p>
                 <template v-if="row.evidence">
                   <p>复权股价 {{ signed(row.evidence.stock_return * 100, '%') }} · 同行 {{ signed(row.evidence.peer_return * 100, '%') }} · 同行样本 {{ row.evidence.peer_count }} 只</p>
                   <p v-if="row.evidence.peer_pe_before != null && row.evidence.peer_pe_now != null">
@@ -98,7 +98,9 @@ import ValueEvidenceReview from './ValueEvidenceReview.vue'
 const props = defineProps<{ date: string; ready: boolean; evaluated: number; pool: number; items: ValueRepairRow[];
   policy?: ValueRepairPolicy; selectedCode?: string }>()
 const labels = { started: '首次信号', confirmed: '修复确认', tracking: '继续跟踪', risk: '口径风险', insufficient: '证据不足' }
-const risks = { fundamentals: '折价收窄伴随盈利基准下滑或财务筛选未通过。', peer_decline: '同期同行估值回落，需要核对折价收窄的来源。' }
+const risks = { fundamentals: '正常化盈利基准下降。', peer_decline: '同期同行估值回落，需要核对折价收窄的来源。' }
+const financialRisks = { profit: '扣非盈利转弱。', cash: '经营现金流覆盖未达标。',
+  debt: '负债或权益未达到财务要求。', earnings_quality: '盈利质量未达标。' }
 const order = { confirmed: 0, started: 1, risk: 2, tracking: 3, insufficient: 4 }
 const studyLabels = { support: '支持', caution: '谨慎', uncertain: '证据不足', unreviewed: '未取得审阅' }
 const pageSize = 10

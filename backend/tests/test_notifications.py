@@ -153,7 +153,7 @@ class NotificationTests(unittest.TestCase):
         self.signal();self.signal('seat_flow_day');self.signal('fund_flow')
         view=self.notification_service().get(self.session)
         self.assertEqual(view['counts']['unread'],3)
-        self.assertEqual(view['counts']['sources'],{'review':0,'short_term':1,'seat':1,'etf':1,'revision':0})
+        self.assertEqual(view['counts']['sources'],{'review':0,'short_term':1,'seat':1,'etf':1,'revision':0,'value':0})
         event=view['items'][0]['event']
         change_state(event['id'],StateInput(date=self.now.date(),action='read'),self.session)
         updated=self.notification_service().get(self.session)

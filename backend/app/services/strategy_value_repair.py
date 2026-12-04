@@ -64,7 +64,8 @@ def repair_evidence(code, prior_basis, basis, peer_codes, paths, days):
     }
 
 
-def build_repair(session, sessions, period, items, quality, basis, *, min_relative_return=MIN_EXCESS, recovered=False):
+def build_repair(session, sessions, period, items, quality, basis, *, min_relative_return=MIN_EXCESS, recovered=False,
+                 financial_failures=None):
     day = sessions[-1]
     window = sessions[-(LOOKBACK + 1):]
     date_text = str(day)
@@ -123,8 +124,8 @@ def build_repair(session, sessions, period, items, quality, basis, *, min_relati
                    and evidence['price_contribution'] >= MIN_DISCOUNT_NARROWING
                    and evidence['relative_return'] >= MIN_EXCESS and evidence['stronger_days'] >= 2)
         risk = None
-        if evidence and ((row and evidence['profit_change'] < 0)
-                         or (narrowing and (code not in quality or evidence['profit_change'] < 0))):
+        financial_failure = (financial_failures or {}).get(code)
+        if (row and financial_failure) or (evidence and evidence['profit_change'] < 0 and (row or narrowing)):
             risk = 'fundamentals'
         elif narrowing and not hit and evidence['peer_pe_change'] < 0:
             risk = 'peer_decline'
@@ -144,7 +145,7 @@ def build_repair(session, sessions, period, items, quality, basis, *, min_relati
         repair['items'].append({
             'code': code, 'name': company['name'], 'industry': industry, 'report_period': str(period),
             'status': status, 'risk': risk, 'hit': hit, 'first_signal': first, 'confirmed_on': confirmed,
-            'risk_on': risk_on,
+            'risk_on': risk_on, 'financial_failure': financial_failure,
             'notify_eligible': qualified,
             'entered_on': row['entered_on'] if row else recent[code]['entered_on'],
             'in_value_list': code in labels, 'evidence': evidence, 'control': row['control'] if row else [],

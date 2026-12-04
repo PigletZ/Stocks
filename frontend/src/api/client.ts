@@ -782,6 +782,7 @@ export interface ValueRepairRow {
   confirmed_on: string | null
   notify_eligible?: boolean
   risk_on?: string | null
+  financial_failure?: 'profit' | 'cash' | 'debt' | 'earnings_quality' | null
   entered_on: string | null
   in_value_list: boolean
   risk: 'fundamentals' | 'peer_decline' | null

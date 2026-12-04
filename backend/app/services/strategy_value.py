@@ -156,7 +156,7 @@ def pull_adjusted_profits(source, dates, as_at, quotes):
 
 def rank_value(quotes, adjusted, period, income, cash, balance, eligible):
     dates, annual = required_periods(period), annual_periods(period)
-    priced, peers, rejected = {}, defaultdict(list), Counter()
+    priced, peers, rejected, financial_failures = {}, defaultdict(list), Counter(), {}
     for code, quote in quotes.items():
         if any(code not in adjusted[day] for day in dates):
             rejected['adjusted_missing'] += 1
@@ -166,6 +166,7 @@ def rank_value(quotes, adjusted, period, income, cash, balance, eligible):
         adjusted_ttm = trailing(earnings, period)
         if min(*history, adjusted_ttm) <= 0:
             rejected['profit'] += 1
+            financial_failures[code] = 'profit'
             continue
         normalized = min(median(history), adjusted_ttm)
         pe = quote['market_cap'] / normalized
@@ -189,16 +190,20 @@ def rank_value(quotes, adjusted, period, income, cash, balance, eligible):
         cash_coverage = operating_cash / earnings
         if min(flows[d] for d in annual) <= 0 or cash_coverage < RULES['min_cash_coverage']:
             rejected['cash'] += 1
+            financial_failures[code] = 'cash'
             continue
         _, assets, debt, equity = balance[code][period]
         if None in (assets, debt, equity) or min(assets, equity) <= 0 or not 0 <= debt / assets <= RULES['max_debt_ratio']:
             rejected['debt'] += 1
+            if None not in (assets, debt, equity):
+                financial_failures[code] = 'debt'
             continue
         profit, profit_before_tax = trailing(profits, period), trailing(pretax, period)
         other = sum(max(0, trailing({d: income[code][d][pos] or 0 for d in dates}, period)) for pos in (3, 4, 5))
         if (profit <= 0 or earnings < profit * RULES['min_adjusted_profit_ratio'] or profit_before_tax <= 0
                 or other > profit_before_tax * RULES['max_investment_ratio']):
             rejected['earnings_quality'] += 1
+            financial_failures[code] = 'earnings_quality'
             continue
         quote = quotes[code]
         sample = [value for other_code, value in peers[quote['industry']] if code != other_code]
@@ -227,7 +232,7 @@ def rank_value(quotes, adjusted, period, income, cash, balance, eligible):
     for rank, row in enumerate(qualified, 1):
         row['value_rank'] = rank
     valuation_basis = {code: [quotes[code]['industry'], values[2], values[3]] for code, values in priced.items()}
-    return qualified, dict(rejected), valuation_basis, quality
+    return qualified, dict(rejected), valuation_basis, quality, financial_failures
 
 
 def save_snapshot(session, sessions, *, recovered=False):
@@ -239,14 +244,15 @@ def save_snapshot(session, sessions, *, recovered=False):
     period, income, cash, balance, eligible = fundamentals(session, quotes, day, cutoff=cutoff)
     source = TushareClient(settings.tushare_token)
     adjusted = pull_adjusted_profits(source, required_periods(period), day, quotes)
-    items, rejected, basis, quality = rank_value(quotes, adjusted, period, income, cash, balance, set(eligible))
+    items, rejected, basis, quality, financial_failures = rank_value(quotes, adjusted, period, income, cash, balance, set(eligible))
     result = {'date': str(day), 'report_period': str(period), 'annual_periods': [str(p) for p in annual_periods(period)],
               'rules': RULES, 'coverage': {'universe': universe, 'market_quoted': market_quoted,
                                           'quoted': len(quotes), 'normalized': len(basis), 'qualified': len(items),
                                           'rejected': rejected}, 'items': items}
     result['valuation_basis'] = basis
     rules = active_threshold(session, day)
-    repair = build_repair(session, sessions, period, items, quality, basis, min_relative_return=rules, recovered=recovered)
+    repair = build_repair(session, sessions, period, items, quality, basis, min_relative_return=rules, recovered=recovered,
+                          financial_failures=financial_failures)
     result['repair'] = repair
     result['recovered'] = recovered
     timestamp = utc_now()
