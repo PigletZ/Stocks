@@ -6,8 +6,8 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.dialects.sqlite import insert
 
-from ..config import settings
 from ..models import StrategyValueAdvice, StrategyValueSnapshot
+from .kimi_models import resolve_model
 from .review_ai import AuditBusy, AuditItem, ai_status, request_evidence_review
 from .review_assistant import digest, iso_time
 
@@ -65,7 +65,9 @@ def advice_response(session, day, code, *, generate=False):
     context = advice_context(snapshot, code) if snapshot else None
     if context is None:
         return None
-    model = settings.ai_model
+    if generate:
+        session.rollback()
+    model = resolve_model(refresh=generate)
     context_hash = digest({'model': model, 'prompt': PROMPT_VERSION, 'context': context})
     cached = session.get(StrategyValueAdvice, context_hash)
     if cached is None and generate:
@@ -77,7 +79,7 @@ def advice_response(session, day, code, *, generate=False):
             if cached is None:
                 # End the check's read transaction before the network request.
                 session.rollback()
-                result = request_evidence_review(context, SYSTEM_PROMPT, ValueAdviceResult, 'value_repair_advice')
+                result = request_evidence_review(context, SYSTEM_PROMPT, ValueAdviceResult, 'value_repair_advice', model=model)
                 record = insert(StrategyValueAdvice).values(
                     context_hash=context_hash, trade_date=day, stock_code=code,
                     model=model, result_json=json.dumps(result, ensure_ascii=False, allow_nan=False),
@@ -101,8 +103,9 @@ def advice_response(session, day, code, *, generate=False):
             priority = 'review'
         else:
             priority = 'watch'
+    status = ai_status()
     return {
-        'configured': ai_status()['configured'], 'model': cached.model if cached else None,
+        'configured': status['configured'], 'model': cached.model if cached else None, 'selected_model': status['model'],
         'created_at': iso_time(cached.created_at) if cached else None,
         'result': result, 'priority': priority,
     }

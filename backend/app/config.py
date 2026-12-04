@@ -44,6 +44,7 @@ class Settings(BaseSettings):
     ai_base_url: str = ""
     ai_api_key: str = Field(default="", repr=False)
     ai_model: str = ""
+    ai_model_auto_update: bool = Field(default_factory=lambda: _load_service_config("kimi").get("auto_update_model", False))
     ai_timeout_seconds: int = Field(default=45, ge=5, le=90)
 
     @field_validator("ai_base_url", "ai_api_key", "ai_model", mode="before")

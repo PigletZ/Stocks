@@ -2,6 +2,7 @@
   <section class="review" aria-label="Kimi 估值审阅">
     <div class="review-heading">
       <strong>Kimi 审阅</strong>
+      <small v-if="advice?.selected_model && !advice.result">{{ advice.selected_model }}</small>
       <span v-if="advice?.result" class="decision" :class="advice.priority">
         {{ verdicts[advice.result.verdict] }} · {{ advice.priority ? priorities[advice.priority] : '待复核' }}
       </span>

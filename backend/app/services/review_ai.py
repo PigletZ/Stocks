@@ -10,6 +10,7 @@ from sqlmodel import select
 
 from ..config import settings
 from ..models import ReviewAudit
+from .kimi_models import CLIENT_ID, CODE_ENDPOINTS, pro_version, resolve_model
 from .review_assistant import PROMPT_VERSION, audit_view
 
 _audit_lock = threading.Lock()
@@ -60,23 +61,32 @@ next_checks 给具体可核查的问题或条件建议，不能擅自把建议�
 
 
 def ai_status():
-    configured = bool(settings.ai_base_url and settings.ai_api_key and settings.ai_model)
-    return {"configured": configured, "model": settings.ai_model if configured else None,
+    model = resolve_model()
+    configured = bool(settings.ai_base_url and settings.ai_api_key and model)
+    return {"configured": configured, "model": model if configured else None,
             "message": "手动审阅所选关注，发送其理由、验证及引用行情；相同证据复用结果。" if configured else "AI 审阅尚未配置，规则提醒可独立使用。"}
 
 
-def request_audit(context):
-    return request_evidence_review(context, SYSTEM_PROMPT, AuditResult, "review_audit")
+def request_audit(context, *, model=None):
+    return request_evidence_review(context, SYSTEM_PROMPT, AuditResult, "review_audit", model=model)
 
 
-def request_evidence_review(context, prompt, schema, schema_name):
-    if not ai_status()["configured"]:
+def verify_review_model(model):
+    context = {"as_of": "2000-01-01", "facts": [
+        {"id": "probe", "note": "合成接口验证样本，请引用 probe 给出一条待核查事项。"}
+    ]}
+    request_evidence_review(context, SYSTEM_PROMPT, AuditResult, "review_audit", model=model, timeout_seconds=20)
+
+
+def request_evidence_review(context, prompt, schema, schema_name, *, model=None, timeout_seconds=None):
+    model = model or resolve_model()
+    if not (settings.ai_base_url and settings.ai_api_key and model):
         raise AuditUnavailable("AI 审阅尚未配置，规则提醒仍可正常使用")
     base = settings.ai_base_url.rstrip("/")
     parsed = urlsplit(base)
     if (parsed.scheme != "https" and not (parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "localhost"))) or parsed.username or parsed.password or parsed.query or parsed.fragment:
         raise AuditUnavailable("AI 接口地址配置无效，请检查服务端配置")
-    payload = {"model": settings.ai_model, "messages": [
+    payload = {"model": model, "messages": [
         {"role": "system", "content": prompt},
         {"role": "user", "content": json.dumps(context, ensure_ascii=False, allow_nan=False)}],
         "max_completion_tokens": 4096, "reasoning_effort": "low", "stream": False,
@@ -86,8 +96,8 @@ def request_evidence_review(context, prompt, schema, schema_name):
         # 真实标识，不冒用编程工具；不自动重试，避免重复计费。
         with requests.post(base + "/chat/completions", headers={
             "Authorization": "Bearer " + settings.ai_api_key,
-            "User-Agent": "Stocks-Review-Assistant/1.0"}, json=payload,
-            timeout=(5, settings.ai_timeout_seconds), allow_redirects=False, stream=True) as response:
+            "User-Agent": CLIENT_ID}, json=payload,
+            timeout=(5, timeout_seconds or settings.ai_timeout_seconds), allow_redirects=False, stream=True) as response:
             if response.status_code in (401, 403):
                 raise AuditUnavailable("AI 接口拒绝访问，请检查密钥、服务地址和账户权限；本次未保存审阅")
             if response.status_code == 429:
@@ -101,6 +111,8 @@ def request_evidence_review(context, prompt, schema, schema_name):
                     raise AuditUnavailable("AI 返回内容过大，本次未保存审阅")
                 chunks.append(chunk)
             body = json.loads(b"".join(chunks))
+        if base in CODE_ENDPOINTS and pro_version(model) and (not isinstance(body, dict) or body.get("model") != model):
+            raise AuditUnavailable("Kimi 返回的实际型号与所选 Pro 型号不一致，本次未保存审阅")
         choice = body["choices"][0]
         if choice.get("finish_reason") != "stop":
             raise AuditUnavailable("AI 未完整完成审阅，本次未保存结果，请稍后重试")
@@ -120,17 +132,18 @@ def generate_audit(session, observation, as_of, assistant, force=False):
     if not _audit_lock.acquire(blocking=False):
         raise AuditBusy("已有一条 AI 审阅正在进行，请完成后再试")
     try:
+        model = resolve_model(refresh=True)
         current = assistant.context(session, observation, as_of)
         latest = session.exec(select(ReviewAudit).where(ReviewAudit.observation_id == observation.id,
             ReviewAudit.review_date == as_of).order_by(ReviewAudit.id.desc())).first()
-        if latest and not force and latest.context_hash == current["context_hash"] and latest.model == settings.ai_model and latest.prompt_version == PROMPT_VERSION:
+        if latest and not force and latest.context_hash == current["context_hash"] and latest.model == model and latest.prompt_version == PROMPT_VERSION:
             from .review_feedback import attach_feedback
             return {**attach_feedback(session, audit_view(latest, current["context_hash"], current["context"]), as_of), "cached": True}
         if latest and datetime.utcnow() - latest.created_at < timedelta(seconds=120):
             raise AuditBusy("刚生成过审阅，请等待两分钟后再生成；已有意见可继续查看")
-        result = request_audit(current["context"])
+        result = request_audit(current["context"], model=model)
         record = ReviewAudit(observation_id=observation.id, review_date=as_of,
-            context_hash=current["context_hash"], model=settings.ai_model, prompt_version=PROMPT_VERSION,
+            context_hash=current["context_hash"], model=model, prompt_version=PROMPT_VERSION,
             context_json=json.dumps(current["context"], ensure_ascii=False, allow_nan=False),
             result_json=json.dumps(result, ensure_ascii=False, allow_nan=False))
         session.add(record)

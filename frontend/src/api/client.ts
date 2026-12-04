@@ -813,6 +813,7 @@ export interface ValueRepairOutcome {
 export interface ValueStrategyAdvice {
   configured: boolean
   model: string | null
+  selected_model: string | null
   created_at: string | null
   priority: 'risk' | 'review' | 'watch' | null
   result: ({
@@ -852,7 +853,7 @@ export async function fetchValueStrategyAdvice(code: string, date: string, signa
 }
 
 export async function generateValueStrategyAdvice(code: string, date: string, signal?: AbortSignal): Promise<ValueStrategyAdvice> {
-  return (await api.post('/strategies/value-watch/advice', null, { params: { code, date }, timeout: 110000, signal })).data
+  return (await api.post('/strategies/value-watch/advice', null, { params: { code, date }, timeout: 150000, signal })).data
 }
 
 export type StrategyParameter = 'min_change_pct' | 'min_amount_multiple' | 'max_average_distance_pct'
@@ -1270,7 +1271,7 @@ export async function fetchReviewConditions(id: number, date: string, signal?: A
   return data
 }
 export async function auditReviewObservation(id: number, date: string, force = false, signal?: AbortSignal): Promise<ReviewAudit> {
-  const { data } = await api.post(`/review/observations/${id}/audit`, { date, force }, { timeout: 110000, signal })
+  const { data } = await api.post(`/review/observations/${id}/audit`, { date, force }, { timeout: 150000, signal })
   return data
 }
 export async function updateReviewReminder(key: string, date: string, action: 'read' | 'snooze' | 'reset', snooze_until?: string) {
