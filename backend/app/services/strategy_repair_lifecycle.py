@@ -6,12 +6,6 @@ from math import isfinite
 FOLLOW_DAYS = 110
 CLOSED_HISTORY_DAYS = 90
 ENTRY_FIELDS = ('discount', 'normalized_profit', 'normalized_pe', 'peer_pe', 'market_cap', 'close')
-END_LABELS = {
-    'completed': '折价明显收窄，股价贡献达到判定条件',
-    'interrupted': '连续三次可比收盘重新接近原折价',
-    'financial': '盈利或财务质量依据转弱',
-    'expired': '达到跟踪期限',
-}
 
 
 def entry_basis(company, day):
@@ -24,7 +18,7 @@ def entry_basis(company, day):
 
 def close_repair(row, prior, current, day, *, consecutive, recovered):
     row['stalled_days'] = 0
-    if prior is None:
+    if prior is None or recovered:
         return None
     starting = row['entry_basis']
     reason = None
@@ -45,4 +39,4 @@ def close_repair(row, prior, current, day, *, consecutive, recovered):
                 reason = 'interrupted'
     if reason is None and (day - date.fromisoformat(row['first_signal'])).days >= FOLLOW_DAYS:
         reason = 'expired'
-    return reason if not recovered else None
+    return reason

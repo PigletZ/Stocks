@@ -55,9 +55,10 @@ def advice_context(snapshot, code):
          'tracking_ready': snapshot.get('repair', {}).get('ready', False),
          'first_signal': repair['first_signal'] if repair else None,
          'confirmed_on': repair['confirmed_on'] if repair else None, 'risk': repair['risk'] if repair else None,
-         'financial_failure': repair.get('financial_failure') if repair else None,
-         'end_reason': repair.get('end_reason') if repair else None},
+         'financial_failure': repair.get('financial_failure') if repair else None},
     ]
+    if repair and repair.get('end_reason'):
+        facts[-1]['end_reason'] = repair['end_reason']
     if repair and repair['evidence']:
         facts.append({'id': 'price_and_peers', **repair['evidence']})
     return {'as_of': snapshot['date'], 'facts': facts}
