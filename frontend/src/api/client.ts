@@ -780,6 +780,8 @@ export interface ValueRepairRow {
   status: 'started' | 'confirmed' | 'tracking' | 'risk' | 'insufficient'
   first_signal: string | null
   confirmed_on: string | null
+  notify_eligible?: boolean
+  risk_on?: string | null
   entered_on: string | null
   in_value_list: boolean
   risk: 'fundamentals' | 'peer_decline' | null
@@ -800,8 +802,7 @@ export interface ValueRepairRow {
     profit_change: number
   } | null
 }
-export interface ValueRepairOutcome {
-  horizon: number
+export interface ValueOutcomeMetrics {
   samples: number
   days: number
   pending: number
@@ -809,6 +810,16 @@ export interface ValueRepairOutcome {
   average_excess: number | null
   underperformed: number
   average_drawdown: number | null
+}
+export interface ValueRepairOutcome extends ValueOutcomeMetrics {
+  horizon: number
+  confirmed: ValueOutcomeMetrics
+  study: (ValueOutcomeMetrics & { verdict: 'support' | 'caution' | 'uncertain' | 'unreviewed'; model: string | null })[]
+}
+export interface ValueRepairPolicy {
+  threshold: number
+  effective_on: string | null
+  validation_date: string | null
 }
 export interface ValueStrategyAdvice {
   configured: boolean
@@ -825,18 +836,21 @@ export type ValueStrategySnapshot = {
   date: string | null
   dates: string[]
   update_failed: boolean
+  missing_dates: string[] | null
+  gap_notes: string[]
 } & ({ status: 'snapshot_missing' } | {
   status: 'ready'
   report_period: string
   annual_periods: string[]
   generated_at: string
+  recovered: boolean
   rules: { version: number; min_peer_count: number; min_discount: number; min_cash_coverage: number; max_debt_ratio: number; min_adjusted_profit_ratio: number; max_investment_ratio: number }
   coverage: { universe: number; market_quoted: number; quoted: number; normalized: number; qualified: number }
   total: number
   page: number
   pages: number
   items: ValueStrategyRow[]
-  repair: { ready: boolean; evaluated: number; pool: number; items: ValueRepairRow[] }
+  repair: { ready: boolean; evaluated: number; pool: number; items: ValueRepairRow[]; policy: ValueRepairPolicy }
 })
 
 export async function fetchValueStrategy(date: string | undefined, page: number, signal?: AbortSignal): Promise<ValueStrategySnapshot> {
@@ -880,6 +894,8 @@ export interface CalibrationTrial {
   training: CalibrationComparison | null
 }
 export interface CalibrationReport {
+  execution?: { days: number; picked: number; simulated: number; locked: number; unavailable: number;
+    gross_close_excess_pct: number | null; net_open_excess_pct: number | null; cost_pct: number } | null
   id: string
   base_parameters: StrategyParameters
   status: 'coverage_missing' | 'index_missing' | 'stale_data' | 'waiting_new_samples' | 'training_weak' | 'validation_missing' | 'validation_weak' | 'recommended'
@@ -1541,7 +1557,7 @@ export interface ShortTermSettings {
   minute_amount_multiple:string; minute_amount_floor:string; daily_move_pct:string; daily_amount_multiple:string
 }
 export interface ShortTermEvent {
-  id:number; key:string; date:string; mode:'intraday'|'close'; category:string; subject:string; kind:string; title:string
+  id:number; key:string; date:string; mode:'intraday'|'close'|'value'; category:string; subject:string; kind:string; title:string
   level:number; cycle:number; active:boolean; detected_at:string; unread:boolean; ignored:boolean; cooling:boolean; notify:boolean
   snapshot:{actual:string; baseline:string; unit:string; rule:string; observed_at:string; source:string; name:string|null;
     scope_note:string; batch_id?:number; holding?:HoldingReference; observations:{id:number;date:string;reason:string}[]}
@@ -1577,7 +1593,7 @@ export async function fetchSavedShortTermEvent(id:number,date:string,signal?:Abo
   return (await api.get(`/short-term/events/${id}`,{params:{date},signal})).data
 }
 
-export type NotificationSource = 'review'|'short_term'|'seat'|'etf'|'revision'
+export type NotificationSource = 'review'|'short_term'|'seat'|'etf'|'revision'|'value'
 export interface HoldingReference {quantity:number;source:'journal'|'manual';as_of:string;recorded_at:string;captured_at?:string}
 export interface NotificationItem {
   key:string;source:NotificationSource;title:string;message:string;priority:number;date:string;code:string|null;name:string|null

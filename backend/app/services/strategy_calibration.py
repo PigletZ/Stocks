@@ -15,6 +15,7 @@ from .job_monitor import tracked_job
 from .price_basis import positive_decimal
 from .runtime_state import RuntimeStore, utc_now
 from .strategy_discovery import _checks, _history, _metrics, _pool_issue, _universe
+from .strategy_execution import opening_data, next_open, summarize_execution
 from .strategy_index_confirmation import INDEX_BY_MARKET
 from .strategy_rules import DEFAULT_RULES, TUNING, append_version, as_of, compile_rules, next_session, timeline, version_view
 
@@ -90,9 +91,12 @@ def sample_signals(session, days, positions, options):
     stocks = _universe(session, days[max(positions)])
     quotes = _history(session, stocks, days)
     indices = _index_prices(session, days)
+    bars, index_open = opening_data(session, stocks, [days[i + 1] for i in positions], tuple(INDEX_BY_MARKET.values()))
     rules = [compile_rules(option) for option in options]
     lower_move = min(Decimal(str(rule['min_change_pct'])) for rule in rules)
     groups = {i: [_daily() for _ in options] for i in positions}
+    for daily in groups.values():
+        daily[0]['execution'] = dict.fromkeys(('simulated', 'unavailable', 'locked', 'close_sum', 'open_sum'), 0)
     coverage = {i: {'eligible': 0, 'quoted': 0, 'liquid': 0, 'complete': 0} for i in positions}
 
     for code, stock in stocks.items():
@@ -139,6 +143,18 @@ def sample_signals(session, days, positions, options):
                     if excess is not None and isfinite(excess):
                         row['observed'] += 1
                         row['sum_excess'] += excess
+                    if j == 0:
+                        entry = days[i + 1]
+                        execution = row['execution']
+                        status, outcome = next_open(bars.get((code, entry)), history.get(entry, (None, None, None)),
+                                                    prices[i], prices[i + HORIZON],
+                                                    index_open.get((code_index, entry)), end_index)
+                        if status == 'simulated' and (excess is None or not isfinite(excess) or not isfinite(outcome)):
+                            status = 'unavailable'
+                        execution[status] += 1
+                        if status == 'simulated':
+                            execution['close_sum'] += excess
+                            execution['open_sum'] += outcome
 
     valid = {
         i for i, row in coverage.items()
@@ -193,11 +209,12 @@ def calculate(session, *, now=None, calendar=None):
                         'days': len(sample), 'covered_days': None,
                         'index_days': sum(i in indexed for i in sample)}
     last_adopted = next((version_view(row) for row in versions if row.action == 'adopt'), None)
+    groups, valid = sample_signals(session, days, train + test, options)
+    report['execution'] = summarize_execution([groups[i][0] for i in train + test if i in valid and i in indexed])
     if last_adopted:
         used_until = last_adopted['evidence']['holdout']['end']
         if report['holdout']['start'] <= used_until or versions[0].id != active['id']:
             return {**report, 'status': 'waiting_new_samples', 'used_until': used_until}
-    groups, valid = sample_signals(session, days, train + test, options)
     for name, sample in [('training', train), ('holdout', test)]:
         report[name]['covered_days'] = sum(i in valid for i in sample)
     if sum(i in valid for i in train) < 7 or any(i not in valid for i in test):

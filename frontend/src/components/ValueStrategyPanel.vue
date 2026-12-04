@@ -17,6 +17,10 @@
     <p v-if="data?.update_failed && !selectedDate && !loading" class="panel error" role="status">
       最近一次生成未完成，页面显示已有的完整快照。
     </p>
+    <div v-if="data?.missing_dates?.length && !loading" class="panel error" role="status">
+      <p>待补价值快照 {{ data.missing_dates.join('、') }}。任务会自动重试。</p>
+      <p v-for="note in data.gap_notes" :key="note">{{ note }}</p>
+    </div>
     <p v-if="error" class="panel error" role="alert">{{ error }}</p>
     <p v-else-if="loading" class="panel" role="status">正在读取收盘快照…</p>
     <p v-else-if="data?.status === 'snapshot_missing'" class="panel" role="status">
@@ -30,7 +34,8 @@
         <div><strong>{{ current.report_period }}</strong><span>财务报告期</span></div>
         <div><strong>{{ current.coverage.quoted }}/{{ current.coverage.universe }}</strong><span>有成交且滚动市盈率为正</span></div>
       </div>
-      <ValueRepairPanel :key="current.date ?? ''" :date="current.date ?? ''" v-bind="current.repair" />
+      <p v-if="current.recovered" class="panel" role="status">这期估值快照于 {{ formatTime(current.generated_at) }} 补齐。</p>
+      <ValueRepairPanel :key="current.date ?? ''" :date="current.date ?? ''" :selected-code="selectedCode" v-bind="current.repair" />
       <section class="panel results">
         <p v-if="!current.items.length" role="status">这期暂无通过财务和估值筛选的股票。</p>
         <div v-else class="table-wrap">
@@ -105,6 +110,7 @@ import ValueRepairPanel from './ValueRepairPanel.vue'
 const route = useRoute()
 const router = useRouter()
 const selectedDate = computed(() => typeof route.query.value_date === 'string' ? route.query.value_date : undefined)
+const selectedCode = computed(() => typeof route.query.value_code === 'string' ? route.query.value_code : undefined)
 const data = ref<ValueStrategySnapshot | null>(null)
 const current = computed(() => data.value?.status === 'ready' ? data.value : null)
 const loading = ref(false)
@@ -139,7 +145,7 @@ function load(page = 1) {
 }
 
 function setDate(date: string | undefined) {
-  router.replace({ query: { ...route.query, value_date: date } })
+  router.replace({ query: { ...route.query, value_date: date, value_code: undefined } })
 }
 
 function changeDate(event: Event) {

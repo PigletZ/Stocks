@@ -16,6 +16,7 @@ from pathlib import Path
 sys.path.append(str(Path(__file__).resolve().parent.parent))
 
 from app.database import engine
+from sqlalchemy.dialects.sqlite import insert
 from app.models import Bar, Stock, StockDailyQuote
 from app.services.tushare_stock_service import TushareStockService
 from app.services.etf_service import EtfService
@@ -41,7 +42,7 @@ def sync_daily_quotes(days: int = 30) -> None:
     with Session(engine) as session:
         for trade_date in trade_dates:
             try:
-                quotes = service.fetch_daily_quotes(trade_date)
+                quotes, bars = service.fetch_daily_snapshot(trade_date)
                 if not quotes:
                     record_progress(failed=1, message=f"{trade_date} 未返回行情，保留已有数据", unit="交易日")
                     continue
@@ -64,6 +65,13 @@ def sync_daily_quotes(days: int = 30) -> None:
                     else:
                         session.add(quote)
 
+                if bars:
+                    statement = insert(Bar)
+                    session.execute(statement.on_conflict_do_update(
+                        index_elements=['stock_code', 'timestamp', 'interval'],
+                        set_={key: getattr(statement.excluded, key) for key in ('open', 'high', 'low', 'close', 'volume')},
+                        where=Bar.adjusted.is_(False),
+                    ), [bar.model_dump(exclude={'id'}) for bar in bars])
                 session.commit()
                 record_progress(succeeded=1, written_rows=len(quotes), message=f"{trade_date} 行情完成", unit="交易日")
                 print(f"  {trade_date}: {len(quotes)} 只股票")

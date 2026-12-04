@@ -10,13 +10,16 @@ from sqlalchemy.dialects.sqlite import insert
 from sqlmodel import select
 
 from ..config import settings
-from ..models import FinBalance, FinCashflow, FinIncome, StockDailyQuote, StrategyValueSnapshot
-from .holding_scope import utc
+from ..models import DataRevision, FinBalance, FinCashflow, FinIncome, StockDailyQuote, StrategyValueSnapshot
+from .etf_service import EtfService
+from .holding_scope import SH, cutoff_for, utc
 from .job_monitor import record_progress, tracked_job
 from .review_records import chunks
 from .runtime_state import RuntimeStore, utc_now
 from .strategy_discovery import PAGE_SIZE, _industry, _selection, _universe
 from .strategy_value_repair import build_repair
+from .strategy_value_reminders import save_value_reminders
+from .strategy_value_validation import active_threshold, policy_status, study_plan
 from .tushare_client import TushareClient
 
 
@@ -24,6 +27,8 @@ RULES = {'version': 1, 'min_peer_count': 5, 'min_discount': .2, 'min_cash_covera
          'max_debt_ratio': .7, 'min_adjusted_profit_ratio': .7, 'max_investment_ratio': .3}
 MIN_COVERAGE = .8
 FINANCIAL_INDUSTRIES = ('银行', '证券', '保险', '金融')
+RECOVERY_SESSIONS = 4
+STATEMENT_SOURCE = {FinBalance: 'financial_balance', FinCashflow: 'financial_cashflow', FinIncome: 'financial_income'}
 
 
 def finite(value):
@@ -50,17 +55,28 @@ def trailing(values, period):
     return values[date(period.year - 1, 12, 31)] + values[period] - values[period.replace(year=period.year - 1)]
 
 
-def value_quotes(session, day):
+def later_revisions(session, source, start, end, cutoff):
+    if cutoff is None:
+        return set()
+    return set(session.exec(select(DataRevision.subject, DataRevision.business_date).where(
+        DataRevision.source == source, DataRevision.business_date >= start, DataRevision.business_date <= end,
+        DataRevision.captured_at >= cutoff,
+    )))
+
+
+def value_quotes(session, day, *, cutoff=None):
     stocks = _universe(session, day)
     industries = {code: _industry(stock.industry) for code, stock in stocks.items()}
     pool = {code: stock for code, stock in stocks.items()
             if industries[code] and not any(term in industries[code] for term in FINANCIAL_INDUSTRIES)}
     quotes, market_quoted = {}, 0
-    for code, close, amount, cap, pe in session.exec(select(
+    query = select(
         StockDailyQuote.stock_code, StockDailyQuote.close, StockDailyQuote.amount,
         StockDailyQuote.total_mv, StockDailyQuote.pe_ttm,
-    ).where(StockDailyQuote.trade_date == day)):
-        if code not in pool or any((finite(value) or 0) <= 0 for value in (close, amount, cap)):
+    ).where(StockDailyQuote.trade_date == day)
+    revised = later_revisions(session, 'stock_quotes', day, day, cutoff)
+    for code, close, amount, cap, pe in session.exec(query):
+        if (code, day) in revised or code not in pool or any((finite(value) or 0) <= 0 for value in (close, amount, cap)):
             continue
         market_quoted += 1
         if (finite(pe) or 0) > 0:
@@ -70,28 +86,30 @@ def value_quotes(session, day):
     return quotes, len(pool), market_quoted
 
 
-def statement_rows(session, model, columns, stocks, start, end):
+def statement_rows(session, model, columns, stocks, start, end, *, cutoff=None):
     data = case((func.json_valid(model.data_json) == 1, model.data_json), else_='{}')
     fields = [func.json_extract(data, f'$.{column}') if isinstance(column, str) else column for column in columns]
     result = defaultdict(dict)
+    revised = later_revisions(session, STATEMENT_SOURCE[model], start, end, cutoff)
     for codes in chunks(sorted(stocks), size=350):
         query = select(model.stock_code, model.end_date, model.f_ann_date, *fields).where(
             model.stock_code.in_(codes), model.end_date >= start, model.end_date <= end,
             model.f_ann_date <= end, func.json_extract(data, '$.report_type').in_(['1', '4', 1, 4]),
         )
         for code, period, announced, *values in session.exec(query):
-            result[code][period] = (announced, *map(finite, values))
+            if (code, period) not in revised:
+                result[code][period] = (announced, *map(finite, values))
     return result
 
 
-def fundamentals(session, quotes, day):
+def fundamentals(session, quotes, day, *, cutoff=None):
     start = date(day.year - 4, 12, 31)
     income = statement_rows(session, FinIncome, (
         FinIncome.n_income_attr_p, 'total_profit', 'invest_income', 'fv_value_chg_gain', 'asset_disp_income',
-    ), quotes, start, day)
-    cash = statement_rows(session, FinCashflow, (FinCashflow.n_cashflow_act, 'c_pay_acq_const_fiolta'), quotes, start, day)
+    ), quotes, start, day, cutoff=cutoff)
+    cash = statement_rows(session, FinCashflow, (FinCashflow.n_cashflow_act, 'c_pay_acq_const_fiolta'), quotes, start, day, cutoff=cutoff)
     balance = statement_rows(session, FinBalance, (FinBalance.total_assets, FinBalance.total_liab,
-                                                   FinBalance.total_hldr_eqy_exc_min_int), quotes, day - timedelta(days=210), day)
+                                                   FinBalance.total_hldr_eqy_exc_min_int), quotes, day - timedelta(days=210), day, cutoff=cutoff)
     periods = Counter(period for code, rows in income.items() for period in rows
                       if period in cash.get(code, {}) and period in balance.get(code, {}))
     period = max((period for period, count in periods.items() if count >= len(quotes) * MIN_COVERAGE
@@ -212,20 +230,13 @@ def rank_value(quotes, adjusted, period, income, cash, balance, eligible):
     return qualified, dict(rejected), valuation_basis, quality
 
 
-@tracked_job('strategy-value')
-def generate_value_snapshot(session, *, refresh=False):
-    selected, sessions = _selection(session, None, None, None, history_days=0)
-    if selected['status'] != 'ready' or selected['date'] != selected['latest_closed']:
-        raise ValueError('最近交易日的官方日历或收盘行情尚未齐备')
+def save_snapshot(session, sessions, *, recovered=False):
     day = sessions[-1]
-    current = session.get(StrategyValueSnapshot, day)
-    if current and not refresh:
-        record_progress(skipped=1, confirmed_skip=True, message='已存在当天完整快照')
-        return json.loads(current.payload_json)
-    quotes, universe, market_quoted = value_quotes(session, day)
+    cutoff = cutoff_for(day) if recovered else None
+    quotes, universe, market_quoted = value_quotes(session, day, cutoff=cutoff)
     if not quotes or market_quoted < universe * MIN_COVERAGE:
         raise ValueError('最近交易日的估值行情覆盖不足')
-    period, income, cash, balance, eligible = fundamentals(session, quotes, day)
+    period, income, cash, balance, eligible = fundamentals(session, quotes, day, cutoff=cutoff)
     source = TushareClient(settings.tushare_token)
     adjusted = pull_adjusted_profits(source, required_periods(period), day, quotes)
     items, rejected, basis, quality = rank_value(quotes, adjusted, period, income, cash, balance, set(eligible))
@@ -234,20 +245,72 @@ def generate_value_snapshot(session, *, refresh=False):
                                           'quoted': len(quotes), 'normalized': len(basis), 'qualified': len(items),
                                           'rejected': rejected}, 'items': items}
     result['valuation_basis'] = basis
-    result['repair'] = build_repair(session, sessions, period, items, quality, basis)
-    now = utc_now().replace(tzinfo=None)
+    rules = active_threshold(session, day)
+    repair = build_repair(session, sessions, period, items, quality, basis, min_relative_return=rules, recovered=recovered)
+    result['repair'] = repair
+    result['recovered'] = recovered
+    timestamp = utc_now()
+    now = timestamp.replace(tzinfo=None)
+    if not recovered:
+        repair['study_codes'] = study_plan(day, repair)
+        if any(row['first_signal'] for row in repair['items']):
+            save_value_reminders(session, day, repair, timestamp)
     payload = json.dumps(result, ensure_ascii=False, allow_nan=False)
     save = insert(StrategyValueSnapshot).values(trade_date=day, generated_at=now, payload_json=payload)
     session.exec(save.on_conflict_do_update(index_elements=['trade_date'], set_={'generated_at': now, 'payload_json': payload}))
     session.commit()
-    record_progress(succeeded=1, written_rows=len(items), message=f'{day} 价值观察候选 {len(items)} 只')
+    record_progress(succeeded=1, written_rows=len(items), message=f'{day} {"补齐" if recovered else "生成"}价值快照 {len(items)} 只')
     return result
+
+
+def gap_days(session, sessions):
+    window = sessions[-RECOVERY_SESSIONS:]
+    if not window:
+        return []
+    first = session.exec(select(func.min(StrategyValueSnapshot.trade_date))).one()
+    existing = set(session.exec(select(StrategyValueSnapshot.trade_date).where(StrategyValueSnapshot.trade_date.in_(window))))
+    return [day for day in window if day not in existing and (day == window[-1] or first is not None and day > first)]
+
+
+@tracked_job('strategy-value')
+def generate_value_snapshot(session, *, refresh=False, catch_up=False):
+    selected, sessions = _selection(session, None, None, None, history_days=0)
+    if selected['status'] != 'ready' or selected['date'] != selected['latest_closed']:
+        raise ValueError('最近交易日的官方日历或收盘行情尚未齐备')
+    day = sessions[-1]
+    saved = None if refresh else session.get(StrategyValueSnapshot, day)
+    result = json.loads(saved.payload_json) if saved else None
+    if catch_up:
+        for missing in gap_days(session, sessions):
+            if missing == day:
+                continue
+            try:
+                save_snapshot(session, sessions[:sessions.index(missing) + 1], recovered=True)
+            except ValueError as error:
+                session.rollback()
+                record_progress(deferred=1, message=f'{missing} 缺口待补齐：{error}', unit='交易日')
+    if result is not None:
+        record_progress(skipped=1, confirmed_skip=True, message='已存在最近交易日完整快照')
+        return result
+    recovered = bool(catch_up and day < utc_now().astimezone(SH).date())
+    return save_snapshot(session, sessions, recovered=recovered)
+
+
+def recent_gaps(session):
+    local = utc_now().astimezone(SH)
+    day = local.date()
+    cutoff = day if (local.hour, local.minute) >= (21, 30) else day - timedelta(days=1)
+    cached = EtfService().cached_trade_dates(cutoff - timedelta(days=14), cutoff)
+    return [str(gap) for gap in gap_days(session, sorted(set(cached[0])))] if cached else None
 
 
 def read_value_snapshot(session, target, page):
     dates = session.exec(select(StrategyValueSnapshot.trade_date).order_by(StrategyValueSnapshot.trade_date.desc()).limit(90)).all()
     run = RuntimeStore().read('job-strategy-value') or {}
-    context = {'dates': [str(p) for p in dates], 'update_failed': run.get('status') == 'error'}
+    missing = recent_gaps(session) if target is None else None
+    messages = run.get('deferred_items', []) + run.get('errors', [])
+    context = {'dates': [str(p) for p in dates], 'update_failed': run.get('status') == 'error',
+               'missing_dates': missing, 'gap_notes': [text for text in messages if any(text.startswith(day) for day in missing or [])]}
     day = target or (dates[0] if dates else None)
     row = session.get(StrategyValueSnapshot, day) if day else None
     if row is None:
@@ -267,8 +330,8 @@ def read_value_snapshot(session, target, page):
     basis = {key: snapshot[key] for key in ('date', 'report_period', 'annual_periods', 'rules')}
     repair = snapshot.get('repair', {'ready': False, 'items': []})
     return {**context, **basis, 'coverage': coverage, 'status': 'ready', 'generated_at': utc(row.generated_at).isoformat(),
-            'total': total, 'page': page, 'pages': pages,
+            'total': total, 'page': page, 'pages': pages, 'recovered': snapshot.get('recovered', False),
             'repair': {'ready': repair['ready'], 'evaluated': repair.get('evaluated', 0), 'pool': repair.get('pool', 0),
-                       'items': [{key: value for key, value in item.items() if key not in ('control', 'hit')}
-                                 for item in repair['items']]},
+                       'items': [{key: value for key, value in item.items() if key not in ('control', 'confirmation_control', 'hit')}
+                                 for item in repair['items']], 'policy': policy_status(session, day)},
             'items': [{'rank': i, **item} for i, item in enumerate(visible, begin + 1)]}

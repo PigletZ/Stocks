@@ -280,6 +280,15 @@ class StrategyValueAdvice(SQLModel, table=True):
     result_json: str
 
 
+class ValueRepairPolicy(SQLModel, table=True):
+    __tablename__ = 'value_repair_policy'
+
+    effective_on: date = Field(primary_key=True)
+    min_relative_return: float
+    validated_through: date
+    evaluation_json: str
+
+
 class StrategyRuleVersion(SQLModel, table=True):
     """策略参数及采纳依据。回退同样追加一版。"""
     __tablename__ = "strategy_rule_version"

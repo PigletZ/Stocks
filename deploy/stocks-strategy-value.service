@@ -7,4 +7,4 @@ Type=oneshot
 WorkingDirectory=/kimi/projects/Stocks/backend
 ExecStart=/kimi/projects/Stocks/backend/venv/bin/python scripts/generate_strategy_value.py
 UMask=0077
-TimeoutStartSec=150
+TimeoutStartSec=360

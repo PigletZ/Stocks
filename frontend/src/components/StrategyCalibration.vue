@@ -25,6 +25,15 @@
           <p v-if="data.report.training?.covered_days != null">训练 {{ data.report.training.start }} 至 {{ data.report.training.end }} · 个股 {{ data.report.training.covered_days }}/{{ data.report.training.days }} 日 · 指数 {{ data.report.training.index_days }}/{{ data.report.training.days }} 日</p>
           <p v-if="data.report.holdout?.covered_days != null">验证 {{ data.report.holdout.start }} 至 {{ data.report.holdout.end }} · 个股 {{ data.report.holdout.covered_days }}/{{ data.report.holdout.days }} 日 · 指数 {{ data.report.holdout.index_days }}/{{ data.report.holdout.days }} 日</p>
         </div>
+        <section v-if="data.report.execution" class="execution">
+          <strong>同一批候选的次日开盘模拟</strong>
+          <p>可比 {{ data.report.execution.simulated }}/{{ data.report.execution.picked }} 条 · 费用假设双边合计 {{ data.report.execution.cost_pct }}%。
+            一字上涨 {{ data.report.execution.locked }} 条 · 资料不足 {{ data.report.execution.unavailable }} 条。</p>
+          <p v-if="data.report.execution.net_open_excess_pct != null && data.report.execution.gross_close_excess_pct != null">
+            信号日收盘起算 {{ signed(data.report.execution.gross_close_excess_pct, ' 个百分点') }}，
+            次日开盘扣费后 {{ signed(data.report.execution.net_open_excess_pct, ' 个百分点') }} ·
+            涵盖 {{ data.report.execution.days }} 个信号日。同一持有终点，均相对对应指数。</p>
+        </section>
         <div v-if="data.report.selected" class="recommendation">
           <strong>{{ difference(data.report.base_parameters, data.report.selected.parameters) }}</strong>
           <p v-if="data.report.selected.training">训练期提升 {{ signed(data.report.selected.training.improvement_pct, ' 个百分点') }}。</p>

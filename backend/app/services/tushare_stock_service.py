@@ -181,6 +181,9 @@ class TushareStockService:
         return mapping.get(exchange.upper(), exchange.upper())
 
     def fetch_daily_quotes(self, trade_date: date) -> List[StockDailyQuote]:
+        return self.fetch_daily_snapshot(trade_date, include_bars=False)[0]
+
+    def fetch_daily_snapshot(self, trade_date: date, *, include_bars=True):
         """获取指定交易日的全市场行情（daily + daily_basic）"""
         pro = self._get_tushare_pro()
         date_str = trade_date.strftime("%Y%m%d")
@@ -189,7 +192,7 @@ class TushareStockService:
         df_basic = self._fetch_all_pages(pro, "daily_basic", trade_date=date_str)
 
         if df_daily.empty and df_basic.empty:
-            return []
+            return [], []
 
         if df_daily.empty:
             df = df_basic.copy()
@@ -198,7 +201,7 @@ class TushareStockService:
         else:
             df = df_daily.merge(df_basic, on="ts_code", how="outer", suffixes=("", "_basic"))
 
-        quotes = []
+        quotes, bars = [], []
         for _, row in df.iterrows():
             ts_code = str(row.get("ts_code", "")).strip()
             code = self._ts_code_to_code(ts_code)
@@ -226,7 +229,13 @@ class TushareStockService:
                     updated_at=datetime.utcnow(),
                 )
             )
-        return quotes
+            if include_bars:
+                values = {field: self._to_float(row.get(field)) for field in ('open', 'high', 'low', 'close')}
+                volume = self._to_float(row.get('vol'))
+                if all(value is not None and value > 0 for value in (*values.values(), volume)):
+                    bars.append(Bar(stock_code=code, timestamp=datetime.combine(trade_date, datetime.min.time()),
+                                    interval='1d', volume=volume, **values))
+        return quotes, bars
 
     def fetch_daily_bars(
         self,

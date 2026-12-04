@@ -11,7 +11,7 @@ from .notification_groups import groups
 from .signal_feedback import latest as latest_feedback
 from .etf_service import EtfService
 
-SOURCES = ('review', 'short_term', 'seat', 'etf','revision')
+SOURCES = ('review', 'short_term', 'seat', 'etf', 'revision', 'value')
 
 
 def event_rows(session, start, day, now):
@@ -42,7 +42,7 @@ class NotificationService:
         events = event_rows(session, start, day, self.now)
         feedback=latest_feedback(session,[row['id'] for row in events],day)
         for row in events:
-            kind = 'seat' if row['kind'].startswith('seat_flow_') else 'etf' if row['category']=='etf' else 'short_term'
+            kind = 'value' if row['mode'] == 'value' else 'seat' if row['kind'].startswith('seat_flow_') else 'etf' if row['category']=='etf' else 'short_term'
             code = row['subject'] if row['category']=='stock' else None
             status = 'resolved' if not row['active'] else 'ignored' if row['ignored'] else 'unread' if row['unread'] else 'cooling' if row['cooling'] else 'read'
             query = {'tab':'short-term','mode':row['mode'],'date':row['date'],'event':str(row['id'])}
@@ -52,6 +52,9 @@ class NotificationService:
                 'seat_stock':row['subject'],'seat_batch':str(row['snapshot'].get('batch_id',''))}}
             elif kind=='etf':evidence={'path':'/etfs','query':{'view':'funds','date':row['date'],
                 'fund_batch':str(row['snapshot'].get('batch_id',''))}}
+            if kind == 'value':
+                link = evidence = {'path': '/strategies', 'query': {'tab': 'value', 'value_date': row['date'],
+                                                                    'value_code': code}}
             items.append({'key':'event:'+str(row['id']),'source':kind,'title':row['title'],
                 'message':row['snapshot']['rule'],'priority':row['level'],'date':row['date'],
                 'code':code,'name':row['snapshot'].get('name'),'unread':row['unread'],'state':status,

@@ -64,7 +64,7 @@ def repair_evidence(code, prior_basis, basis, peer_codes, paths, days):
     }
 
 
-def build_repair(session, sessions, period, items, quality, basis):
+def build_repair(session, sessions, period, items, quality, basis, *, min_relative_return=MIN_EXCESS, recovered=False):
     day = sessions[-1]
     window = sessions[-(LOOKBACK + 1):]
     date_text = str(day)
@@ -98,7 +98,8 @@ def build_repair(session, sessions, period, items, quality, basis):
             recent.setdefault(code, record)
     ready = len(window) == LOOKBACK + 1 and all(past in prior for past in window[:-1])
     codes = recent.keys() | tracked.keys()
-    repair = {'ready': ready, 'entries': entries, 'items': [], 'evaluated': 0, 'pool': len(codes)}
+    repair = {'ready': ready, 'entries': entries, 'items': [], 'evaluated': 0, 'pool': len(codes),
+              'min_relative_return': min_relative_return}
     if not ready:
         repair['items'] = [{**row, 'status': 'insufficient', 'hit': False, 'evidence': None} for row in tracked.values()]
         return repair
@@ -118,11 +119,12 @@ def build_repair(session, sessions, period, items, quality, basis):
         if evidence is None and not row:
             continue
         narrowing = evidence and evidence['discount_narrowing'] >= MIN_DISCOUNT_NARROWING
-        hit = bool(narrowing and code in quality and evidence['profit_change'] >= 0
+        hit = bool(not recovered and narrowing and code in quality and evidence['profit_change'] >= 0
                    and evidence['price_contribution'] >= MIN_DISCOUNT_NARROWING
                    and evidence['relative_return'] >= MIN_EXCESS and evidence['stronger_days'] >= 2)
         risk = None
-        if narrowing and (code not in quality or evidence['profit_change'] < 0):
+        if evidence and ((row and evidence['profit_change'] < 0)
+                         or (narrowing and (code not in quality or evidence['profit_change'] < 0))):
             risk = 'fundamentals'
         elif narrowing and not hit and evidence['peer_pe_change'] < 0:
             risk = 'peer_decline'
@@ -135,20 +137,33 @@ def build_repair(session, sessions, period, items, quality, basis):
         status = ('confirmed' if confirmed else 'started') if hit else (
             'risk' if risk else 'insufficient' if evidence is None else 'tracking')
         current = quality.get(code) or {}
+        qualified = row.get('notify_eligible', True) if row else bool(hit and evidence['relative_return'] >= min_relative_return)
+        risk_on = row.get('risk_on') if row else None
+        if not risk_on and first and risk == 'fundamentals' and not recovered:
+            risk_on = date_text
         repair['items'].append({
             'code': code, 'name': company['name'], 'industry': industry, 'report_period': str(period),
             'status': status, 'risk': risk, 'hit': hit, 'first_signal': first, 'confirmed_on': confirmed,
+            'risk_on': risk_on,
+            'notify_eligible': qualified,
             'entered_on': row['entered_on'] if row else recent[code]['entered_on'],
             'in_value_list': code in labels, 'evidence': evidence, 'control': row['control'] if row else [],
+            'confirmation_control': row.get('confirmation_control', []) if row else [],
             'cash_coverage': current.get('cash_coverage'), 'adjusted_ttm': current.get('adjusted_ttm'),
             'operating_cash_ttm': current.get('operating_cash_ttm'), 'discount': current.get('discount'),
             'normalized_pe': current.get('normalized_pe'), 'announced_on': current.get('announced_on'),
             'peer_pe': current.get('peer_pe'), 'peer_count': current.get('peer_count'),
         })
     signaled = {row['code'] for row in repair['items'] if row['first_signal']}
+    controls = defaultdict(list)
+    for peer in items:
+        if peer['code'] not in signaled:
+            controls[peer['industry']].append(peer['code'])
     for row in repair['items']:
         if row['first_signal'] == date_text:
-            row['control'] = [peer['code'] for peer in items if peer['industry'] == row['industry'] and peer['code'] not in signaled]
+            row['control'] = controls[row['industry']]
+        if row['confirmed_on'] == date_text:
+            row['confirmation_control'] = controls[row['industry']]
     return repair
 
 
@@ -164,46 +179,78 @@ def path_outcome(prices, days):
     return prices[days[-1]] / first - 1, worst
 
 
-def repair_outcomes(session, as_of):
+def collect_outcomes(session, as_of, *, calibration=False):
     table = StrategyValueSnapshot
     # Evaluate completed early alerts using the original, frozen cohort. Never rerank historical peers.
-    start = as_of - timedelta(days=180)
+    start = as_of - timedelta(days=540 if calibration else 180)
     events = defaultdict(list)
-    for day, payload in session.exec(select(table.trade_date, func.json_extract(table.payload_json, '$.repair.items'))
+    for day, payload, study in session.exec(select(table.trade_date, func.json_extract(table.payload_json, '$.repair.items'),
+                                                   func.json_extract(table.payload_json, '$.repair.study_codes'))
                                      .where(table.trade_date >= start, table.trade_date <= as_of)):
+        selected = set(json.loads(study)) if study else set()
         for row in json.loads(payload) if payload else []:
             if row['first_signal'] == str(day):
-                events[day].append(row)
+                events[day].append({**row, 'phase': 'started', 'study': row['code'] in selected})
+            if not calibration and row.get('confirmed_on') == str(day) and 'confirmation_control' in row:
+                events[day].append({**row, 'phase': 'confirmed', 'control': row['confirmation_control'], 'study': False})
+    if calibration and (len(events) < 13 or (as_of - min(events)).days < 84):
+        return [], []
     calendar = EtfService().cached_trade_dates(min(events), as_of) if events else None
     days = sorted(set(calendar[0])) if calendar else []
     positions = {day: pos for pos, day in enumerate(days)}
     codes = {code for rows in events.values() for row in rows for code in (row['code'], *row['control'])}
     prices = adjusted_paths(session, codes, days) if days else {}
-    results = []
+    outcomes = []
     for horizon in HORIZONS:
-        comparable, pending, unavailable = defaultdict(list), 0, 0
         for day, rows in events.items():
             pos = positions.get(day)
-            if pos is None:
-                unavailable += len(rows)
-            elif pos + horizon >= len(days):
-                pending += len(rows)
-            else:
-                window = days[pos:pos + horizon + 1]
-                for row in rows:
+            for row in rows:
+                result = {'day': day, 'horizon': horizon, 'phase': row['phase'], 'code': row['code'],
+                          'study': row['study'], 'threshold': (row.get('evidence') or {}).get('relative_return'),
+                          'state': 'unavailable'}
+                if pos is not None and pos + horizon >= len(days):
+                    result['state'] = 'pending'
+                elif pos is not None:
+                    window = days[pos:pos + horizon + 1]
                     own = path_outcome(prices.get(row['code'], {}), window)
                     controls = [p for code in row['control'] if (p := path_outcome(prices.get(code, {}), window)) is not None]
                     if own is not None and len(controls) >= MIN_CONTROL and len(controls) >= .8 * len(row['control']):
-                        relative = own[0] - median(p[0] for p in controls)
-                        comparable[day].append((relative, own[1]))
-                    else:
-                        unavailable += 1
-        pairs = [pair for daily in comparable.values() for pair in daily]
+                        result.update(state='ready', excess=own[0] - median(p[0] for p in controls), drawdown=own[1])
+                outcomes.append(result)
+    return outcomes, days
+
+
+def summarize_outcomes(rows):
+    daily = defaultdict(list)
+    comparable = [row for row in rows if row['state'] == 'ready']
+    for row in comparable:
+        daily[row['day']].append(row['excess'])
+    return {
+        'samples': len(comparable), 'days': len(daily),
+        'pending': sum(row['state'] == 'pending' for row in rows),
+        'unavailable': sum(row['state'] == 'unavailable' for row in rows),
+        'average_excess': mean(map(mean, daily.values())) if daily else None,
+        'underperformed': sum(row['excess'] <= 0 for row in comparable),
+        'average_drawdown': mean(row['drawdown'] for row in comparable) if comparable else None,
+    }
+
+
+def repair_outcomes(session, as_of):
+    from .strategy_value_validation import study_verdicts
+    rows, _ = collect_outcomes(session, as_of)
+    verdicts = study_verdicts(session, {(row['day'], row['code']) for row in rows if row['study']})
+    results = []
+    for horizon in HORIZONS:
+        started = [row for row in rows if row['horizon'] == horizon and row['phase'] == 'started']
+        confirmed = [row for row in rows if row['horizon'] == horizon and row['phase'] == 'confirmed']
+        groups = defaultdict(list)
+        for row in started:
+            if row['study']:
+                verdict, model = verdicts.get((row['day'], row['code']), ('unreviewed', None))
+                groups[verdict, model].append(row)
         results.append({
-            'horizon': horizon, 'samples': len(pairs), 'days': len(comparable),
-            'pending': pending, 'unavailable': unavailable,
-            'average_excess': mean(mean(pair[0] for pair in daily) for daily in comparable.values()) if pairs else None,
-            'underperformed': sum(relative <= 0 for relative, _ in pairs),
-            'average_drawdown': mean(drawdown for _, drawdown in pairs) if pairs else None,
+            'horizon': horizon, **summarize_outcomes(started), 'confirmed': summarize_outcomes(confirmed),
+            'study': [{'verdict': verdict, 'model': model, **summarize_outcomes(group)}
+                      for (verdict, model), group in sorted(groups.items())],
         })
     return results

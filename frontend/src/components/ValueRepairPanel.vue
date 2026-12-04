@@ -4,6 +4,10 @@
       <h2 id="value-repair-title">估值修复跟踪</h2>
       <span v-if="ready">{{ triggered }} 只首次触发 · {{ evaluated }}/{{ pool }} 只有可比证据</span>
     </div>
+    <p v-if="policy">提醒门槛领先同行 {{ (policy.threshold * 100).toFixed(1) }} 个百分点
+      <template v-if="policy.effective_on"> · {{ policy.effective_on }} 生效</template>
+      <template v-else> · 等待独立到期样本验证</template>
+    </p>
     <p v-if="!ready" role="status">需要 4 个连续交易日的价值快照，才能核对折价与同行走势。</p>
     <p v-else-if="pool && !evaluated" role="status">当前同行或复权数据覆盖不足。</p>
     <p v-else-if="!items.length" role="status">本日暂无修复提醒。</p>
@@ -18,6 +22,7 @@
               <td><router-link :to="{ name: 'stock-detail', params: { code: row.code } }">{{ row.name }}</router-link>
                 <small>{{ row.code }} · {{ row.industry }}<template v-if="!row.in_value_list"> · 已离开价值榜</template></small></td>
               <td><strong :class="row.status">{{ labels[row.status] }}</strong>
+                <small v-if="row.first_signal && row.notify_eligible === false">低于当前提醒门槛</small>
                 <small v-if="row.first_signal">首次 {{ row.first_signal }}<template v-if="row.confirmed_on"> · 确认 {{ row.confirmed_on }}</template></small></td>
               <td v-if="row.evidence">
                 <strong>相对同行 {{ signed(row.evidence.relative_return * 100, ' 个百分点') }}</strong>
@@ -47,9 +52,9 @@
       </table>
     </div>
     <nav v-if="pages > 1" aria-label="估值修复分页">
-      <button :disabled="page === 1" @click="page--">上一页</button>
+      <button :disabled="page === 1" @click="turnPage(-1)">上一页</button>
       <span>{{ page }} / {{ pages }} 页</span>
-      <button :disabled="page === pages" @click="page++">下一页</button>
+      <button :disabled="page === pages" @click="turnPage(1)">下一页</button>
     </nav>
     <details class="outcomes" @toggle="loadOutcomes">
       <summary>提醒效果</summary>
@@ -65,6 +70,17 @@
               相对表现 {{ signed(result.average_excess * 100, ' 个百分点') }} · 未跑赢 {{ result.underperformed }} 只
               · 平均最大回撤 {{ signed(result.average_drawdown * 100, '%') }}
             </p>
+            <p>确认日对照 {{ result.confirmed.samples }} 条可比 · {{ result.confirmed.pending }} 条待到期
+              <template v-if="result.confirmed.average_excess != null"> · {{ signed(result.confirmed.average_excess * 100, ' 个百分点') }}</template>
+            </p>
+            <div v-if="result.study.length" class="study">
+              <b>首次触发日 Kimi 样本</b>
+              <p v-for="group in result.study" :key="group.verdict + group.model">
+                {{ studyLabels[group.verdict] }}<template v-if="group.model"> · {{ group.model }}</template>
+                · {{ group.samples }} 条可比 · {{ group.pending }} 条待到期 · {{ group.unavailable }} 条资料不足
+                <template v-if="group.average_excess != null"> · {{ signed(group.average_excess * 100, ' 个百分点') }}</template>
+              </p>
+            </div>
           </div>
         </div>
       </template>
@@ -74,21 +90,24 @@
 
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
-import { fetchValueRepairOutcomes, type ValueRepairOutcome, type ValueRepairRow } from '../api/client'
+import { fetchValueRepairOutcomes, type ValueRepairOutcome, type ValueRepairPolicy, type ValueRepairRow } from '../api/client'
 import { createLatestLoader } from '../utils/latestLoader'
 import { signed } from '../utils/strategyDisplay'
 import ValueEvidenceReview from './ValueEvidenceReview.vue'
 
-const props = defineProps<{ date: string; ready: boolean; evaluated: number; pool: number; items: ValueRepairRow[] }>()
+const props = defineProps<{ date: string; ready: boolean; evaluated: number; pool: number; items: ValueRepairRow[];
+  policy?: ValueRepairPolicy; selectedCode?: string }>()
 const labels = { started: '首次信号', confirmed: '修复确认', tracking: '继续跟踪', risk: '口径风险', insufficient: '证据不足' }
 const risks = { fundamentals: '折价收窄伴随盈利基准下滑或财务筛选未通过。', peer_decline: '同期同行估值回落，需要核对折价收窄的来源。' }
 const order = { confirmed: 0, started: 1, risk: 2, tracking: 3, insufficient: 4 }
+const studyLabels = { support: '支持', caution: '谨慎', uncertain: '证据不足', unreviewed: '未取得审阅' }
 const pageSize = 10
 const page = ref(1)
 const expanded = ref('')
 const pages = computed(() => Math.max(1, Math.ceil(props.items.length / pageSize)))
-const visible = computed(() => [...props.items].sort((left, right) => order[left.status] - order[right.status]
-  || (right.evidence?.relative_return ?? 0) - (left.evidence?.relative_return ?? 0)).slice((page.value - 1) * pageSize, page.value * pageSize))
+const rows = computed(() => [...props.items].sort((left, right) => order[left.status] - order[right.status]
+  || (right.evidence?.relative_return ?? 0) - (left.evidence?.relative_return ?? 0)))
+const visible = computed(() => rows.value.slice((page.value - 1) * pageSize, page.value * pageSize))
 const triggered = computed(() => props.items.filter(row => row.first_signal === props.date).length)
 const outcomes = ref<ValueRepairOutcome[] | null>(null)
 const loading = ref(false)
@@ -107,8 +126,20 @@ function loadOutcomes(event: Event) {
   return loader.load(signal => fetchValueRepairOutcomes(props.date, signal))
 }
 
-watch(page, () => { expanded.value = '' })
-watch(() => props.items, () => { page.value = Math.min(page.value, pages.value) })
+function turnPage(offset: number) {
+  page.value += offset
+  expanded.value = ''
+}
+
+watch([rows, () => props.selectedCode], () => {
+  const index = rows.value.findIndex(row => row.code === props.selectedCode)
+  if (index < 0) {
+    page.value = Math.min(page.value, pages.value)
+    return
+  }
+  page.value = Math.floor(index / pageSize) + 1
+  expanded.value = rows.value[index].code
+}, { immediate: true })
 onUnmounted(loader.dispose)
 </script>
 
@@ -136,4 +167,5 @@ summary { cursor: pointer; }
 .outcome-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(205px, 1fr)); gap: 10px; }
 .outcome-grid div { padding: 10px; background: #15263c; border-radius: 6px; }
 .outcome-grid p { margin: 4px 0 0; }
+.outcome-grid .study { padding: 8px 0 0; margin-top: 8px; border-top: 1px solid #34455d; }
 </style>

@@ -103,7 +103,7 @@ def candidate(day, mode, kind, subject, title, level, actual, baseline, rule, ob
             'observations': refs or [], 'scope_note': '自选使用扫描时的现有清单；关注按所属日期筛选，不作历史选股回测。'}}
 
 
-def persist(session, evaluations, now=None, notify=True):
+def persist(session, evaluations, now=None, notify=True, *, commit=True):
     now = (now or utc_now()).astimezone(timezone.utc).replace(tzinfo=None)
     groups = {(row['day'], row['mode']) for row in evaluations}
     previous = {row.event_key: row for day, mode in groups for row in current_events(session, day, mode)}
@@ -124,7 +124,8 @@ def persist(session, evaluations, now=None, notify=True):
         session.add(row)
         previous[item['key']] = row
         written += 1
-    session.commit()
+    if commit:
+        session.commit()
     return written
 
 

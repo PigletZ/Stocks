@@ -8,6 +8,8 @@ def identity(item):
     if item.get('revision'):return ['revision',item['revision']['group_key']]
     event=item['event']
     if not event:return ['review',item['review']['key']]
+    if item['source'] == 'value':
+        return ['value', event['subject'], event['snapshot']['repair_cycle']]
     direction=''
     if event['kind'] in ('daily_move','move_5m','after_limit_weak','seat_flow_day','seat_flow_multi'):
         try:
