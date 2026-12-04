@@ -790,6 +790,8 @@ export interface ValueRepairRow {
     peer_return: number
     stronger_days: number
     peer_count: number
+    peer_pe_before?: number
+    peer_pe_now?: number
     discount_before: number
     discount_now: number
     discount_narrowing: number

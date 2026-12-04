@@ -64,6 +64,8 @@ class ValueRepairTests(unittest.TestCase):
             self.assertEqual(signal['first_signal'], str(self.days[3]))
             self.assertEqual(signal['entered_on'], str(self.days[0]))
             self.assertFalse(signal['in_value_list'])
+            self.assertEqual(signal['evidence']['peer_pe_before'], 14)
+            self.assertEqual(signal['evidence']['peer_pe_now'], 14)
             self.save(self.days[3], basis=self.basis(11.2), track=initial)
             now = repair.build_repair(self.session, self.days, self.period, [],
                                       {self.code: self.company(11.5)}, self.basis(11.5))

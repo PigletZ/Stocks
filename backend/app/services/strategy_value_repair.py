@@ -56,6 +56,7 @@ def repair_evidence(code, prior_basis, basis, peer_codes, paths, days):
     return {
         'from': str(first), 'relative_return': own_return - peer_return, 'stock_return': own_return,
         'peer_return': peer_return, 'stronger_days': stronger_days, 'peer_count': len(peers),
+        'peer_pe_before': peer_start, 'peer_pe_now': peer_end,
         'discount_before': discount_before, 'discount_now': discount_now,
         'discount_narrowing': discount_before - discount_now,
         'price_contribution': before[2] / peer_start * own_return,
@@ -142,6 +143,7 @@ def build_repair(session, sessions, period, items, quality, basis):
             'cash_coverage': current.get('cash_coverage'), 'adjusted_ttm': current.get('adjusted_ttm'),
             'operating_cash_ttm': current.get('operating_cash_ttm'), 'discount': current.get('discount'),
             'normalized_pe': current.get('normalized_pe'), 'announced_on': current.get('announced_on'),
+            'peer_pe': current.get('peer_pe'), 'peer_count': current.get('peer_count'),
         })
     signaled = {row['code'] for row in repair['items'] if row['first_signal']}
     for row in repair['items']:

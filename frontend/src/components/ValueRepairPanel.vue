@@ -34,6 +34,9 @@
                 <p v-if="row.risk">{{ risks[row.risk] }}</p>
                 <template v-if="row.evidence">
                   <p>复权股价 {{ signed(row.evidence.stock_return * 100, '%') }} · 同行 {{ signed(row.evidence.peer_return * 100, '%') }} · 同行样本 {{ row.evidence.peer_count }} 只</p>
+                  <p v-if="row.evidence.peer_pe_before != null && row.evidence.peer_pe_now != null">
+                    可比同行正常化市盈率 {{ row.evidence.peer_pe_before.toFixed(2) }} → {{ row.evidence.peer_pe_now.toFixed(2) }} 倍
+                  </p>
                   <p>股价对折价收窄的贡献 {{ signed(row.evidence.price_contribution * 100, ' 个百分点') }} · 同行估值 {{ signed(row.evidence.peer_pe_change * 100, '%') }} · 盈利基准 {{ signed(row.evidence.profit_change * 100, '%') }}</p>
                 </template>
                 <ValueEvidenceReview :key="row.code + date" :code="row.code" :date="date" />
