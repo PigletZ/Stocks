@@ -749,6 +749,67 @@ export async function fetchStrategyDiagnosis(code: string, date?: string, signal
   return (await api.get('/strategies/volume-price-strength/diagnose', { params: { code, date }, signal })).data
 }
 
+export type ValueStrategyMode = 'value' | 'combined'
+export type ValueSignal = 'candidate' | 'near' | 'recent_holding' | 'extended'
+export interface ValueStrategyRow {
+  rank: number
+  value_rank: number
+  code: string
+  name: string
+  industry: string
+  close: number
+  market_cap: number
+  pe_ttm: number
+  normalized_pe: number
+  peer_pe: number
+  peer_count: number
+  discount: number
+  annual_adjusted: number[]
+  adjusted_ttm: number
+  normalized_profit: number
+  operating_cash_ttm: number
+  cash_coverage: number
+  capex_ttm: number | null
+  debt_ratio: number
+  other_profit_ratio: number
+  adjusted_yoy: number | null
+  announced_on: string
+  momentum: {
+    state: ValueSignal
+    date: string
+    day_change: number
+    amount_multiple: number
+    breakout_level: number
+    distance: number
+    index_status: StrategyIndexConfirmation['status']
+  } | null
+}
+export type ValueStrategySnapshot = {
+  date: string | null
+  dates: string[]
+  update_failed: boolean
+} & ({ status: 'snapshot_missing' } | {
+  status: 'ready'
+  report_period: string
+  annual_periods: string[]
+  generated_at: string
+  signal_rule_version: number
+  signal_days: string[]
+  rules: { version: number; min_peer_count: number; min_discount: number; min_cash_coverage: number; max_debt_ratio: number; min_adjusted_profit_ratio: number; max_investment_ratio: number }
+  counts: Partial<Record<ValueSignal, number>>
+  coverage: { universe: number; market_quoted: number; quoted: number; normalized: number; qualified: number; signal_covered: number }
+  total: number
+  page: number
+  pages: number
+  items: ValueStrategyRow[]
+})
+
+export async function fetchValueStrategy(mode: ValueStrategyMode, order: 'value' | 'signal', date: string | undefined,
+  page: number, signal?: AbortSignal): Promise<ValueStrategySnapshot> {
+  const { data } = await api.get('/strategies/value-watch', { params: { mode, order, date, page }, signal })
+  return data
+}
+
 export type StrategyParameter = 'min_change_pct' | 'min_amount_multiple' | 'max_average_distance_pct'
 export type StrategyParameters = Record<StrategyParameter, number>
 export interface StrategyRuleVersion {

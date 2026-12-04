@@ -260,6 +260,14 @@ class WeeklyReviewFinal(SQLModel, table=True):
     digest: str
 
 
+class StrategyValueSnapshot(SQLModel, table=True):
+    __tablename__ = 'strategy_value_snapshot'
+
+    trade_date: date = Field(primary_key=True)
+    generated_at: datetime = Field(default_factory=datetime.utcnow)
+    payload_json: str
+
+
 class StrategyRuleVersion(SQLModel, table=True):
     """策略参数及采纳依据。回退同样追加一版。"""
     __tablename__ = "strategy_rule_version"

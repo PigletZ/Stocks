@@ -1,0 +1,267 @@
+"""Generate value and value/momentum lists using the same closed-session snapshot."""
+import json
+from collections import Counter, defaultdict
+from datetime import date, timedelta
+from math import isfinite
+from statistics import median
+
+from sqlalchemy import case, func
+from sqlalchemy.dialects.sqlite import insert
+from sqlmodel import select
+
+from ..config import settings
+from ..models import FinBalance, FinCashflow, FinIncome, StockDailyQuote, StrategyValueSnapshot
+from .holding_scope import utc
+from .job_monitor import record_progress, tracked_job
+from .review_records import chunks
+from .runtime_state import RuntimeStore, utc_now
+from .strategy_discovery import PAGE_SIZE, _industry, _selection, _universe
+from .strategy_value_momentum import SIGNAL_ORDER, value_signals
+from .tushare_client import TushareClient
+
+
+RULES = {'version': 1, 'min_peer_count': 5, 'min_discount': .2, 'min_cash_coverage': .8,
+         'max_debt_ratio': .7, 'min_adjusted_profit_ratio': .7, 'max_investment_ratio': .3}
+MIN_COVERAGE = .8
+FINANCIAL_INDUSTRIES = ('银行', '证券', '保险', '金融')
+
+
+def finite(value):
+    try:
+        result = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return result if isfinite(result) else None
+
+
+def annual_periods(period):
+    year = period.year if period.month == 12 else period.year - 1
+    return [date(year - offset, 12, 31) for offset in (2, 1, 0)]
+
+
+def required_periods(period):
+    annual = annual_periods(period)
+    return annual if period.month == 12 else annual + [period.replace(year=period.year - 1), period]
+
+
+def trailing(values, period):
+    if period.month == 12:
+        return values[period]
+    return values[date(period.year - 1, 12, 31)] + values[period] - values[period.replace(year=period.year - 1)]
+
+
+def value_quotes(session, day):
+    stocks = _universe(session, day)
+    industries = {code: _industry(stock.industry) for code, stock in stocks.items()}
+    pool = {code: stock for code, stock in stocks.items()
+            if industries[code] and not any(term in industries[code] for term in FINANCIAL_INDUSTRIES)}
+    quotes, market_quoted = {}, 0
+    for code, close, amount, cap, pe in session.exec(select(
+        StockDailyQuote.stock_code, StockDailyQuote.close, StockDailyQuote.amount,
+        StockDailyQuote.total_mv, StockDailyQuote.pe_ttm,
+    ).where(StockDailyQuote.trade_date == day)):
+        if code not in pool or any((finite(value) or 0) <= 0 for value in (close, amount, cap)):
+            continue
+        market_quoted += 1
+        if (finite(pe) or 0) > 0:
+            stock = pool[code]
+            quotes[code] = {'code': code, 'name': stock.name, 'industry': industries[code],
+                            'exchange': stock.exchange, 'close': close, 'market_cap': cap, 'pe_ttm': pe}
+    return quotes, len(pool), market_quoted
+
+
+def statement_rows(session, model, columns, stocks, start, end):
+    data = case((func.json_valid(model.data_json) == 1, model.data_json), else_='{}')
+    fields = [func.json_extract(data, f'$.{column}') if isinstance(column, str) else column for column in columns]
+    result = defaultdict(dict)
+    for codes in chunks(sorted(stocks), size=350):
+        query = select(model.stock_code, model.end_date, model.f_ann_date, *fields).where(
+            model.stock_code.in_(codes), model.end_date >= start, model.end_date <= end,
+            model.f_ann_date <= end, func.json_extract(data, '$.report_type').in_(['1', '4', 1, 4]),
+        )
+        for code, period, announced, *values in session.exec(query):
+            result[code][period] = (announced, *map(finite, values))
+    return result
+
+
+def fundamentals(session, quotes, day):
+    start = date(day.year - 4, 12, 31)
+    income = statement_rows(session, FinIncome, (
+        FinIncome.n_income_attr_p, 'total_profit', 'invest_income', 'fv_value_chg_gain', 'asset_disp_income',
+    ), quotes, start, day)
+    cash = statement_rows(session, FinCashflow, (FinCashflow.n_cashflow_act, 'c_pay_acq_const_fiolta'), quotes, start, day)
+    balance = statement_rows(session, FinBalance, (FinBalance.total_assets, FinBalance.total_liab,
+                                                   FinBalance.total_hldr_eqy_exc_min_int), quotes, day - timedelta(days=210), day)
+    periods = Counter(period for code, rows in income.items() for period in rows
+                      if period in cash.get(code, {}) and period in balance.get(code, {}))
+    period = max((period for period, count in periods.items() if count >= len(quotes) * MIN_COVERAGE
+                  and (period.month, period.day) in {(3, 31), (6, 30), (9, 30), (12, 31)}), default=None)
+    if period is None:
+        raise ValueError('利润表、现金流量表和资产负债表尚未覆盖足够的股票')
+    expected = required_periods(period)
+    eligible = [code for code in quotes if all(p in income.get(code, {}) and p in cash.get(code, {}) for p in expected)
+                and period in balance.get(code, {})]
+    if len(eligible) < len(quotes) * MIN_COVERAGE:
+        raise ValueError('比较所需的历史财报覆盖不足')
+    return period, income, cash, balance, eligible
+
+
+def pull_adjusted_profits(source, dates, as_at, quotes):
+    wanted = {f"{code}.{row['exchange']}": code for code, row in quotes.items()}
+    cutoff = as_at.strftime('%Y%m%d')
+    results = {}
+    for period in dates:
+        compact = period.strftime('%Y%m%d')
+        frame = source.fina_indicator_vip(period=compact, fields='ts_code,ann_date,end_date,profit_dedt,update_flag')
+        selected = {}
+        for row in frame.to_dict(orient='records'):
+            code, published = wanted.get(row.get('ts_code')), str(row.get('ann_date'))
+            profit = finite(row.get('profit_dedt'))
+            if (code is None or str(row.get('end_date')) != compact or profit is None
+                    or len(published) != 8 or not published.isascii() or not published.isdigit() or published > cutoff):
+                continue
+            try:
+                announced = date(int(published[:4]), int(published[4:6]), int(published[6:]))
+            except ValueError:
+                continue
+            priority = (announced, str(row.get('update_flag')) == '1')
+            previous = selected.get(code)
+            if previous is None or priority > previous[0]:
+                selected[code] = (priority, profit)
+            elif priority == previous[0] and previous[1] != profit:
+                selected[code] = (priority, None)
+        results[period] = {code: (profit, day) for code, ((day, _), profit) in selected.items() if profit is not None}
+    if sum(all(code in results[period] for period in dates) for code in quotes) < len(quotes) * MIN_COVERAGE:
+        raise ValueError('扣非利润覆盖不足，已保留最近完整榜单')
+    return results
+
+
+def rank_value(quotes, adjusted, period, income, cash, balance, eligible):
+    dates, annual = required_periods(period), annual_periods(period)
+    priced, peers, rejected = {}, defaultdict(list), Counter()
+    for code, quote in quotes.items():
+        if any(code not in adjusted[day] for day in dates):
+            rejected['adjusted_missing'] += 1
+            continue
+        earnings = {day: adjusted[day][code][0] for day in dates}
+        history = [earnings[day] for day in annual]
+        adjusted_ttm = trailing(earnings, period)
+        if min(*history, adjusted_ttm) <= 0:
+            rejected['profit'] += 1
+            continue
+        normalized = min(median(history), adjusted_ttm)
+        pe = quote['market_cap'] / normalized
+        if not isfinite(pe):
+            continue
+        peers[quote['industry']].append((code, pe))
+        priced[code] = (history, adjusted_ttm, normalized, pe)
+
+    qualified = []
+    for code, (history, earnings, normalized, pe) in priced.items():
+        if code not in eligible:
+            rejected['statements_missing'] += 1
+            continue
+        flows = {d: cash[code][d][1] for d in dates}
+        profits = {d: income[code][d][1] for d in dates}
+        pretax = {d: income[code][d][2] for d in dates}
+        if None in (*flows.values(), *profits.values(), *pretax.values()):
+            rejected['statements_missing'] += 1
+            continue
+        operating_cash = trailing(flows, period)
+        cash_coverage = operating_cash / earnings
+        if min(flows[d] for d in annual) <= 0 or cash_coverage < RULES['min_cash_coverage']:
+            rejected['cash'] += 1
+            continue
+        _, assets, debt, equity = balance[code][period]
+        if None in (assets, debt, equity) or min(assets, equity) <= 0 or not 0 <= debt / assets <= RULES['max_debt_ratio']:
+            rejected['debt'] += 1
+            continue
+        profit, profit_before_tax = trailing(profits, period), trailing(pretax, period)
+        other = sum(max(0, trailing({d: income[code][d][pos] or 0 for d in dates}, period)) for pos in (3, 4, 5))
+        if (profit <= 0 or earnings < profit * RULES['min_adjusted_profit_ratio'] or profit_before_tax <= 0
+                or other > profit_before_tax * RULES['max_investment_ratio']):
+            rejected['earnings_quality'] += 1
+            continue
+        quote = quotes[code]
+        sample = [value for other_code, value in peers[quote['industry']] if code != other_code]
+        if len(sample) < RULES['min_peer_count']:
+            rejected['peers_missing'] += 1
+            continue
+        reference = median(sample)
+        discount = 1 - pe / reference
+        if discount < RULES['min_discount']:
+            rejected['discount'] += 1
+            continue
+        spending = {d: cash[code][d][2] for d in dates}
+        capex = trailing(spending, period) if None not in spending.values() else None
+        baseline = date(period.year - 1, period.month, period.day)
+        prev = adjusted.get(baseline, {}).get(code)
+        growth = adjusted[period][code][0] / prev[0] - 1 if prev and prev[0] > 0 else None
+        last_disclosed = max(income[code][period][0], cash[code][period][0], balance[code][period][0], adjusted[period][code][1])
+        qualified.append({**quote, 'normalized_pe': pe, 'peer_pe': reference, 'peer_count': len(sample), 'discount': discount,
+                          'annual_adjusted': history, 'adjusted_ttm': earnings, 'normalized_profit': normalized,
+                          'operating_cash_ttm': operating_cash, 'cash_coverage': cash_coverage, 'capex_ttm': capex,
+                          'debt_ratio': debt / assets, 'other_profit_ratio': other / profit_before_tax,
+                          'adjusted_yoy': growth, 'announced_on': str(last_disclosed)})
+    qualified.sort(key=lambda row: (row['normalized_pe'], row['code']))
+    for rank, row in enumerate(qualified, 1):
+        row['value_rank'] = rank
+    return qualified, dict(rejected), len(priced)
+
+
+@tracked_job('strategy-value')
+def generate_value_snapshot(session, *, refresh=False):
+    selected, sessions = _selection(session, None, None, None)
+    if selected['status'] != 'ready' or selected['date'] != selected['latest_closed']:
+        raise ValueError('最近交易日的官方日历或收盘行情尚未齐备')
+    day = sessions[-1]
+    current = session.get(StrategyValueSnapshot, day)
+    if current and not refresh:
+        record_progress(skipped=1, confirmed_skip=True, message='已存在当天完整快照')
+        return json.loads(current.payload_json)
+    quotes, universe, market_quoted = value_quotes(session, day)
+    if not quotes or market_quoted < universe * MIN_COVERAGE:
+        raise ValueError('最近交易日的估值行情覆盖不足')
+    period, income, cash, balance, eligible = fundamentals(session, quotes, day)
+    source = TushareClient(settings.tushare_token)
+    adjusted = pull_adjusted_profits(source, required_periods(period), day, quotes)
+    items, rejected, priced = rank_value(quotes, adjusted, period, income, cash, balance, set(eligible))
+    signals, rule_version, signal_days, signal_covered = value_signals(session, items, sessions)
+    for row in items:
+        row['momentum'] = signals.get(row['code'])
+    counts = Counter(signal['state'] for signal in signals.values())
+    result = {'date': str(day), 'report_period': str(period), 'annual_periods': [str(p) for p in annual_periods(period)],
+              'rules': RULES, 'signal_rule_version': rule_version, 'signal_days': signal_days,
+              'counts': dict(counts), 'coverage': {'universe': universe, 'market_quoted': market_quoted,
+                                                   'quoted': len(quotes), 'normalized': priced, 'qualified': len(items),
+                                                   'signal_covered': signal_covered, 'rejected': rejected}, 'items': items}
+    now = utc_now().replace(tzinfo=None)
+    payload = json.dumps(result, ensure_ascii=False, allow_nan=False)
+    save = insert(StrategyValueSnapshot).values(trade_date=day, generated_at=now, payload_json=payload)
+    session.exec(save.on_conflict_do_update(index_elements=['trade_date'], set_={'generated_at': now, 'payload_json': payload}))
+    session.commit()
+    record_progress(succeeded=1, written_rows=len(items), message=f'{day} 价值观察候选 {len(items)} 只')
+    return result
+
+
+def read_value_snapshot(session, target, mode, order, page):
+    dates = session.exec(select(StrategyValueSnapshot.trade_date).order_by(StrategyValueSnapshot.trade_date.desc()).limit(90)).all()
+    run = RuntimeStore().read('job-strategy-value') or {}
+    context = {'dates': [str(p) for p in dates], 'update_failed': run.get('status') == 'error'}
+    day = target or (dates[0] if dates else None)
+    row = session.get(StrategyValueSnapshot, day) if day else None
+    if row is None:
+        return {**context, 'status': 'snapshot_missing', 'date': str(day) if day else None}
+    snapshot = json.loads(row.payload_json)
+    items = snapshot.pop('items')
+    if mode == 'combined':
+        items = [item for item in items if item['momentum']]
+        if order == 'signal':
+            items.sort(key=lambda item: (SIGNAL_ORDER[item['momentum']['state']], item['value_rank']))
+    total = len(items)
+    pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
+    page = min(page, pages)
+    begin = (page - 1) * PAGE_SIZE
+    return {**context, **snapshot, 'status': 'ready', 'generated_at': utc(row.generated_at).isoformat(),
+            'total': total, 'page': page, 'pages': pages,
+            'items': [{'rank': i, **item} for i, item in enumerate(items[begin:begin + PAGE_SIZE], begin + 1)]}

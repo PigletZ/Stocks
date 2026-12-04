@@ -8,9 +8,21 @@ from sqlmodel import Session
 from ..database import get_session
 from ..services import strategy_calibration as calibration
 from ..services.strategy_discovery import diagnose, discover
+from ..services.strategy_value import read_value_snapshot
 
 
 router = APIRouter()
+
+
+@router.get('/value-watch')
+def value_watch(
+    target: Optional[date] = Query(None, alias='date'),
+    page: int = Query(1, ge=1),
+    mode: Literal['value', 'combined'] = 'value',
+    order: Literal['value', 'signal'] = 'signal',
+    session: Session = Depends(get_session),
+):
+    return read_value_snapshot(session, target, mode, order, page)
 
 
 @router.get('/volume-price-strength')

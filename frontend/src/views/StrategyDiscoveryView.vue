@@ -1,5 +1,11 @@
 <template>
   <main class="discovery">
+    <nav class="module-tabs" aria-label="策略类型">
+      <button v-for="option in tabs" :key="option.id" :aria-pressed="tab === option.id" @click="setTab(option.id)">
+        {{ option.title }}
+      </button>
+    </nav>
+    <template v-if="tab === 'short'">
     <header class="page-header">
       <div>
         <h1>策略发现</h1>
@@ -170,6 +176,8 @@
         <p>基准窗口排除所选日。价格使用当日因子换算，缺行情或因子时不纳入筛选。历史日期按当前缓存及股票名单重新计算。</p>
       </details>
     </template>
+    </template>
+    <ValueStrategyPanel v-else :mode="tab" />
   </main>
 </template>
 
@@ -179,11 +187,17 @@ import { useRoute, useRouter } from 'vue-router'
 import { addToWatchlist, fetchStrategyDiscovery, type StrategyCandidate, type StrategyDiscovery, type StrategyPeerBoard, type StrategyView } from '../api/client'
 import StrategyDiagnosis from '../components/StrategyDiagnosis.vue'
 import StrategyCalibration from '../components/StrategyCalibration.vue'
+import ValueStrategyPanel from '../components/ValueStrategyPanel.vue'
 import { createLatestLoader } from '../utils/latestLoader'
 import { signed, strategyViewLabels, yuan } from '../utils/strategyDisplay'
 
 const route = useRoute()
 const router = useRouter()
+const tabs = [
+  { id: 'short', title: '短线量价转强' }, { id: 'value', title: '价值观察' }, { id: 'combined', title: '价值＋量价' },
+] as const
+type StrategyTab = typeof tabs[number]['id']
+const tab = computed<StrategyTab>(() => route.query.tab === 'value' || route.query.tab === 'combined' ? route.query.tab : 'short')
 const selectedDate = computed(() => typeof route.query.date === 'string' ? route.query.date : undefined)
 const views: StrategyView[] = ['candidate', 'near', 'extended']
 const view = computed<StrategyView>(() => route.query.view === 'near' || route.query.view === 'extended' ? route.query.view : 'candidate')
@@ -253,6 +267,10 @@ function setView(next: StrategyView) {
   if (next !== view.value) router.replace({ query: { ...route.query, view: next === 'candidate' ? undefined : next } })
 }
 
+function setTab(next: StrategyTab) {
+  if (next !== tab.value) router.replace({ query: { ...route.query, tab: next === 'short' ? undefined : next } })
+}
+
 function setDate(date?: string) {
   if (date === selectedDate.value) {
     load()
@@ -288,12 +306,14 @@ async function add(item: StrategyCandidate) {
   }
 }
 
-watch([selectedDate, view], () => load(), { immediate: true })
+watch([tab, selectedDate, view], () => tab.value === 'short' ? load() : loader.cancel(), { immediate: true })
 onUnmounted(() => { disposed = true; loader.dispose() })
 </script>
 
 <style scoped>
 .discovery { max-width: 1400px; margin: auto; padding: 26px; min-width: 0; color: #d7dfec; font-variant-numeric: tabular-nums; }
+.module-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 20px; }
+.module-tabs button[aria-pressed=true] { background: #24446a; border-color: #78a5d1; }
 .page-header, .date-tools, .results header, .paging { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .page-header, .results header { justify-content: space-between; }
 h1 { margin: 0 0 8px; color: #f2f6fc; font-size: 27px; }
