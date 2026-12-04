@@ -9,6 +9,7 @@ from ..database import get_session
 from ..services import strategy_calibration as calibration
 from ..services.review_ai import AuditBusy, AuditUnavailable
 from ..services.strategy_discovery import diagnose, discover
+from ..services.strategy_short_archive import archive_outcomes
 from ..services.strategy_value import read_value_snapshot
 from ..services.strategy_value_advice import advice_response, snapshot_for
 from ..services.strategy_value_repair import repair_outcomes
@@ -85,6 +86,17 @@ def diagnose_volume_price_strength(
 
 class RestoreRequest(BaseModel):
     expected_id: int = Field(ge=1)
+
+
+@router.get('/volume-price-strength/archived-outcomes')
+def short_archived_outcomes(
+    target: Optional[date] = Query(None, alias='date'),
+    session: Session = Depends(get_session),
+):
+    try:
+        return archive_outcomes(session, target)
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from None
 
 
 @router.get('/volume-price-strength/calibration')

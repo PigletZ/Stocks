@@ -12,6 +12,7 @@ from ..models import StrategyValueSnapshot
 from .etf_service import EtfService
 from .price_basis import positive_decimal
 from .strategy_discovery import _history
+from .strategy_repair_lifecycle import CLOSED_HISTORY_DAYS, FOLLOW_DAYS, close_repair, entry_basis
 
 
 LOOKBACK = 3
@@ -19,7 +20,6 @@ MIN_PEERS = 5
 MIN_EXCESS = .015
 MIN_DISCOUNT_NARROWING = .02
 MIN_CONTROL = 3
-FOLLOW_DAYS = 110
 HORIZONS = (20, 60)
 
 
@@ -79,19 +79,27 @@ def build_repair(session, sessions, period, items, quality, basis, *, min_relati
     latest_tracking = previous
     if not latest_tracking:
         saved = session.exec(select(func.json_extract(table.payload_json, '$.repair')).where(
-            table.trade_date < day, table.trade_date >= day - timedelta(days=FOLLOW_DAYS),
+            table.trade_date < day,
             func.json_type(table.payload_json, '$.repair') == 'object',
         ).order_by(table.trade_date.desc()).limit(1)).first()
         latest_tracking = json.loads(saved) if saved else {}
-    cutoff = str(day - timedelta(days=FOLLOW_DAYS))
     tracked = {row['code']: row for row in latest_tracking.get('items', [])
-               if row['first_signal'] and row['first_signal'] >= cutoff}
+               if row['first_signal']}
+    cutoff = str(day - timedelta(days=CLOSED_HISTORY_DAYS))
+    closed = [row for row in latest_tracking.get('closed', []) if row['ended_on'] >= cutoff]
+    last_end = {}
+    for row in closed:
+        last_end[row['code']] = max(row['ended_on'], last_end.get(row['code'], ''))
     labels = {row['code']: row for row in items}
-    entries = {
-        code: {**{key: company[key] for key in ('name', 'industry')},
-               'entered_on': previous.get('entries', {}).get(code, {}).get('entered_on', date_text)}
-        for code, company in labels.items()
-    }
+    carried = previous.get('entries', {})
+    entries = {}
+    for code, company in labels.items():
+        earlier = carried.get(code, {})
+        if last_end.get(code, '') >= earlier.get('entered_on', date_text):
+            earlier = {}
+        entries[code] = {'name': company['name'], 'industry': company['industry'],
+                         'entered_on': earlier.get('entered_on', date_text),
+                         'entry_basis': earlier.get('entry_basis') or entry_basis(company, date_text)}
     # A stock may leave the value list while its discount is narrowing.
     recent = dict(entries)
     for _, (snapshot, _) in sorted(prior.items(), reverse=True):
@@ -99,10 +107,15 @@ def build_repair(session, sessions, period, items, quality, basis, *, min_relati
             recent.setdefault(code, record)
     ready = len(window) == LOOKBACK + 1 and all(past in prior for past in window[:-1])
     codes = recent.keys() | tracked.keys()
-    repair = {'ready': ready, 'entries': entries, 'items': [], 'evaluated': 0, 'pool': len(codes),
+    repair = {'ready': ready, 'entries': entries, 'items': [], 'closed': closed, 'evaluated': 0, 'pool': len(codes),
               'min_relative_return': min_relative_return}
     if not ready:
-        repair['items'] = [{**row, 'status': 'insufficient', 'hit': False, 'evidence': None} for row in tracked.values()]
+        for row in tracked.values():
+            former = {**row, 'status': 'insufficient', 'hit': False, 'stalled_days': 0, 'evidence': None}
+            if not recovered and str(day - timedelta(days=FOLLOW_DAYS)) >= row['first_signal']:
+                closed.append({**former, 'ended_on': date_text, 'end_reason': 'expired'})
+            else:
+                repair['items'].append(former)
         return repair
     prior_basis = prior[window[0]][1]
     industry_peers = defaultdict(list)
@@ -120,7 +133,8 @@ def build_repair(session, sessions, period, items, quality, basis, *, min_relati
         if evidence is None and not row:
             continue
         narrowing = evidence and evidence['discount_narrowing'] >= MIN_DISCOUNT_NARROWING
-        hit = bool(not recovered and narrowing and code in quality and evidence['profit_change'] >= 0
+        fresh_cycle = row is not None or last_end.get(code, '') < str(window[0])
+        hit = bool(not recovered and fresh_cycle and narrowing and code in quality and evidence['profit_change'] >= 0
                    and evidence['price_contribution'] >= MIN_DISCOUNT_NARROWING
                    and evidence['relative_return'] >= MIN_EXCESS and evidence['stronger_days'] >= 2)
         risk = None
@@ -142,25 +156,32 @@ def build_repair(session, sessions, period, items, quality, basis, *, min_relati
         risk_on = row.get('risk_on') if row else None
         if not risk_on and first and risk == 'fundamentals' and not recovered:
             risk_on = date_text
-        repair['items'].append({
+        new_row = {
             'code': code, 'name': company['name'], 'industry': industry, 'report_period': str(period),
             'status': status, 'risk': risk, 'hit': hit, 'first_signal': first, 'confirmed_on': confirmed,
             'risk_on': risk_on, 'financial_failure': financial_failure,
             'notify_eligible': qualified,
             'entered_on': row['entered_on'] if row else recent[code]['entered_on'],
+            'entry_basis': row.get('entry_basis') if row else recent[code].get('entry_basis'),
             'in_value_list': code in labels, 'evidence': evidence, 'control': row['control'] if row else [],
             'confirmation_control': row.get('confirmation_control', []) if row else [],
             'cash_coverage': current.get('cash_coverage'), 'adjusted_ttm': current.get('adjusted_ttm'),
             'operating_cash_ttm': current.get('operating_cash_ttm'), 'discount': current.get('discount'),
             'normalized_pe': current.get('normalized_pe'), 'announced_on': current.get('announced_on'),
             'peer_pe': current.get('peer_pe'), 'peer_count': current.get('peer_count'),
-        })
-    signaled = {row['code'] for row in repair['items'] if row['first_signal']}
+        }
+        reason = close_repair(new_row, row, current, day, consecutive=bool(previous), recovered=recovered)
+        if reason:
+            closed.append({**new_row, 'ended_on': date_text, 'end_reason': reason})
+        else:
+            repair['items'].append(new_row)
+    updated = [*repair['items'], *(row for row in closed if row['ended_on'] == date_text)]
+    signaled = {row['code'] for row in updated if row['first_signal']}
     controls = defaultdict(list)
     for peer in items:
         if peer['code'] not in signaled:
             controls[peer['industry']].append(peer['code'])
-    for row in repair['items']:
+    for row in updated:
         if row['first_signal'] == date_text:
             row['control'] = controls[row['industry']]
         if row['confirmed_on'] == date_text:
@@ -185,11 +206,14 @@ def collect_outcomes(session, as_of, *, calibration=False):
     # Evaluate completed early alerts using the original, frozen cohort. Never rerank historical peers.
     start = as_of - timedelta(days=540 if calibration else 180)
     events = defaultdict(list)
-    for day, payload, study in session.exec(select(table.trade_date, func.json_extract(table.payload_json, '$.repair.items'),
+    for day, payload, closed, study in session.exec(select(table.trade_date, func.json_extract(table.payload_json, '$.repair.items'),
+                                                   func.json_extract(table.payload_json, '$.repair.closed'),
                                                    func.json_extract(table.payload_json, '$.repair.study_codes'))
                                      .where(table.trade_date >= start, table.trade_date <= as_of)):
         selected = set(json.loads(study)) if study else set()
-        for row in json.loads(payload) if payload else []:
+        rows = json.loads(payload) if payload else []
+        rows.extend(row for row in (json.loads(closed) if closed else []) if row['ended_on'] == str(day))
+        for row in rows:
             if row['first_signal'] == str(day):
                 events[day].append({**row, 'phase': 'started', 'study': row['code'] in selected})
             if not calibration and row.get('confirmed_on') == str(day) and 'confirmation_control' in row:

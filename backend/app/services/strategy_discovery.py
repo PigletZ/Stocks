@@ -1,4 +1,5 @@
 """收盘策略，只使用已核对交易日与本机日线、复权因子。"""
+import json
 from collections import defaultdict
 from datetime import date, timedelta
 from decimal import Decimal, DecimalException
@@ -8,7 +9,7 @@ from statistics import median
 from sqlalchemy import and_, func
 from sqlmodel import select
 
-from ..models import Stock, StockAdjustmentFactor, StockDailyQuote, WatchlistItem
+from ..models import Stock, StockAdjustmentFactor, StockDailyQuote, StrategyShortSnapshot, WatchlistItem
 from .etf_service import EtfService
 from .holding_scope import SH, utc
 from .price_basis import positive_decimal
@@ -208,13 +209,32 @@ def _selection(session, target, now, calendar, *, history_days=RULES['history_da
     return result, sessions
 
 
-def discover(session, target=None, page=1, now=None, calendar=None, view='candidate'):
+def archived_page(session, record, page):
+    payload = json.loads(record.payload_json)
+    pages = max(1, (len(payload['items']) + PAGE_SIZE - 1) // PAGE_SIZE)
+    page = min(page, pages)
+    start = (page - 1) * PAGE_SIZE
+    rows = payload['items'][start:start + PAGE_SIZE]
+    watched = set(session.exec(select(WatchlistItem.stock_code).where(
+        WatchlistItem.stock_code.in_([row['code'] for row in rows])))) if rows else set()
+    return {**payload, 'page': page, 'pages': pages, 'snapshot_at': utc(record.captured_at).isoformat(),
+            'items': [{**row, 'watched': row['code'] in watched} for row in rows]}
+
+
+def discover(session, target=None, page=1, now=None, calendar=None, view='candidate', *, capture=False):
     selection, sessions = _selection(session, target, now, calendar)
     result = {
         **selection, 'strategy': STRATEGY, 'rule_version': 1, 'rules': RULES, 'view': view,
         'page': 1, 'pages': 1, 'total': None, 'counts': None, 'items': [], 'coverage': None,
         'peer_min_amount': PEER_MIN_AMOUNT, 'index_rules': INDEX_RULES,
     }
+    archive_day = target or (date.fromisoformat(selection['date']) if selection['date'] else None)
+    if view == 'candidate' and not capture and archive_day:
+        archive = session.get(StrategyShortSnapshot, archive_day)
+        if archive is not None:
+            return {**result, **archived_page(session, archive, page),
+                    'dates': selection['dates'], 'latest_closed': selection['latest_closed'],
+                    'latest_available': selection['latest_available']}
     if selection['status'] != 'ready':
         return result
 
@@ -262,9 +282,9 @@ def discover(session, target=None, page=1, now=None, calendar=None, view='candid
     pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
     page = min(page, pages)
     start = (page - 1) * PAGE_SIZE
-    current = matches[start:start + PAGE_SIZE]
+    current = matches if capture else matches[start:start + PAGE_SIZE]
     watched = set(session.exec(select(WatchlistItem.stock_code).where(
-        WatchlistItem.stock_code.in_([code for code, _ in current]))).all()) if current else set()
+        WatchlistItem.stock_code.in_([code for code, _ in current]))).all()) if current and not capture else set()
     industries = {_industry(stocks[code].industry) for code, _ in current} - {None}
     market_context = index_contexts(session, window) if current else {}
     evidence = _peer_evidence(session, industries, window, market_context)

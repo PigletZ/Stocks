@@ -25,7 +25,8 @@ def save_value_reminders(session, day, repair, now):
     existing = {row.event_key for row in current_events(session, day, 'value')}
     signal_day = str(day)
     events = []
-    for row in repair['items']:
+    rows = [*repair['items'], *(row for row in repair.get('closed', []) if row['ended_on'] == signal_day)]
+    for row in rows:
         if row['code'] not in scope or not row['first_signal']:
             continue
         if row.get('risk') == 'fundamentals' and row.get('risk_on') == signal_day:

@@ -15,15 +15,15 @@ from .job_monitor import tracked_job
 from .price_basis import positive_decimal
 from .runtime_state import RuntimeStore, utc_now
 from .strategy_discovery import _checks, _history, _metrics, _pool_issue, _universe
-from .strategy_execution import opening_data, next_open, summarize_execution
+from .strategy_execution import HORIZON, empty_execution, execution_path, opening_data, record_execution, summarize_execution
 from .strategy_index_confirmation import INDEX_BY_MARKET
 from .strategy_rules import DEFAULT_RULES, TUNING, append_version, as_of, compile_rules, next_session, timeline, version_view
 
 
-HORIZON = 3
 TRAIN_DAYS = 10
 HOLDOUT_DAYS = 5
 MIN_ADVANTAGE = 0.2
+MAX_DRAWDOWN_DETERIORATION = .5
 MAX_DATA_LAG = 3
 STATE_KEY = 'strategy-calibration'
 
@@ -39,25 +39,27 @@ def adjacent_options(active):
 
 
 def _daily():
-    return {'picked': 0, 'observed': 0, 'sum_excess': 0.0}
+    return {'picked': 0, 'observed': 0, 'sum_excess': 0.0, 'execution': empty_execution()}
 
 
 def compare(days, index, need_days, need_samples):
     pairs = []
     for day in days:
         baseline, challenger = day[0], day[index]
-        if all(row['picked'] and row['observed'] >= 0.85 * row['picked'] for row in (baseline, challenger)):
-            pairs.append((baseline, challenger))
-    samples = [sum(pair[i]['observed'] for pair in pairs) for i in (0, 1)]
+        if all(row['picked'] and row['execution']['simulated'] >= 0.85 * row['picked'] for row in (baseline, challenger)):
+            pairs.append((baseline['execution'], challenger['execution']))
+    samples = [sum(pair[i]['simulated'] for pair in pairs) for i in (0, 1)]
     if (len(pairs) < need_days or min(samples) < need_samples
             or not 0.5 * samples[0] <= samples[1] <= 1.5 * samples[0]):
         return None
-    means = [mean(pair[i]['sum_excess'] / pair[i]['observed'] for pair in pairs) for i in (0, 1)]
+    means = [mean(pair[i]['open_sum'] / pair[i]['simulated'] for pair in pairs) for i in (0, 1)]
+    drawdowns = [mean(pair[i]['drawdown_sum'] / pair[i]['simulated'] for pair in pairs) for i in (0, 1)]
     return {
         'days': len(pairs), 'baseline_samples': samples[0], 'challenger_samples': samples[1],
         'baseline_excess_pct': round(means[0], 4), 'challenger_excess_pct': round(means[1], 4),
         'improvement_pct': round(means[1] - means[0], 4),
-        'better_days': sum(b['sum_excess'] / b['observed'] > a['sum_excess'] / a['observed'] for a, b in pairs),
+        'better_days': sum(b['open_sum'] / b['simulated'] > a['open_sum'] / a['simulated'] for a, b in pairs),
+        'baseline_drawdown_pct': round(drawdowns[0], 4), 'challenger_drawdown_pct': round(drawdowns[1], 4),
     }
 
 
@@ -66,7 +68,8 @@ def evaluate_options(training, holdout, options):
     trials = [{'parameters': option, 'training': compare(training, i, 7, 25)}
               for i, option in enumerate(options[1:], 1)]
     ranked = [(row['training']['improvement_pct'], i) for i, row in enumerate(trials, 1)
-              if row['training'] and row['training']['improvement_pct'] >= MIN_ADVANTAGE]
+              if row['training'] and row['training']['improvement_pct'] >= MIN_ADVANTAGE
+              and row['training']['challenger_drawdown_pct'] >= row['training']['baseline_drawdown_pct'] - MAX_DRAWDOWN_DETERIORATION]
     if not ranked:
         return None, trials, 'training_weak'
     _, index = max(ranked, key=lambda pair: pair[0])
@@ -74,7 +77,11 @@ def evaluate_options(training, holdout, options):
     selected = {**trials[index - 1], 'validation': validation}
     if validation is None:
         return selected, trials, 'validation_missing'
-    if validation['improvement_pct'] < MIN_ADVANTAGE or validation['better_days'] < 3:
+    if validation['baseline_excess_pct'] <= 0 and validation['challenger_excess_pct'] <= 0:
+        return selected, trials, 'observing_negative'
+    if (validation['improvement_pct'] < MIN_ADVANTAGE or validation['better_days'] < 3
+            or validation['challenger_excess_pct'] <= 0
+            or validation['challenger_drawdown_pct'] < validation['baseline_drawdown_pct'] - MAX_DRAWDOWN_DETERIORATION):
         return selected, trials, 'validation_weak'
     return selected, trials, 'recommended'
 
@@ -91,12 +98,11 @@ def sample_signals(session, days, positions, options):
     stocks = _universe(session, days[max(positions)])
     quotes = _history(session, stocks, days)
     indices = _index_prices(session, days)
-    bars, index_open = opening_data(session, stocks, [days[i + 1] for i in positions], tuple(INDEX_BY_MARKET.values()))
+    entry_exit = sorted({days[i + offset] for i in positions for offset in (1, HORIZON)})
+    bars, index_open = opening_data(session, stocks, entry_exit, tuple(INDEX_BY_MARKET.values()))
     rules = [compile_rules(option) for option in options]
     lower_move = min(Decimal(str(rule['min_change_pct'])) for rule in rules)
     groups = {i: [_daily() for _ in options] for i in positions}
-    for daily in groups.values():
-        daily[0]['execution'] = dict.fromkeys(('simulated', 'unavailable', 'locked', 'close_sum', 'open_sum'), 0)
     coverage = {i: {'eligible': 0, 'quoted': 0, 'liquid': 0, 'complete': 0} for i in positions}
 
     for code, stock in stocks.items():
@@ -131,30 +137,25 @@ def sample_signals(session, days, positions, options):
             metrics = _metrics(history, days[window_start:i + 1])
             if metrics is None:
                 continue
+            matches = [j for j, rule in enumerate(rules) if all(_checks(metrics, rule).values())]
+            if not matches:
+                continue
+            entry = days[i + 1]
             end = days[i + HORIZON]
             start_index, end_index = indices.get((code_index, day)), indices.get((code_index, end))
             excess = None
             if prices[i + HORIZON] is not None and start_index and end_index:
                 excess = float((prices[i + HORIZON] / prices[i] - end_index / start_index) * 100)
-            for j, rule in enumerate(rules):
-                if all(_checks(metrics, rule).values()):
-                    row = groups[i][j]
-                    row['picked'] += 1
-                    if excess is not None and isfinite(excess):
-                        row['observed'] += 1
-                        row['sum_excess'] += excess
-                    if j == 0:
-                        entry = days[i + 1]
-                        execution = row['execution']
-                        status, outcome = next_open(bars.get((code, entry)), history.get(entry, (None, None, None)),
-                                                    prices[i], prices[i + HORIZON],
-                                                    index_open.get((code_index, entry)), end_index)
-                        if status == 'simulated' and (excess is None or not isfinite(excess) or not isfinite(outcome)):
-                            status = 'unavailable'
-                        execution[status] += 1
-                        if status == 'simulated':
-                            execution['close_sum'] += excess
-                            execution['open_sum'] += outcome
+            trade = execution_path(bars.get((code, entry)), bars.get((code, end)),
+                                   [history.get(d, (None, None, None)) for d in days[i + 1:i + HORIZON + 1]],
+                                   prices[i], index_open.get((code_index, entry)), end_index)
+            for j in matches:
+                row = groups[i][j]
+                row['picked'] += 1
+                if excess is not None and isfinite(excess):
+                    row['observed'] += 1
+                    row['sum_excess'] += excess
+                record_execution(row['execution'], trade, excess)
 
     valid = {
         i for i, row in coverage.items()
@@ -174,7 +175,7 @@ def calculate(session, *, now=None, calendar=None):
     report = {
         'id': uuid4().hex, 'status': 'coverage_missing', 'generated_at': current.isoformat(),
         'base_id': active['id'], 'base_parameters': active['parameters'],
-        'analysis_date': None, 'horizon': HORIZON, 'training': None,
+        'analysis_date': None, 'horizon': HORIZON, 'basis': 'next_open_net', 'training': None,
         'holdout': None, 'selected': None, 'trials': [],
     }
     cached = read_calendar(today - timedelta(days=120), today)
@@ -241,7 +242,7 @@ def dashboard(session, store=None, now=None):
 
 
 def schedule_adjustment(session, report, *, now=None, calendar=None):
-    if report['status'] != 'recommended':
+    if report['status'] != 'recommended' or report.get('basis') != 'next_open_net':
         return report
     current = utc(now or utc_now()).astimezone(SH)
     if current.date() != datetime.fromisoformat(report['generated_at']).date():

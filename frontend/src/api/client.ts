@@ -698,6 +698,7 @@ export interface StrategyCandidate extends StrategyMetrics {
 }
 
 export interface StrategyDiscovery {
+  snapshot_at?: string
   strategy: string
   rule_version: number
   status: 'ready' | 'calendar_missing' | 'window_missing' | 'session_open' | 'non_trading_day' | 'quotes_missing' | 'history_missing'
@@ -745,6 +746,20 @@ export async function fetchStrategyDiscovery(date: string | undefined, page: num
   return (await api.get('/strategies/volume-price-strength', { params: { date, page, view }, signal })).data
 }
 
+export type ShortArchiveCohort = 'top5' | 'top10' | 'all' | 'index_aligned' | 'index_inactive'
+  | 'index_unknown' | 'peer_confirmed' | 'peer_unconfirmed' | 'peer_unknown'
+export interface ShortArchiveMetrics {
+  total: number; days: number; simulated: number; pending: number; locked: number; exit_locked: number
+  unavailable: number; net_excess_pct: number | null; drawdown_pct: number | null; better_days: number
+}
+export interface ShortArchiveReport {
+  archive_days: number; from: string | null; through: string | null; as_of: string
+  horizon: number; cost_pct: number; groups: Partial<Record<ShortArchiveCohort, ShortArchiveMetrics>>
+}
+export async function fetchShortArchiveOutcomes(date?: string, signal?: AbortSignal): Promise<ShortArchiveReport> {
+  return (await api.get('/strategies/volume-price-strength/archived-outcomes', { params: { date }, timeout: 30000, signal })).data
+}
+
 export async function fetchStrategyDiagnosis(code: string, date?: string, signal?: AbortSignal): Promise<StrategyDiagnosis> {
   return (await api.get('/strategies/volume-price-strength/diagnose', { params: { code, date }, signal })).data
 }
@@ -784,6 +799,10 @@ export interface ValueRepairRow {
   risk_on?: string | null
   financial_failure?: 'profit' | 'cash' | 'debt' | 'earnings_quality' | null
   entered_on: string | null
+  entry_basis?: { date: string; discount: number } | null
+  discount?: number | null
+  ended_on?: string
+  end_reason?: 'completed' | 'interrupted' | 'financial' | 'expired'
   in_value_list: boolean
   risk: 'fundamentals' | 'peer_decline' | null
   evidence: {
@@ -851,7 +870,7 @@ export type ValueStrategySnapshot = {
   page: number
   pages: number
   items: ValueStrategyRow[]
-  repair: { ready: boolean; evaluated: number; pool: number; items: ValueRepairRow[]; policy: ValueRepairPolicy }
+  repair: { ready: boolean; evaluated: number; pool: number; items: ValueRepairRow[]; closed: ValueRepairRow[]; policy: ValueRepairPolicy }
 })
 
 export async function fetchValueStrategy(date: string | undefined, page: number, signal?: AbortSignal): Promise<ValueStrategySnapshot> {
@@ -882,6 +901,8 @@ export interface StrategyRuleVersion {
   evidence: Partial<CalibrationReport> & { restored_version?: number } | null
 }
 export interface CalibrationComparison {
+  baseline_drawdown_pct?: number
+  challenger_drawdown_pct?: number
   days: number
   baseline_samples: number
   challenger_samples: number
@@ -895,8 +916,9 @@ export interface CalibrationTrial {
   training: CalibrationComparison | null
 }
 export interface CalibrationReport {
+  basis?: 'next_open_net'
   execution?: { days: number; picked: number; simulated: number; locked: number; unavailable: number;
-    gross_close_excess_pct: number | null; net_open_excess_pct: number | null; cost_pct: number } | null
+    gross_close_excess_pct: number | null; net_open_excess_pct: number | null; cost_pct: number; exit_locked?: number; drawdown_pct?: number | null } | null
   id: string
   base_parameters: StrategyParameters
   status: 'coverage_missing' | 'index_missing' | 'stale_data' | 'waiting_new_samples' | 'training_weak' | 'validation_missing' | 'validation_weak' | 'recommended'

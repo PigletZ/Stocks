@@ -10,32 +10,41 @@
     </p>
     <p v-if="!ready" role="status">需要 4 个连续交易日的价值快照，才能核对折价与同行走势。</p>
     <p v-else-if="pool && !evaluated" role="status">当前同行或复权数据覆盖不足。</p>
-    <p v-else-if="!items.length" role="status">本日暂无修复提醒。</p>
-    <div v-if="items.length" class="table-wrap">
+    <nav v-if="closed.length" class="repair-filters" aria-label="修复跟踪状态">
+      <button :aria-pressed="!showClosed" @click="switchStatus(false)">跟踪中 {{ items.length }}</button>
+      <button :aria-pressed="showClosed" @click="switchStatus(true)">已结束 {{ closed.length }}</button>
+    </nav>
+    <p v-if="ready && !rows.length" role="status">本日暂无跟踪中的修复提醒。</p>
+    <div v-if="rows.length" class="table-wrap">
       <table>
         <thead>
           <tr><th scope="col">股票</th><th scope="col">修复状态</th><th scope="col">近 3 日迹象</th><th scope="col">依据</th></tr>
         </thead>
         <tbody>
-          <template v-for="row in visible" :key="row.code">
+          <template v-for="row in visible" :key="rowKey(row)">
             <tr>
               <td><router-link :to="{ name: 'stock-detail', params: { code: row.code } }">{{ row.name }}</router-link>
                 <small>{{ row.code }} · {{ row.industry }}<template v-if="!row.in_value_list"> · 已离开价值榜</template></small></td>
-              <td><strong :class="row.status">{{ labels[row.status] }}</strong>
+              <td><strong :class="row.status">{{ row.end_reason ? ending[row.end_reason] : labels[row.status] }}</strong>
+                <small v-if="row.ended_on">结束 {{ row.ended_on }}</small>
                 <small v-if="row.first_signal && row.notify_eligible === false">低于当前提醒门槛</small>
                 <small v-if="row.first_signal">首次 {{ row.first_signal }}<template v-if="row.confirmed_on"> · 确认 {{ row.confirmed_on }}</template></small></td>
-              <td v-if="row.evidence">
-                <strong>相对同行 {{ signed(row.evidence.relative_return * 100, ' 个百分点') }}</strong>
-                <small>折价 {{ discount(row.evidence.discount_before) }} → {{ discount(row.evidence.discount_now) }}</small>
+              <td>
+                <strong v-if="row.evidence">相对同行 {{ signed(row.evidence.relative_return * 100, ' 个百分点') }}</strong>
+                <small v-if="row.entry_basis || row.discount != null">
+                  基准折价 {{ row.entry_basis ? discount(row.entry_basis.discount) : '—' }} · {{ row.ended_on ? '结束' : '当前' }}折价 {{ row.discount != null ? discount(row.discount) : '—' }}
+                </small>
+                <small v-else-if="row.evidence">折价 {{ discount(row.evidence.discount_before) }} → {{ discount(row.evidence.discount_now) }}</small>
+                <small v-else>待核对</small>
               </td>
-              <td v-else>待核对</td>
-              <td><button :aria-expanded="expanded === row.code" @click="expanded = expanded === row.code ? '' : row.code">
-                {{ expanded === row.code ? '收起' : '展开' }}
+              <td><button :aria-expanded="expanded === rowKey(row)" @click="expanded = expanded === rowKey(row) ? '' : rowKey(row)">
+                {{ expanded === rowKey(row) ? '收起' : '展开' }}
               </button></td>
             </tr>
-            <tr v-if="expanded === row.code" class="detail">
+            <tr v-if="expanded === rowKey(row)" class="detail">
               <td colspan="4">
                 <p v-if="row.entered_on">本轮入榜 {{ row.entered_on }}</p>
+                <p v-if="row.entry_basis">折价基准日期 {{ row.entry_basis.date }}</p>
                 <p v-if="row.risk">{{ row.financial_failure ? financialRisks[row.financial_failure] : risks[row.risk] }}</p>
                 <template v-if="row.evidence">
                   <p>复权股价 {{ signed(row.evidence.stock_return * 100, '%') }} · 同行 {{ signed(row.evidence.peer_return * 100, '%') }} · 同行样本 {{ row.evidence.peer_count }} 只</p>
@@ -44,7 +53,7 @@
                   </p>
                   <p>股价对折价收窄的贡献 {{ signed(row.evidence.price_contribution * 100, ' 个百分点') }} · 同行估值 {{ signed(row.evidence.peer_pe_change * 100, '%') }} · 盈利基准 {{ signed(row.evidence.profit_change * 100, '%') }}</p>
                 </template>
-                <ValueEvidenceReview :key="row.code + date" :code="row.code" :date="date" />
+                <ValueEvidenceReview :key="rowKey(row) + date" :code="row.code" :date="row.ended_on || date" />
               </td>
             </tr>
           </template>
@@ -79,6 +88,7 @@
                 {{ studyLabels[group.verdict] }}<template v-if="group.model"> · {{ group.model }}</template>
                 · {{ group.samples }} 条可比 · {{ group.pending }} 条待到期 · {{ group.unavailable }} 条资料不足
                 <template v-if="group.average_excess != null"> · {{ signed(group.average_excess * 100, ' 个百分点') }}</template>
+                <template v-if="group.average_drawdown != null"> · 平均最大回撤 {{ signed(group.average_drawdown * 100, '%') }}</template>
               </p>
             </div>
           </div>
@@ -96,19 +106,23 @@ import { signed } from '../utils/strategyDisplay'
 import ValueEvidenceReview from './ValueEvidenceReview.vue'
 
 const props = defineProps<{ date: string; ready: boolean; evaluated: number; pool: number; items: ValueRepairRow[];
-  policy?: ValueRepairPolicy; selectedCode?: string }>()
+  closed: ValueRepairRow[]; policy?: ValueRepairPolicy; selectedCode?: string }>()
 const labels = { started: '首次信号', confirmed: '修复确认', tracking: '继续跟踪', risk: '口径风险', insufficient: '证据不足' }
 const risks = { fundamentals: '正常化盈利基准下降。', peer_decline: '同期同行估值回落，需要核对折价收窄的来源。' }
 const financialRisks = { profit: '扣非盈利转弱。', cash: '经营现金流覆盖未达标。',
   debt: '负债或权益未达到财务要求。', earnings_quality: '盈利质量未达标。' }
+const ending = { completed: '折价明显收窄', interrupted: '修复中断', financial: '财务依据转弱', expired: '跟踪到期' }
 const order = { confirmed: 0, started: 1, risk: 2, tracking: 3, insufficient: 4 }
 const studyLabels = { support: '支持', caution: '谨慎', uncertain: '证据不足', unreviewed: '未取得审阅' }
 const pageSize = 10
 const page = ref(1)
 const expanded = ref('')
-const pages = computed(() => Math.max(1, Math.ceil(props.items.length / pageSize)))
-const rows = computed(() => [...props.items].sort((left, right) => order[left.status] - order[right.status]
-  || (right.evidence?.relative_return ?? 0) - (left.evidence?.relative_return ?? 0)))
+const showClosed = ref(false)
+const rows = computed(() => showClosed.value
+  ? [...props.closed].sort((left, right) => (right.ended_on || '').localeCompare(left.ended_on || ''))
+  : [...props.items].sort((left, right) => order[left.status] - order[right.status]
+    || (right.evidence?.relative_return ?? 0) - (left.evidence?.relative_return ?? 0)))
+const pages = computed(() => Math.max(1, Math.ceil(rows.value.length / pageSize)))
 const visible = computed(() => rows.value.slice((page.value - 1) * pageSize, page.value * pageSize))
 const triggered = computed(() => props.items.filter(row => row.first_signal === props.date).length)
 const outcomes = ref<ValueRepairOutcome[] | null>(null)
@@ -121,6 +135,7 @@ const loader = createLatestLoader<ValueRepairOutcome[]>({
 })
 
 function discount(value: number) { return `${(value * 100).toFixed(1)}%` }
+function rowKey(row: ValueRepairRow) { return `${row.code}|${row.first_signal || ''}` }
 
 function loadOutcomes(event: Event) {
   if (!(event.currentTarget as HTMLDetailsElement).open || outcomes.value) return
@@ -132,15 +147,25 @@ function turnPage(offset: number) {
   page.value += offset
   expanded.value = ''
 }
+function switchStatus(closed: boolean) {
+  showClosed.value = closed
+  page.value = 1
+  expanded.value = ''
+}
 
-watch([rows, () => props.selectedCode], () => {
-  const index = rows.value.findIndex(row => row.code === props.selectedCode)
-  if (index < 0) {
-    page.value = Math.min(page.value, pages.value)
-    return
+watch([() => props.items, () => props.closed, () => props.selectedCode], () => {
+  if (props.selectedCode) {
+    const active = props.items.find(row => row.code === props.selectedCode)
+    const closed = props.closed.find(row => row.code === props.selectedCode)
+    if (active || closed) {
+      showClosed.value = !active
+      const index = rows.value.findIndex(row => row.code === props.selectedCode)
+      page.value = Math.floor(index / pageSize) + 1
+      expanded.value = rowKey(rows.value[index])
+      return
+    }
   }
-  page.value = Math.floor(index / pageSize) + 1
-  expanded.value = rows.value[index].code
+  page.value = Math.min(page.value, pages.value)
 }, { immediate: true })
 onUnmounted(loader.dispose)
 </script>
@@ -164,6 +189,8 @@ a:hover { text-decoration: underline; }
 button { background: #132036; border: 1px solid #405471; border-radius: 6px; padding: 5px 8px; color: #e4ebf6; font: inherit; cursor: pointer; white-space: nowrap; }
 button:disabled { opacity: .55; cursor: default; }
 nav { justify-content: center; }
+.repair-filters { justify-content: flex-start; margin-top: 10px; }
+.repair-filters button[aria-pressed=true] { background: #244366; }
 .outcomes { margin-top: 12px; font-size: 13px; }
 summary { cursor: pointer; }
 .outcome-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(205px, 1fr)); gap: 10px; }

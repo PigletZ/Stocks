@@ -22,6 +22,7 @@
 
     <StrategyDiagnosis :date="selectedDate ?? data?.date ?? undefined" />
     <StrategyCalibration />
+    <ShortStrategyOutcomes :date="selectedDate" />
     <p v-if="error" class="state error" role="alert">{{ error }}</p>
     <p v-else-if="loading" class="state" role="status">正在核对日线与复权因子…</p>
     <template v-else-if="data">
@@ -29,7 +30,7 @@
         <div class="headline">
           <span>正式候选</span>
           <strong>{{ data.counts?.candidate ?? '—' }} <small v-if="data.counts">只</small></strong>
-          <span>行情 {{ data.date || '待确认' }} · 规则 v{{ data.rule_version }}</span>
+          <span>行情 {{ data.date || '待确认' }} · 规则 v{{ data.rule_version }}<template v-if="data.snapshot_at"> · 已冻结榜单</template></span>
         </div>
         <div v-if="data.coverage" class="coverage">
           <div>
@@ -187,6 +188,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { addToWatchlist, fetchStrategyDiscovery, type StrategyCandidate, type StrategyDiscovery, type StrategyPeerBoard, type StrategyView } from '../api/client'
 import StrategyDiagnosis from '../components/StrategyDiagnosis.vue'
 import StrategyCalibration from '../components/StrategyCalibration.vue'
+import ShortStrategyOutcomes from '../components/ShortStrategyOutcomes.vue'
 import ValueStrategyPanel from '../components/ValueStrategyPanel.vue'
 import { createLatestLoader } from '../utils/latestLoader'
 import { signed, strategyViewLabels, yuan } from '../utils/strategyDisplay'

@@ -17,8 +17,10 @@ with patch.dict(os.environ, {
     from app.services.strategy_rules import DEFAULT_RULES, as_of, install_history, parameters, timeline, version_view
 
 
-def observation(excess, count=8):
-    return {'picked': count, 'observed': count, 'sum_excess': count * excess}
+def observation(excess, count=8, drawdown=-1):
+    execution = calibration.empty_execution()
+    execution.update(simulated=count, open_sum=count * excess, drawdown_sum=count * drawdown)
+    return {'picked': count, 'observed': count, 'sum_excess': 25 * count, 'execution': execution}
 
 
 class StrategyCalibrationTests(unittest.TestCase):
@@ -44,12 +46,14 @@ class StrategyCalibrationTests(unittest.TestCase):
         holdout = [[observation(0), observation(-.3), observation(1)]] * 5
         selected, _, status = calibration.evaluate_options(training, holdout, self.options[:3])
         self.assertEqual(selected['parameters'], self.options[1])
-        self.assertEqual(status, 'validation_weak')
+        self.assertEqual(status, 'observing_negative')
         self.assertEqual(selected['validation']['improvement_pct'], -.3)
         self.assertEqual(calibration.evaluate_options(training, holdout[:4], self.options[:3])[2], 'validation_missing')
         self.assertEqual(calibration.evaluate_options(training[:6], holdout, self.options[:3])[2], 'training_weak')
         held_up = [[observation(0), observation(.4), observation(1)]] * 5
         self.assertEqual(calibration.evaluate_options(training, held_up, self.options[:3])[2], 'recommended')
+        riskier = [[observation(0), observation(.4, drawdown=-2.1), observation(1)]] * 5
+        self.assertEqual(calibration.evaluate_options(training, riskier, self.options[:3])[2], 'validation_weak')
 
     def test_price_and_index_outcome_keep_the_fixed_three_session_horizon(self):
         days = self.days[:41]
@@ -133,7 +137,7 @@ class StrategyCalibrationTests(unittest.TestCase):
             self.session.add(StockAdjustmentFactor(stock_code='600186', trade_date=day, factor='1'))
         self.session.commit()
         began = datetime.combine(signal, datetime.min.time(), tzinfo=timezone.utc)
-        report = {'base_id': 0, 'status': 'recommended', 'generated_at': began.isoformat(),
+        report = {'base_id': 0, 'status': 'recommended', 'basis': 'next_open_net', 'generated_at': began.isoformat(),
                   'selected': {'parameters': self.options[1]}, 'holdout': {'end': str(days[15])}}
         calibration.schedule_adjustment(self.session, report, now=began, calendar=self.calendar)
         after_close = datetime.combine(following, datetime.min.time(), tzinfo=timezone.utc) + timedelta(hours=8)

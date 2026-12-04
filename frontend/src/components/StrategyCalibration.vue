@@ -18,7 +18,7 @@
       </section>
       <template v-if="data.report">
         <p class="outcome"><strong>{{ data.report.scheduled_version ? `已记录自动调整 v${data.report.scheduled_version}` : statuses[data.report.status] }}</strong>
-          <small v-if="data.report.analysis_date"> 数据截至 {{ data.report.analysis_date }} · {{ data.report.horizon }} 日相对指数表现</small>
+          <small v-if="data.report.analysis_date"> 数据截至 {{ data.report.analysis_date }} · {{ data.report.basis === 'next_open_net' ? '次日开盘扣费' : '信号日收盘' }} · {{ data.report.horizon }} 日相对指数表现</small>
         </p>
         <p v-if="data.report.used_until">等待完整的 5 个新验证日。上次调整使用的验证样本截至 {{ data.report.used_until }}。</p>
         <div class="periods">
@@ -28,7 +28,7 @@
         <section v-if="data.report.execution" class="execution">
           <strong>同一批候选的次日开盘模拟</strong>
           <p>可比 {{ data.report.execution.simulated }}/{{ data.report.execution.picked }} 条 · 费用假设双边合计 {{ data.report.execution.cost_pct }}%。
-            一字上涨 {{ data.report.execution.locked }} 条 · 资料不足 {{ data.report.execution.unavailable }} 条。</p>
+            买入受限 {{ data.report.execution.locked }} 条 · 卖出受限 {{ data.report.execution.exit_locked ?? 0 }} 条 · 资料不足 {{ data.report.execution.unavailable }} 条。</p>
           <p v-if="data.report.execution.net_open_excess_pct != null && data.report.execution.gross_close_excess_pct != null">
             信号日收盘起算 {{ signed(data.report.execution.gross_close_excess_pct, ' 个百分点') }}，
             次日开盘扣费后 {{ signed(data.report.execution.net_open_excess_pct, ' 个百分点') }} ·
@@ -41,6 +41,10 @@
             验证期提升 {{ signed(data.report.selected.validation.improvement_pct, ' 个百分点') }}，
             {{ data.report.selected.validation.better_days }}/{{ data.report.selected.validation.days }} 日优于现行规则。
             原规则 {{ data.report.selected.validation.baseline_samples }} 个样本，备选 {{ data.report.selected.validation.challenger_samples }} 个。
+          </p>
+          <p v-if="data.report.selected.validation?.challenger_drawdown_pct != null">
+            平均最大回撤 {{ signed(data.report.selected.validation.baseline_drawdown_pct ?? null, '%') }}
+            → {{ signed(data.report.selected.validation.challenger_drawdown_pct, '%') }}。
           </p>
           <p v-if="data.report.schedule_issue">{{ data.report.schedule_issue }}</p>
         </div>
@@ -98,6 +102,7 @@ const statuses = {
   training_weak: '训练样本未支持调整',
   validation_missing: '较晚样本暂不足以验证调整',
   validation_weak: '建议未通过较晚样本验证',
+  observing_negative: '两套规则验证期均未跑赢指数，继续观察',
   recommended: '有一项建议通过验证',
 }
 const actions = { baseline: '初始版本', adopt: '自动调整', rollback: '回退' }

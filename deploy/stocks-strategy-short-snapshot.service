@@ -1,0 +1,10 @@
+[Unit]
+Description=Archive the verified Stocks short strategy ranking
+After=stocks.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/kimi/projects/Stocks/backend
+ExecStart=/kimi/projects/Stocks/backend/venv/bin/python scripts/archive_strategy_short.py
+UMask=0077
+TimeoutStartSec=150

@@ -41,7 +41,8 @@ def snapshot_for(session, day):
 
 def advice_context(snapshot, code):
     company = next((row for row in snapshot['items'] if row['code'] == code), None)
-    repair = next((row for row in snapshot.get('repair', {}).get('items', []) if row['code'] == code), None)
+    timeline = snapshot.get('repair', {})
+    repair = next((row for row in [*timeline.get('items', []), *timeline.get('closed', [])] if row['code'] == code), None)
     source = company or repair
     if source is None:
         return None
@@ -54,7 +55,8 @@ def advice_context(snapshot, code):
          'tracking_ready': snapshot.get('repair', {}).get('ready', False),
          'first_signal': repair['first_signal'] if repair else None,
          'confirmed_on': repair['confirmed_on'] if repair else None, 'risk': repair['risk'] if repair else None,
-         'financial_failure': repair.get('financial_failure') if repair else None},
+         'financial_failure': repair.get('financial_failure') if repair else None,
+         'end_reason': repair.get('end_reason') if repair else None},
     ]
     if repair and repair['evidence']:
         facts.append({'id': 'price_and_peers', **repair['evidence']})

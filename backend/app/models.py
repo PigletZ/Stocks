@@ -268,6 +268,15 @@ class StrategyValueSnapshot(SQLModel, table=True):
     payload_json: str
 
 
+class StrategyShortSnapshot(SQLModel, table=True):
+    """First complete post-close ranking published for a confirmed trading day."""
+    __tablename__ = 'strategy_short_snapshot'
+
+    trade_date: date = Field(primary_key=True)
+    captured_at: datetime = Field(default_factory=datetime.utcnow)
+    payload_json: str
+
+
 class StrategyValueAdvice(SQLModel, table=True):
     """Cached, dated model advice tied to an exact set of value evidence."""
     __tablename__ = 'strategy_value_advice'

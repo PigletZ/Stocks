@@ -1,0 +1,11 @@
+[Unit]
+Description=Archive Stocks short strategy rankings after market data sync
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 17:30:00 Asia/Shanghai
+OnCalendar=Mon..Fri *-*-* 20:30:00 Asia/Shanghai
+OnCalendar=Mon..Fri *-*-* 22:15:00 Asia/Shanghai
+Persistent=false
+
+[Install]
+WantedBy=timers.target

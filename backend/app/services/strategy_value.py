@@ -259,7 +259,7 @@ def save_snapshot(session, sessions, *, recovered=False):
     now = timestamp.replace(tzinfo=None)
     if not recovered:
         repair['study_codes'] = study_plan(day, repair)
-        if any(row['first_signal'] for row in repair['items']):
+        if any(row['first_signal'] for row in repair['items']) or repair.get('closed'):
             save_value_reminders(session, day, repair, timestamp)
     payload = json.dumps(result, ensure_ascii=False, allow_nan=False)
     save = insert(StrategyValueSnapshot).values(trade_date=day, generated_at=now, payload_json=payload)
@@ -335,9 +335,14 @@ def read_value_snapshot(session, target, page):
     coverage.pop('signal_covered', None)
     basis = {key: snapshot[key] for key in ('date', 'report_period', 'annual_periods', 'rules')}
     repair = snapshot.get('repair', {'ready': False, 'items': []})
+    redacted = {
+        key: [{field: value for field, value in item.items()
+               if field not in ('control', 'confirmation_control', 'hit', 'stalled_days')}
+              for item in repair.get(key, [])]
+        for key in ('items', 'closed')
+    }
     return {**context, **basis, 'coverage': coverage, 'status': 'ready', 'generated_at': utc(row.generated_at).isoformat(),
             'total': total, 'page': page, 'pages': pages, 'recovered': snapshot.get('recovered', False),
             'repair': {'ready': repair['ready'], 'evaluated': repair.get('evaluated', 0), 'pool': repair.get('pool', 0),
-                       'items': [{key: value for key, value in item.items() if key not in ('control', 'confirmation_control', 'hit')}
-                                 for item in repair['items']], 'policy': policy_status(session, day)},
+                       **redacted, 'policy': policy_status(session, day)},
             'items': [{'rank': i, **item} for i, item in enumerate(visible, begin + 1)]}
