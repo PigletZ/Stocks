@@ -19,10 +19,11 @@ def value_watch(
     target: Optional[date] = Query(None, alias='date'),
     page: int = Query(1, ge=1),
     mode: Literal['value', 'combined'] = 'value',
-    order: Literal['value', 'signal'] = 'signal',
     session: Session = Depends(get_session),
 ):
-    return read_value_snapshot(session, target, mode, order, page)
+    if mode == 'combined':
+        raise HTTPException(410, '联合榜已下线，请改用价值观察或短线量价转强')
+    return read_value_snapshot(session, target, page)
 
 
 @router.get('/volume-price-strength')

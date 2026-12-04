@@ -2,8 +2,8 @@
   <section class="value-strategy">
     <header class="heading">
       <div>
-        <h1>{{ combined ? '价值＋量价' : '价值观察' }}</h1>
-        <p>{{ combined ? '价值候选中的正式转强、临界观察、近期守位及高位延续' : '先核对盈利和现金流，再看相对同行的价格' }}</p>
+        <h1>价值观察</h1>
+        <p>先核对盈利和现金流，再看相对同行的价格</p>
       </div>
       <div class="controls">
         <label for="value-date">收盘快照</label>
@@ -25,27 +25,17 @@
     </p>
     <template v-else-if="current">
       <div class="overview panel">
-        <div><strong>{{ current.total }}</strong><span>{{ combined ? '只价值候选有短线状态' : '只价值候选' }}</span></div>
+        <div><strong>{{ current.total }}</strong><span>只价值候选</span></div>
         <div><strong>{{ current.date }}</strong><span>收盘行情</span></div>
         <div><strong>{{ current.report_period }}</strong><span>财务报告期</span></div>
-        <div v-if="combined"><strong>{{ current.coverage.signal_covered }}/{{ current.coverage.qualified }}</strong><span>可核对短线条件</span></div>
-        <div v-else><strong>{{ current.coverage.quoted }}/{{ current.coverage.universe }}</strong><span>有成交且滚动市盈率为正</span></div>
+        <div><strong>{{ current.coverage.quoted }}/{{ current.coverage.universe }}</strong><span>有成交且滚动市盈率为正</span></div>
       </div>
       <section class="panel results">
-        <div v-if="combined" class="controls signal-summary">
-          <span v-for="state in signalStates" :key="state">{{ signalLabels[state] }} <b>{{ current.counts[state] ?? 0 }}</b></span>
-          <label for="value-order">排序</label>
-          <select id="value-order" v-model="order">
-            <option value="signal">信号优先</option>
-            <option value="value">估值优先</option>
-          </select>
-        </div>
-        <p v-if="!current.items.length" role="status">{{ combined ? '这期暂无带短线信号的价值候选。' : '这期暂无通过财务和估值筛选的股票。' }}</p>
+        <p v-if="!current.items.length" role="status">这期暂无通过财务和估值筛选的股票。</p>
         <div v-else class="table-wrap">
           <table>
             <thead>
-              <tr><th scope="col">股票</th><th scope="col">正常化市盈率</th><th scope="col">现金流与风险</th>
-                <th v-if="combined" scope="col">短线信号</th><th scope="col">依据</th></tr>
+              <tr><th scope="col">股票</th><th scope="col">正常化市盈率</th><th scope="col">现金流与风险</th><th scope="col">依据</th></tr>
             </thead>
             <tbody>
               <template v-for="item in current.items" :key="item.code">
@@ -55,16 +45,11 @@
                   <td><strong>{{ item.normalized_pe.toFixed(2) }} 倍</strong>
                     <small>同行 {{ item.peer_pe.toFixed(2) }} 倍 · 低 {{ percentage(item.discount) }}</small></td>
                   <td><strong>覆盖 {{ item.cash_coverage.toFixed(2) }} 倍</strong><small>{{ riskText(item) }}</small></td>
-                  <td v-if="combined && item.momentum">
-                    <strong :class="{ formal: item.momentum.state === 'candidate' }">{{ signalLabels[item.momentum.state] }}</strong>
-                    <small>{{ item.momentum.date }} 触发 · 收盘 {{ signed(item.momentum.day_change, '%') }} · {{ item.momentum.amount_multiple.toFixed(2) }} 倍</small>
-                    <small v-if="item.momentum.index_status === 'aligned'" class="formal">指数共振</small>
-                  </td>
                   <td><button :aria-expanded="expanded === item.code" @click="expanded = expanded === item.code ? '' : item.code">
                     {{ expanded === item.code ? '收起' : '展开' }}</button></td>
                 </tr>
                 <tr v-if="expanded === item.code" class="evidence">
-                  <td :colspan="combined ? 5 : 4">
+                  <td colspan="4">
                     <div class="evidence-grid">
                       <div><strong>盈利基准</strong><p v-for="(profit, index) in item.annual_adjusted" :key="index">
                         {{ current.annual_periods[index].slice(0, 4) }} 年扣非 {{ yuan(profit) }}元</p>
@@ -76,11 +61,6 @@
                         <p v-if="item.capex_ttm != null">同期资本开支 {{ yuan(item.capex_ttm) }}元</p>
                         <p>报告期资产负债率 {{ percentage(item.debt_ratio) }} · 最新数据公告 {{ item.announced_on }}</p>
                         <p>投资、估值变动与处置正收益占税前利润 {{ percentage(item.other_profit_ratio) }}</p>
-                      </div>
-                      <div v-if="item.momentum"><strong>量价依据</strong>
-                        <p>{{ item.momentum.date }} · {{ signalLabels[item.momentum.state] }}</p>
-                        <p>参考突破位 {{ item.momentum.breakout_level.toFixed(2) }} 元 · 距前 20 日均价 {{ signed(item.momentum.distance, '%') }}</p>
-                        <p>当日成交额为前 10 日中位数的 {{ item.momentum.amount_multiple.toFixed(2) }} 倍</p>
                       </div>
                     </div>
                     <router-link :to="{ path: '/financial', query: { codes: item.code, basis: 'cumulative' } }">查看财务分析</router-link>
@@ -103,9 +83,8 @@
           <li>三个完整年报的扣非利润、经营现金流均为正。近 12 个月经营现金流覆盖扣非至少 {{ percentage(current.rules.min_cash_coverage) }}，资产负债率至多 {{ percentage(current.rules.max_debt_ratio) }}。</li>
           <li>近 12 个月扣非利润至少为归母净利润的 {{ percentage(current.rules.min_adjusted_profit_ratio) }}。投资、估值变动和资产处置正收益合计至多为税前利润的 {{ percentage(current.rules.max_investment_ratio) }}。</li>
           <li>正常化市盈率＝当日总市值 ÷ 盈利基准。同行至少 {{ current.rules.min_peer_count }} 家，按同口径计算，相对同行中位数至少低 {{ percentage(current.rules.min_discount) }}。</li>
-          <li>近 {{ current.signal_days.length }} 个交易日按各日生效的短线规则核对。近期守位要求收盘仍在原突破位上方，且处于当日规则的均价范围内。</li>
         </ul>
-        <p>可估值 {{ current.coverage.normalized }} 只 · 价值规则 v{{ current.rules.version }} · 收盘短线规则 v{{ current.signal_rule_version }}</p>
+        <p>可估值 {{ current.coverage.normalized }} 只 · 价值规则 v{{ current.rules.version }}</p>
         <p>生成于 {{ formatTime(current.generated_at) }}，财报和行情以该日快照记录为准。</p>
       </details>
     </template>
@@ -115,23 +94,18 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { fetchValueStrategy, type ValueSignal, type ValueStrategyMode, type ValueStrategyRow, type ValueStrategySnapshot } from '../api/client'
+import { fetchValueStrategy, type ValueStrategyRow, type ValueStrategySnapshot } from '../api/client'
 import { createLatestLoader } from '../utils/latestLoader'
 import { signed, yuan } from '../utils/strategyDisplay'
 
-const props = defineProps<{ mode: ValueStrategyMode }>()
 const route = useRoute()
 const router = useRouter()
-const combined = computed(() => props.mode === 'combined')
 const selectedDate = computed(() => typeof route.query.value_date === 'string' ? route.query.value_date : undefined)
 const data = ref<ValueStrategySnapshot | null>(null)
 const current = computed(() => data.value?.status === 'ready' ? data.value : null)
-const order = ref<'value' | 'signal'>('signal')
 const loading = ref(false)
 const error = ref('')
 const expanded = ref('')
-const signalLabels = { candidate: '当日正式', near: '临界观察', recent_holding: '近期守位', extended: '高位延续' }
-const signalStates = Object.keys(signalLabels) as ValueSignal[]
 
 function percentage(value: number) {
   return `${(value * 100).toFixed(0)}%`
@@ -157,7 +131,7 @@ const loader = createLatestLoader<ValueStrategySnapshot>({
 function load(page = 1) {
   error.value = ''
   expanded.value = ''
-  return loader.load(signal => fetchValueStrategy(props.mode, order.value, selectedDate.value, page, signal))
+  return loader.load(signal => fetchValueStrategy(selectedDate.value, page, signal))
 }
 
 function setDate(date: string | undefined) {
@@ -168,7 +142,7 @@ function changeDate(event: Event) {
   setDate((event.target as HTMLSelectElement).value || undefined)
 }
 
-watch([() => props.mode, selectedDate, order], () => load(), { immediate: true })
+watch(selectedDate, () => load(), { immediate: true })
 onUnmounted(loader.dispose)
 </script>
 
@@ -180,6 +154,7 @@ p, li { font-size: 13px; line-height: 1.6; color: #a9bad1; }
 .heading p { margin: 0; }
 .controls { font-size: 12px; }
 select, button { background: #132036; border: 1px solid #405471; border-radius: 6px; padding: 7px 9px; color: #e4ebf6; font: inherit; cursor: pointer; }
+button { white-space: nowrap; }
 button:disabled { opacity: .5; cursor: default; }
 a { color: #a9d1ff; text-decoration: none; }
 a:hover { text-decoration: underline; }
@@ -194,9 +169,6 @@ table { width: 100%; border-collapse: collapse; font-size: 13px; }
 th, td { padding: 10px 9px; text-align: left; border-bottom: 1px solid #2d405a; }
 td small { display: block; }
 td strong { color: #e8f0fa; }
-.formal { color: #b2eadb; }
-.signal-summary { margin-bottom: 10px; }
-.signal-summary span { background: #15263c; border-radius: 5px; padding: 5px 7px; }
 .evidence td { background: #101a2a; }
 .evidence-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr)); gap: 12px; margin-bottom: 10px; }
 .evidence p { margin: 3px 0; }

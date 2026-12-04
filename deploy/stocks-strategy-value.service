@@ -1,5 +1,5 @@
 [Unit]
-Description=Generate Stocks value and momentum watch lists
+Description=Generate Stocks value observations
 After=stocks.service
 
 [Service]

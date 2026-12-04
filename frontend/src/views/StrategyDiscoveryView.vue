@@ -177,7 +177,7 @@
       </details>
     </template>
     </template>
-    <ValueStrategyPanel v-else :mode="tab" />
+    <ValueStrategyPanel v-else />
   </main>
 </template>
 
@@ -194,10 +194,10 @@ import { signed, strategyViewLabels, yuan } from '../utils/strategyDisplay'
 const route = useRoute()
 const router = useRouter()
 const tabs = [
-  { id: 'short', title: '短线量价转强' }, { id: 'value', title: '价值观察' }, { id: 'combined', title: '价值＋量价' },
+  { id: 'short', title: '短线量价转强' }, { id: 'value', title: '价值观察' },
 ] as const
 type StrategyTab = typeof tabs[number]['id']
-const tab = computed<StrategyTab>(() => route.query.tab === 'value' || route.query.tab === 'combined' ? route.query.tab : 'short')
+const tab = computed<StrategyTab>(() => route.query.tab === 'value' || route.query.tab === 'combined' ? 'value' : 'short')
 const selectedDate = computed(() => typeof route.query.date === 'string' ? route.query.date : undefined)
 const views: StrategyView[] = ['candidate', 'near', 'extended']
 const view = computed<StrategyView>(() => route.query.view === 'near' || route.query.view === 'extended' ? route.query.view : 'candidate')
@@ -307,6 +307,9 @@ async function add(item: StrategyCandidate) {
 }
 
 watch([tab, selectedDate, view], () => tab.value === 'short' ? load() : loader.cancel(), { immediate: true })
+watch(() => route.query.tab, current => {
+  if (current === 'combined') router.replace({ query: { ...route.query, tab: 'value' } })
+}, { immediate: true })
 onUnmounted(() => { disposed = true; loader.dispose() })
 </script>
 

@@ -169,7 +169,7 @@ def _peer_evidence(session, industries, window, market_context):
     return {industry: list(boards.values()) for industry, boards in groups.items()}
 
 
-def _selection(session, target, now, calendar):
+def _selection(session, target, now, calendar, *, history_days=RULES['history_days']):
     local = utc(now or utc_now()).astimezone(SH)
     today = local.date()
     if target and (target > today or target < date(2000, 1, 1)):
@@ -204,7 +204,7 @@ def _selection(session, target, now, calendar):
     selected = target or available or closed[-1]
     result['date'] = str(selected)
     sessions = [day for day in closed if day <= selected]
-    result['status'] = 'ready' if len(sessions) > RULES['history_days'] else 'window_missing'
+    result['status'] = 'ready' if len(sessions) > history_days else 'window_missing'
     return result, sessions
 
 

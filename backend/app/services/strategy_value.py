@@ -1,4 +1,4 @@
-"""Generate value and value/momentum lists using the same closed-session snapshot."""
+"""Generate value observations from company fundamentals and closing valuation data."""
 import json
 from collections import Counter, defaultdict
 from datetime import date, timedelta
@@ -16,7 +16,6 @@ from .job_monitor import record_progress, tracked_job
 from .review_records import chunks
 from .runtime_state import RuntimeStore, utc_now
 from .strategy_discovery import PAGE_SIZE, _industry, _selection, _universe
-from .strategy_value_momentum import SIGNAL_ORDER, value_signals
 from .tushare_client import TushareClient
 
 
@@ -211,7 +210,7 @@ def rank_value(quotes, adjusted, period, income, cash, balance, eligible):
 
 @tracked_job('strategy-value')
 def generate_value_snapshot(session, *, refresh=False):
-    selected, sessions = _selection(session, None, None, None)
+    selected, sessions = _selection(session, None, None, None, history_days=0)
     if selected['status'] != 'ready' or selected['date'] != selected['latest_closed']:
         raise ValueError('最近交易日的官方日历或收盘行情尚未齐备')
     day = sessions[-1]
@@ -226,15 +225,10 @@ def generate_value_snapshot(session, *, refresh=False):
     source = TushareClient(settings.tushare_token)
     adjusted = pull_adjusted_profits(source, required_periods(period), day, quotes)
     items, rejected, priced = rank_value(quotes, adjusted, period, income, cash, balance, set(eligible))
-    signals, rule_version, signal_days, signal_covered = value_signals(session, items, sessions)
-    for row in items:
-        row['momentum'] = signals.get(row['code'])
-    counts = Counter(signal['state'] for signal in signals.values())
     result = {'date': str(day), 'report_period': str(period), 'annual_periods': [str(p) for p in annual_periods(period)],
-              'rules': RULES, 'signal_rule_version': rule_version, 'signal_days': signal_days,
-              'counts': dict(counts), 'coverage': {'universe': universe, 'market_quoted': market_quoted,
-                                                   'quoted': len(quotes), 'normalized': priced, 'qualified': len(items),
-                                                   'signal_covered': signal_covered, 'rejected': rejected}, 'items': items}
+              'rules': RULES, 'coverage': {'universe': universe, 'market_quoted': market_quoted,
+                                          'quoted': len(quotes), 'normalized': priced, 'qualified': len(items),
+                                          'rejected': rejected}, 'items': items}
     now = utc_now().replace(tzinfo=None)
     payload = json.dumps(result, ensure_ascii=False, allow_nan=False)
     save = insert(StrategyValueSnapshot).values(trade_date=day, generated_at=now, payload_json=payload)
@@ -244,7 +238,7 @@ def generate_value_snapshot(session, *, refresh=False):
     return result
 
 
-def read_value_snapshot(session, target, mode, order, page):
+def read_value_snapshot(session, target, page):
     dates = session.exec(select(StrategyValueSnapshot.trade_date).order_by(StrategyValueSnapshot.trade_date.desc()).limit(90)).all()
     run = RuntimeStore().read('job-strategy-value') or {}
     context = {'dates': [str(p) for p in dates], 'update_failed': run.get('status') == 'error'}
@@ -253,15 +247,18 @@ def read_value_snapshot(session, target, mode, order, page):
     if row is None:
         return {**context, 'status': 'snapshot_missing', 'date': str(day) if day else None}
     snapshot = json.loads(row.payload_json)
-    items = snapshot.pop('items')
-    if mode == 'combined':
-        items = [item for item in items if item['momentum']]
-        if order == 'signal':
-            items.sort(key=lambda item: (SIGNAL_ORDER[item['momentum']['state']], item['value_rank']))
+    items = snapshot['items']
     total = len(items)
     pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
     page = min(page, pages)
     begin = (page - 1) * PAGE_SIZE
-    return {**context, **snapshot, 'status': 'ready', 'generated_at': utc(row.generated_at).isoformat(),
+    visible = items[begin:begin + PAGE_SIZE]
+    # Old snapshots also contain the joint strategy results. Keep the original archive on disk.
+    for item in visible:
+        item.pop('momentum', None)
+    coverage = snapshot['coverage']
+    coverage.pop('signal_covered', None)
+    basis = {key: snapshot[key] for key in ('date', 'report_period', 'annual_periods', 'rules')}
+    return {**context, **basis, 'coverage': coverage, 'status': 'ready', 'generated_at': utc(row.generated_at).isoformat(),
             'total': total, 'page': page, 'pages': pages,
-            'items': [{'rank': i, **item} for i, item in enumerate(items[begin:begin + PAGE_SIZE], begin + 1)]}
+            'items': [{'rank': i, **item} for i, item in enumerate(visible, begin + 1)]}

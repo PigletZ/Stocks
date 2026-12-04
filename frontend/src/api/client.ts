@@ -749,8 +749,6 @@ export async function fetchStrategyDiagnosis(code: string, date?: string, signal
   return (await api.get('/strategies/volume-price-strength/diagnose', { params: { code, date }, signal })).data
 }
 
-export type ValueStrategyMode = 'value' | 'combined'
-export type ValueSignal = 'candidate' | 'near' | 'recent_holding' | 'extended'
 export interface ValueStrategyRow {
   rank: number
   value_rank: number
@@ -774,15 +772,6 @@ export interface ValueStrategyRow {
   other_profit_ratio: number
   adjusted_yoy: number | null
   announced_on: string
-  momentum: {
-    state: ValueSignal
-    date: string
-    day_change: number
-    amount_multiple: number
-    breakout_level: number
-    distance: number
-    index_status: StrategyIndexConfirmation['status']
-  } | null
 }
 export type ValueStrategySnapshot = {
   date: string | null
@@ -793,20 +782,16 @@ export type ValueStrategySnapshot = {
   report_period: string
   annual_periods: string[]
   generated_at: string
-  signal_rule_version: number
-  signal_days: string[]
   rules: { version: number; min_peer_count: number; min_discount: number; min_cash_coverage: number; max_debt_ratio: number; min_adjusted_profit_ratio: number; max_investment_ratio: number }
-  counts: Partial<Record<ValueSignal, number>>
-  coverage: { universe: number; market_quoted: number; quoted: number; normalized: number; qualified: number; signal_covered: number }
+  coverage: { universe: number; market_quoted: number; quoted: number; normalized: number; qualified: number }
   total: number
   page: number
   pages: number
   items: ValueStrategyRow[]
 })
 
-export async function fetchValueStrategy(mode: ValueStrategyMode, order: 'value' | 'signal', date: string | undefined,
-  page: number, signal?: AbortSignal): Promise<ValueStrategySnapshot> {
-  const { data } = await api.get('/strategies/value-watch', { params: { mode, order, date, page }, signal })
+export async function fetchValueStrategy(date: string | undefined, page: number, signal?: AbortSignal): Promise<ValueStrategySnapshot> {
+  const { data } = await api.get('/strategies/value-watch', { params: { date, page }, signal })
   return data
 }
 
