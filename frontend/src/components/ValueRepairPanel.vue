@@ -1,0 +1,136 @@
+<template>
+  <section class="repair-panel" aria-labelledby="value-repair-title">
+    <div class="heading">
+      <h2 id="value-repair-title">估值修复跟踪</h2>
+      <span v-if="ready">{{ triggered }} 只首次触发 · {{ evaluated }}/{{ pool }} 只有可比证据</span>
+    </div>
+    <p v-if="!ready" role="status">需要 4 个连续交易日的价值快照，才能核对折价与同行走势。</p>
+    <p v-else-if="pool && !evaluated" role="status">当前同行或复权数据覆盖不足。</p>
+    <p v-else-if="!items.length" role="status">本日暂无修复提醒。</p>
+    <div v-if="items.length" class="table-wrap">
+      <table>
+        <thead>
+          <tr><th scope="col">股票</th><th scope="col">修复状态</th><th scope="col">近 3 日迹象</th><th scope="col">依据</th></tr>
+        </thead>
+        <tbody>
+          <template v-for="row in visible" :key="row.code">
+            <tr>
+              <td><router-link :to="{ name: 'stock-detail', params: { code: row.code } }">{{ row.name }}</router-link>
+                <small>{{ row.code }} · {{ row.industry }}<template v-if="!row.in_value_list"> · 已离开价值榜</template></small></td>
+              <td><strong :class="row.status">{{ labels[row.status] }}</strong>
+                <small v-if="row.first_signal">首次 {{ row.first_signal }}<template v-if="row.confirmed_on"> · 确认 {{ row.confirmed_on }}</template></small></td>
+              <td v-if="row.evidence">
+                <strong>相对同行 {{ signed(row.evidence.relative_return * 100, ' 个百分点') }}</strong>
+                <small>折价 {{ discount(row.evidence.discount_before) }} → {{ discount(row.evidence.discount_now) }}</small>
+              </td>
+              <td v-else>待核对</td>
+              <td><button :aria-expanded="expanded === row.code" @click="expanded = expanded === row.code ? '' : row.code">
+                {{ expanded === row.code ? '收起' : '展开' }}
+              </button></td>
+            </tr>
+            <tr v-if="expanded === row.code" class="detail">
+              <td colspan="4">
+                <p v-if="row.entered_on">本轮入榜 {{ row.entered_on }}</p>
+                <p v-if="row.risk">{{ risks[row.risk] }}</p>
+                <template v-if="row.evidence">
+                  <p>复权股价 {{ signed(row.evidence.stock_return * 100, '%') }} · 同行 {{ signed(row.evidence.peer_return * 100, '%') }} · 同行样本 {{ row.evidence.peer_count }} 只</p>
+                  <p>股价对折价收窄的贡献 {{ signed(row.evidence.price_contribution * 100, ' 个百分点') }} · 同行估值 {{ signed(row.evidence.peer_pe_change * 100, '%') }} · 盈利基准 {{ signed(row.evidence.profit_change * 100, '%') }}</p>
+                </template>
+                <ValueEvidenceReview :key="row.code + date" :code="row.code" :date="date" />
+              </td>
+            </tr>
+          </template>
+        </tbody>
+      </table>
+    </div>
+    <nav v-if="pages > 1" aria-label="估值修复分页">
+      <button :disabled="page === 1" @click="page--">上一页</button>
+      <span>{{ page }} / {{ pages }} 页</span>
+      <button :disabled="page === pages" @click="page++">下一页</button>
+    </nav>
+    <details class="outcomes" @toggle="loadOutcomes">
+      <summary>提醒效果</summary>
+      <p v-if="loading" role="status">正在读取已到期的提醒…</p>
+      <p v-else-if="error" role="alert">提醒效果读取失败，请收起后重试。</p>
+      <template v-else-if="outcomes">
+        <p>以首次提醒日的收盘为起点，与当时同样低估的同行比较。</p>
+        <div class="outcome-grid">
+          <div v-for="result in outcomes" :key="result.horizon">
+            <strong>{{ result.horizon }} 个交易日</strong>
+            <p>{{ result.samples }} 只有可比结果 · {{ result.pending }} 只待到期 · {{ result.unavailable }} 只资料不足</p>
+            <p v-if="result.average_excess != null && result.average_drawdown != null">
+              相对表现 {{ signed(result.average_excess * 100, ' 个百分点') }} · 未跑赢 {{ result.underperformed }} 只
+              · 平均最大回撤 {{ signed(result.average_drawdown * 100, '%') }}
+            </p>
+          </div>
+        </div>
+      </template>
+    </details>
+  </section>
+</template>
+
+<script setup lang="ts">
+import { computed, onUnmounted, ref, watch } from 'vue'
+import { fetchValueRepairOutcomes, type ValueRepairOutcome, type ValueRepairRow } from '../api/client'
+import { createLatestLoader } from '../utils/latestLoader'
+import { signed } from '../utils/strategyDisplay'
+import ValueEvidenceReview from './ValueEvidenceReview.vue'
+
+const props = defineProps<{ date: string; ready: boolean; evaluated: number; pool: number; items: ValueRepairRow[] }>()
+const labels = { started: '首次信号', confirmed: '修复确认', tracking: '继续跟踪', risk: '口径风险', insufficient: '证据不足' }
+const risks = { fundamentals: '折价收窄伴随盈利基准下滑或财务筛选未通过。', peer_decline: '同期同行估值回落，需要核对折价收窄的来源。' }
+const order = { confirmed: 0, started: 1, risk: 2, tracking: 3, insufficient: 4 }
+const pageSize = 10
+const page = ref(1)
+const expanded = ref('')
+const pages = computed(() => Math.max(1, Math.ceil(props.items.length / pageSize)))
+const visible = computed(() => [...props.items].sort((left, right) => order[left.status] - order[right.status]
+  || (right.evidence?.relative_return ?? 0) - (left.evidence?.relative_return ?? 0)).slice((page.value - 1) * pageSize, page.value * pageSize))
+const triggered = computed(() => props.items.filter(row => row.first_signal === props.date).length)
+const outcomes = ref<ValueRepairOutcome[] | null>(null)
+const loading = ref(false)
+const error = ref(false)
+const loader = createLatestLoader<ValueRepairOutcome[]>({
+  pending: value => loading.value = value,
+  resolve: value => outcomes.value = value,
+  reject: () => error.value = true,
+})
+
+function discount(value: number) { return `${(value * 100).toFixed(1)}%` }
+
+function loadOutcomes(event: Event) {
+  if (!(event.currentTarget as HTMLDetailsElement).open || outcomes.value) return
+  error.value = false
+  return loader.load(signal => fetchValueRepairOutcomes(props.date, signal))
+}
+
+watch(page, () => { expanded.value = '' })
+watch(() => props.items, () => { page.value = Math.min(page.value, pages.value) })
+onUnmounted(loader.dispose)
+</script>
+
+<style scoped>
+.repair-panel { padding: 16px; margin: 16px 0; background: #111c2c; border: 1px solid #2d405a; border-radius: 10px; }
+.heading, nav { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.heading { justify-content: space-between; }
+h2 { margin: 0; font-size: 17px; color: #eaf1fb; }
+p, span, small { color: #a9bad1; font-size: 12px; line-height: 1.55; }
+.table-wrap { overflow-x: auto; margin: 8px 0; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { padding: 9px; text-align: left; border-bottom: 1px solid #2d405a; }
+td small { display: block; }
+td strong.confirmed, td strong.started { color: #a2e5cb; }
+td strong.risk { color: #f5cb8f; }
+.detail { background: #101a2a; }
+.detail p { margin: 3px 0; }
+a { color: #a9d1ff; text-decoration: none; }
+a:hover { text-decoration: underline; }
+button { background: #132036; border: 1px solid #405471; border-radius: 6px; padding: 5px 8px; color: #e4ebf6; font: inherit; cursor: pointer; white-space: nowrap; }
+button:disabled { opacity: .55; cursor: default; }
+nav { justify-content: center; }
+.outcomes { margin-top: 12px; font-size: 13px; }
+summary { cursor: pointer; }
+.outcome-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(205px, 1fr)); gap: 10px; }
+.outcome-grid div { padding: 10px; background: #15263c; border-radius: 6px; }
+.outcome-grid p { margin: 4px 0 0; }
+</style>

@@ -268,6 +268,18 @@ class StrategyValueSnapshot(SQLModel, table=True):
     payload_json: str
 
 
+class StrategyValueAdvice(SQLModel, table=True):
+    """Cached, dated model advice tied to an exact set of value evidence."""
+    __tablename__ = 'strategy_value_advice'
+
+    context_hash: str = Field(primary_key=True)
+    trade_date: date = Field(index=True)
+    stock_code: str
+    model: str
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+    result_json: str
+
+
 class StrategyRuleVersion(SQLModel, table=True):
     """策略参数及采纳依据。回退同样追加一版。"""
     __tablename__ = "strategy_rule_version"

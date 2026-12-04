@@ -773,6 +773,51 @@ export interface ValueStrategyRow {
   adjusted_yoy: number | null
   announced_on: string
 }
+export interface ValueRepairRow {
+  code: string
+  name: string
+  industry: string
+  status: 'started' | 'confirmed' | 'tracking' | 'risk' | 'insufficient'
+  first_signal: string | null
+  confirmed_on: string | null
+  entered_on: string | null
+  in_value_list: boolean
+  risk: 'fundamentals' | 'peer_decline' | null
+  evidence: {
+    from: string
+    relative_return: number
+    stock_return: number
+    peer_return: number
+    stronger_days: number
+    peer_count: number
+    discount_before: number
+    discount_now: number
+    discount_narrowing: number
+    price_contribution: number
+    peer_pe_change: number
+    profit_change: number
+  } | null
+}
+export interface ValueRepairOutcome {
+  horizon: number
+  samples: number
+  days: number
+  pending: number
+  unavailable: number
+  average_excess: number | null
+  underperformed: number
+  average_drawdown: number | null
+}
+export interface ValueStrategyAdvice {
+  configured: boolean
+  model: string | null
+  created_at: string | null
+  priority: 'risk' | 'review' | 'watch' | null
+  result: ({
+    verdict: 'support' | 'caution' | 'uncertain'
+  } & Record<'supporting_evidence' | 'counter_evidence' | 'uncertainties' | 'next_checks',
+    { text: string; evidence_ids: string[] }[]>) | null
+}
 export type ValueStrategySnapshot = {
   date: string | null
   dates: string[]
@@ -788,11 +833,24 @@ export type ValueStrategySnapshot = {
   page: number
   pages: number
   items: ValueStrategyRow[]
+  repair: { ready: boolean; evaluated: number; pool: number; items: ValueRepairRow[] }
 })
 
 export async function fetchValueStrategy(date: string | undefined, page: number, signal?: AbortSignal): Promise<ValueStrategySnapshot> {
   const { data } = await api.get('/strategies/value-watch', { params: { date, page }, signal })
   return data
+}
+
+export async function fetchValueRepairOutcomes(date: string, signal?: AbortSignal): Promise<ValueRepairOutcome[]> {
+  return (await api.get('/strategies/value-watch/repair/outcomes', { params: { date }, signal })).data
+}
+
+export async function fetchValueStrategyAdvice(code: string, date: string, signal?: AbortSignal): Promise<ValueStrategyAdvice> {
+  return (await api.get('/strategies/value-watch/advice', { params: { code, date }, signal })).data
+}
+
+export async function generateValueStrategyAdvice(code: string, date: string, signal?: AbortSignal): Promise<ValueStrategyAdvice> {
+  return (await api.post('/strategies/value-watch/advice', null, { params: { code, date }, timeout: 110000, signal })).data
 }
 
 export type StrategyParameter = 'min_change_pct' | 'min_amount_multiple' | 'max_average_distance_pct'

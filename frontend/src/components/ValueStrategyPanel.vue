@@ -30,6 +30,7 @@
         <div><strong>{{ current.report_period }}</strong><span>财务报告期</span></div>
         <div><strong>{{ current.coverage.quoted }}/{{ current.coverage.universe }}</strong><span>有成交且滚动市盈率为正</span></div>
       </div>
+      <ValueRepairPanel :key="current.date ?? ''" :date="current.date ?? ''" v-bind="current.repair" />
       <section class="panel results">
         <p v-if="!current.items.length" role="status">这期暂无通过财务和估值筛选的股票。</p>
         <div v-else class="table-wrap">
@@ -64,6 +65,7 @@
                       </div>
                     </div>
                     <router-link :to="{ path: '/financial', query: { codes: item.code, basis: 'cumulative' } }">查看财务分析</router-link>
+                    <ValueEvidenceReview :key="item.code + current.date" :code="item.code" :date="current.date ?? ''" />
                   </td>
                 </tr>
               </template>
@@ -97,6 +99,8 @@ import { useRoute, useRouter } from 'vue-router'
 import { fetchValueStrategy, type ValueStrategyRow, type ValueStrategySnapshot } from '../api/client'
 import { createLatestLoader } from '../utils/latestLoader'
 import { signed, yuan } from '../utils/strategyDisplay'
+import ValueEvidenceReview from './ValueEvidenceReview.vue'
+import ValueRepairPanel from './ValueRepairPanel.vue'
 
 const route = useRoute()
 const router = useRouter()

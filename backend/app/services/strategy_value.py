@@ -16,6 +16,7 @@ from .job_monitor import record_progress, tracked_job
 from .review_records import chunks
 from .runtime_state import RuntimeStore, utc_now
 from .strategy_discovery import PAGE_SIZE, _industry, _selection, _universe
+from .strategy_value_repair import build_repair
 from .tushare_client import TushareClient
 
 
@@ -155,7 +156,7 @@ def rank_value(quotes, adjusted, period, income, cash, balance, eligible):
         peers[quote['industry']].append((code, pe))
         priced[code] = (history, adjusted_ttm, normalized, pe)
 
-    qualified = []
+    qualified, quality = [], {}
     for code, (history, earnings, normalized, pe) in priced.items():
         if code not in eligible:
             rejected['statements_missing'] += 1
@@ -188,24 +189,27 @@ def rank_value(quotes, adjusted, period, income, cash, balance, eligible):
             continue
         reference = median(sample)
         discount = 1 - pe / reference
-        if discount < RULES['min_discount']:
-            rejected['discount'] += 1
-            continue
         spending = {d: cash[code][d][2] for d in dates}
         capex = trailing(spending, period) if None not in spending.values() else None
         baseline = date(period.year - 1, period.month, period.day)
         prev = adjusted.get(baseline, {}).get(code)
         growth = adjusted[period][code][0] / prev[0] - 1 if prev and prev[0] > 0 else None
         last_disclosed = max(income[code][period][0], cash[code][period][0], balance[code][period][0], adjusted[period][code][1])
-        qualified.append({**quote, 'normalized_pe': pe, 'peer_pe': reference, 'peer_count': len(sample), 'discount': discount,
+        row = {**quote, 'normalized_pe': pe, 'peer_pe': reference, 'peer_count': len(sample), 'discount': discount,
                           'annual_adjusted': history, 'adjusted_ttm': earnings, 'normalized_profit': normalized,
                           'operating_cash_ttm': operating_cash, 'cash_coverage': cash_coverage, 'capex_ttm': capex,
                           'debt_ratio': debt / assets, 'other_profit_ratio': other / profit_before_tax,
-                          'adjusted_yoy': growth, 'announced_on': str(last_disclosed)})
+                          'adjusted_yoy': growth, 'announced_on': str(last_disclosed)}
+        quality[code] = row
+        if discount >= RULES['min_discount']:
+            qualified.append(row)
+        else:
+            rejected['discount'] += 1
     qualified.sort(key=lambda row: (row['normalized_pe'], row['code']))
     for rank, row in enumerate(qualified, 1):
         row['value_rank'] = rank
-    return qualified, dict(rejected), len(priced)
+    valuation_basis = {code: [quotes[code]['industry'], values[2], values[3]] for code, values in priced.items()}
+    return qualified, dict(rejected), valuation_basis, quality
 
 
 @tracked_job('strategy-value')
@@ -224,11 +228,13 @@ def generate_value_snapshot(session, *, refresh=False):
     period, income, cash, balance, eligible = fundamentals(session, quotes, day)
     source = TushareClient(settings.tushare_token)
     adjusted = pull_adjusted_profits(source, required_periods(period), day, quotes)
-    items, rejected, priced = rank_value(quotes, adjusted, period, income, cash, balance, set(eligible))
+    items, rejected, basis, quality = rank_value(quotes, adjusted, period, income, cash, balance, set(eligible))
     result = {'date': str(day), 'report_period': str(period), 'annual_periods': [str(p) for p in annual_periods(period)],
               'rules': RULES, 'coverage': {'universe': universe, 'market_quoted': market_quoted,
-                                          'quoted': len(quotes), 'normalized': priced, 'qualified': len(items),
+                                          'quoted': len(quotes), 'normalized': len(basis), 'qualified': len(items),
                                           'rejected': rejected}, 'items': items}
+    result['valuation_basis'] = basis
+    result['repair'] = build_repair(session, sessions, period, items, quality, basis)
     now = utc_now().replace(tzinfo=None)
     payload = json.dumps(result, ensure_ascii=False, allow_nan=False)
     save = insert(StrategyValueSnapshot).values(trade_date=day, generated_at=now, payload_json=payload)
@@ -259,6 +265,10 @@ def read_value_snapshot(session, target, page):
     coverage = snapshot['coverage']
     coverage.pop('signal_covered', None)
     basis = {key: snapshot[key] for key in ('date', 'report_period', 'annual_periods', 'rules')}
+    repair = snapshot.get('repair', {'ready': False, 'items': []})
     return {**context, **basis, 'coverage': coverage, 'status': 'ready', 'generated_at': utc(row.generated_at).isoformat(),
             'total': total, 'page': page, 'pages': pages,
+            'repair': {'ready': repair['ready'], 'evaluated': repair.get('evaluated', 0), 'pool': repair.get('pool', 0),
+                       'items': [{key: value for key, value in item.items() if key not in ('control', 'hit')}
+                                 for item in repair['items']]},
             'items': [{'rank': i, **item} for i, item in enumerate(visible, begin + 1)]}

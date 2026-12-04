@@ -66,6 +66,10 @@ def ai_status():
 
 
 def request_audit(context):
+    return request_evidence_review(context, SYSTEM_PROMPT, AuditResult, "review_audit")
+
+
+def request_evidence_review(context, prompt, schema, schema_name):
     if not ai_status()["configured"]:
         raise AuditUnavailable("AI 审阅尚未配置，规则提醒仍可正常使用")
     base = settings.ai_base_url.rstrip("/")
@@ -73,11 +77,11 @@ def request_audit(context):
     if (parsed.scheme != "https" and not (parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "localhost"))) or parsed.username or parsed.password or parsed.query or parsed.fragment:
         raise AuditUnavailable("AI 接口地址配置无效，请检查服务端配置")
     payload = {"model": settings.ai_model, "messages": [
-        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "system", "content": prompt},
         {"role": "user", "content": json.dumps(context, ensure_ascii=False, allow_nan=False)}],
         "max_completion_tokens": 4096, "reasoning_effort": "low", "stream": False,
         "response_format": {"type": "json_schema", "json_schema": {
-            "name": "review_audit", "strict": True, "schema": AuditResult.model_json_schema()}}}
+            "name": schema_name, "strict": True, "schema": schema.model_json_schema()}}}
     try:
         # 真实标识，不冒用编程工具；不自动重试，避免重复计费。
         with requests.post(base + "/chat/completions", headers={
@@ -100,12 +104,12 @@ def request_audit(context):
         choice = body["choices"][0]
         if choice.get("finish_reason") != "stop":
             raise AuditUnavailable("AI 未完整完成审阅，本次未保存结果，请稍后重试")
-        result = AuditResult.model_validate_json(choice["message"]["content"])
+        result = schema.model_validate_json(choice["message"]["content"]).model_dump()
         allowed = {fact["id"] for fact in context["facts"]}
-        items = [item for group in result.model_dump().values() for item in group]
+        items = [item for group in result.values() if isinstance(group, list) for item in group]
         if not items or any(not item["text"].strip() or not set(item["evidence_ids"]).issubset(allowed) for item in items):
             raise AuditUnavailable("AI 审阅缺少有效证据引用，本次未保存结果")
-        return result.model_dump()
+        return result
     except requests.RequestException:
         raise AuditUnavailable("AI 服务连接失败或超时，本次未保存审阅；可稍后重试") from None
     except (ValueError, TypeError, KeyError, IndexError, ValidationError):
