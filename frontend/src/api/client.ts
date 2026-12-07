@@ -757,10 +757,13 @@ export interface ShortArchiveReport {
   horizon: number; cost_pct: number; groups: Partial<Record<ShortArchiveCohort, ShortArchiveMetrics>>
   calendar: { date: string; state: 'frozen' | 'closed' | 'unknown' | 'pending' | 'retry' | 'missing'; note: string; checked_at: string | null }[]
   comparisons: { against: 'rank6_10' | 'after10'; days: number; difference_pct: number | null }[]
+  scenarios: (ShortArchiveMetrics & { id: 'low' | 'base' | 'stress'; fee_pct: number; slippage_pct: number })[]
+  limit_coverage: { known: number; attempted: number }
   portfolio: {
-    slots: number; net_return_pct: number | null; max_drawdown_pct: number | null
+    slots: number; started_on: string | null; through: string; net_return_pct: number | null; max_drawdown_pct: number | null
     totals: Record<'buys' | 'sells' | 'buy_locked' | 'exit_delayed' | 'unavailable' | 'repeated' | 'full', number>
-    days: { date: string; equity: number; invested_pct: number; drawdown_pct: number; positions: number; stale: number }[]
+    days: { date: string; equity: number; invested_pct: number; drawdown_pct: number; positions: number; stale: number; cash_pct: number
+      events: { code: string; action: string; price?: number; cash_change?: number; official?: boolean; phase?: string }[] }[]
   } | null
 }
 export async function fetchShortArchiveOutcomes(date?: string, signal?: AbortSignal): Promise<ShortArchiveReport> {
@@ -887,6 +890,19 @@ export type ValueStrategySnapshot = {
 export async function fetchValueStrategy(date: string | undefined, page: number, signal?: AbortSignal): Promise<ValueStrategySnapshot> {
   const { data } = await api.get('/strategies/value-watch', { params: { date, page }, signal })
   return data
+}
+
+export type ValueDiagnosis = { stock: { code: string; name: string }; date: string | null } & (
+  { status: 'snapshot_missing' } | {
+    status: 'ready'; report_period: string; generated_at: string; listed: boolean; rank: number | null
+    exact: boolean; reason: string
+    metrics: Record<'close' | 'pe_ttm' | 'normalized_pe' | 'normalized_profit' | 'peer_pe' | 'discount' | 'operating_cash_ttm', number | null>
+    checks: { label: string; actual: number | null; limit: number | null; unit: 'yuan' | 'ratio' | 'count'
+      operation: 'gt' | 'min' | 'max'; passed: boolean | null }[]
+  }
+)
+export async function fetchValueDiagnosis(code: string, date: string | undefined, signal?: AbortSignal): Promise<ValueDiagnosis> {
+  return (await api.get('/strategies/value-watch/diagnose', { params: { code, date }, signal })).data
 }
 
 export async function fetchValueRepairOutcomes(date: string, signal?: AbortSignal): Promise<ValueRepairOutcome[]> {

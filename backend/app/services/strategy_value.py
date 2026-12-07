@@ -157,6 +157,8 @@ def pull_adjusted_profits(source, dates, as_at, quotes):
 def rank_value(quotes, adjusted, period, income, cash, balance, eligible):
     dates, annual = required_periods(period), annual_periods(period)
     priced, peers, rejected, financial_failures = {}, defaultdict(list), Counter(), {}
+    diagnostic = {code: {'reason': 'adjusted_missing', 'metrics': {'close': quote['close'], 'pe_ttm': quote['pe_ttm']}}
+                  for code, quote in quotes.items()}
     for code, quote in quotes.items():
         if any(code not in adjusted[day] for day in dates):
             rejected['adjusted_missing'] += 1
@@ -164,9 +166,11 @@ def rank_value(quotes, adjusted, period, income, cash, balance, eligible):
         earnings = {day: adjusted[day][code][0] for day in dates}
         history = [earnings[day] for day in annual]
         adjusted_ttm = trailing(earnings, period)
+        diagnostic[code]['metrics'].update(adjusted_ttm=adjusted_ttm, min_profit=min(*history, adjusted_ttm))
         if min(*history, adjusted_ttm) <= 0:
             rejected['profit'] += 1
             financial_failures[code] = 'profit'
+            diagnostic[code]['reason'] = 'profit'
             continue
         normalized = min(median(history), adjusted_ttm)
         pe = quote['market_cap'] / normalized
@@ -177,6 +181,15 @@ def rank_value(quotes, adjusted, period, income, cash, balance, eligible):
 
     qualified, quality = [], {}
     for code, (history, earnings, normalized, pe) in priced.items():
+        quote = quotes[code]
+        review = diagnostic[code]
+        metrics = review['metrics']
+        sample = [value for other_code, value in peers[quote['industry']] if code != other_code]
+        reference = median(sample) if sample else None
+        discount = 1 - pe / reference if reference else None
+        metrics.update(normalized_pe=pe, normalized_profit=normalized, peer_count=len(sample), peer_pe=reference,
+                       discount=discount)
+        review['reason'] = 'statements_missing'
         if code not in eligible:
             rejected['statements_missing'] += 1
             continue
@@ -188,30 +201,36 @@ def rank_value(quotes, adjusted, period, income, cash, balance, eligible):
             continue
         operating_cash = trailing(flows, period)
         cash_coverage = operating_cash / earnings
+        _, assets, debt, equity = balance[code][period]
+        debt_ratio = debt / assets if None not in (assets, debt, equity) and min(assets, equity) > 0 else None
+        profit, profit_before_tax = trailing(profits, period), trailing(pretax, period)
+        other = sum(max(0, trailing({d: income[code][d][pos] or 0 for d in dates}, period)) for pos in (3, 4, 5))
+        profit_ratio = earnings / profit if profit > 0 else None
+        other_profit_ratio = other / profit_before_tax if profit_before_tax > 0 else None
+        metrics.update(operating_cash_ttm=operating_cash, min_annual_cash=min(flows[d] for d in annual),
+                       cash_coverage=cash_coverage, debt_ratio=debt_ratio,
+                       adjusted_profit_ratio=profit_ratio, other_profit_ratio=other_profit_ratio)
         if min(flows[d] for d in annual) <= 0 or cash_coverage < RULES['min_cash_coverage']:
             rejected['cash'] += 1
             financial_failures[code] = 'cash'
+            review['reason'] = 'cash'
             continue
-        _, assets, debt, equity = balance[code][period]
-        if None in (assets, debt, equity) or min(assets, equity) <= 0 or not 0 <= debt / assets <= RULES['max_debt_ratio']:
+        if debt_ratio is None or not 0 <= debt_ratio <= RULES['max_debt_ratio']:
             rejected['debt'] += 1
             if None not in (assets, debt, equity):
                 financial_failures[code] = 'debt'
+            review['reason'] = 'debt'
             continue
-        profit, profit_before_tax = trailing(profits, period), trailing(pretax, period)
-        other = sum(max(0, trailing({d: income[code][d][pos] or 0 for d in dates}, period)) for pos in (3, 4, 5))
         if (profit <= 0 or earnings < profit * RULES['min_adjusted_profit_ratio'] or profit_before_tax <= 0
                 or other > profit_before_tax * RULES['max_investment_ratio']):
             rejected['earnings_quality'] += 1
             financial_failures[code] = 'earnings_quality'
+            review['reason'] = 'earnings_quality'
             continue
-        quote = quotes[code]
-        sample = [value for other_code, value in peers[quote['industry']] if code != other_code]
         if len(sample) < RULES['min_peer_count']:
             rejected['peers_missing'] += 1
+            review['reason'] = 'peers_missing'
             continue
-        reference = median(sample)
-        discount = 1 - pe / reference
         spending = {d: cash[code][d][2] for d in dates}
         capex = trailing(spending, period) if None not in spending.values() else None
         baseline = date(period.year - 1, period.month, period.day)
@@ -226,13 +245,15 @@ def rank_value(quotes, adjusted, period, income, cash, balance, eligible):
         quality[code] = row
         if discount >= RULES['min_discount']:
             qualified.append(row)
+            review['reason'] = 'qualified'
         else:
             rejected['discount'] += 1
+            review['reason'] = 'discount'
     qualified.sort(key=lambda row: (row['normalized_pe'], row['code']))
     for rank, row in enumerate(qualified, 1):
         row['value_rank'] = rank
     valuation_basis = {code: [quotes[code]['industry'], values[2], values[3]] for code, values in priced.items()}
-    return qualified, dict(rejected), valuation_basis, quality, financial_failures
+    return qualified, dict(rejected), valuation_basis, quality, financial_failures, diagnostic
 
 
 def save_snapshot(session, sessions, *, recovered=False):
@@ -244,12 +265,14 @@ def save_snapshot(session, sessions, *, recovered=False):
     period, income, cash, balance, eligible = fundamentals(session, quotes, day, cutoff=cutoff)
     source = TushareClient(settings.tushare_token)
     adjusted = pull_adjusted_profits(source, required_periods(period), day, quotes)
-    items, rejected, basis, quality, financial_failures = rank_value(quotes, adjusted, period, income, cash, balance, set(eligible))
+    items, rejected, basis, quality, financial_failures, diagnostic = rank_value(
+        quotes, adjusted, period, income, cash, balance, set(eligible))
     result = {'date': str(day), 'report_period': str(period), 'annual_periods': [str(p) for p in annual_periods(period)],
               'rules': RULES, 'coverage': {'universe': universe, 'market_quoted': market_quoted,
                                           'quoted': len(quotes), 'normalized': len(basis), 'qualified': len(items),
                                           'rejected': rejected}, 'items': items}
     result['valuation_basis'] = basis
+    result['diagnostic'] = diagnostic
     rules = active_threshold(session, day)
     repair = build_repair(session, sessions, period, items, quality, basis, min_relative_return=rules, recovered=recovered,
                           financial_failures=financial_failures)

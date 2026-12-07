@@ -14,6 +14,7 @@
         <button :disabled="loading" @click="load(current?.page ?? 1)">刷新</button>
       </div>
     </header>
+    <ValueDiagnosis :date="selectedDate" :code="diagnosisCode" />
     <p v-if="data?.update_failed && !selectedDate && !loading" class="panel error" role="status">
       最近一次生成未完成，页面显示已有的完整快照。
     </p>
@@ -106,11 +107,13 @@ import { createLatestLoader } from '../utils/latestLoader'
 import { signed, yuan } from '../utils/strategyDisplay'
 import ValueEvidenceReview from './ValueEvidenceReview.vue'
 import ValueRepairPanel from './ValueRepairPanel.vue'
+import ValueDiagnosis from './ValueDiagnosis.vue'
 
 const route = useRoute()
 const router = useRouter()
 const selectedDate = computed(() => typeof route.query.value_date === 'string' ? route.query.value_date : undefined)
 const selectedCode = computed(() => typeof route.query.value_code === 'string' ? route.query.value_code : undefined)
+const diagnosisCode = computed(() => typeof route.query.value_diagnose === 'string' ? route.query.value_diagnose : undefined)
 const data = ref<ValueStrategySnapshot | null>(null)
 const current = computed(() => data.value?.status === 'ready' ? data.value : null)
 const loading = ref(false)

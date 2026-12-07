@@ -11,6 +11,7 @@ from ..services.review_ai import AuditBusy, AuditUnavailable
 from ..services.strategy_discovery import diagnose, discover
 from ..services.strategy_short_archive import archive_outcomes
 from ..services.strategy_value import read_value_snapshot
+from ..services.strategy_value_diagnosis import diagnose_value
 from ..services.strategy_value_advice import advice_response, snapshot_for
 from ..services.strategy_value_repair import repair_outcomes
 
@@ -28,6 +29,15 @@ def value_watch(
     if mode == 'combined':
         raise HTTPException(410, '联合榜已下线，请改用价值观察或短线量价转强')
     return read_value_snapshot(session, target, page)
+
+
+@router.get('/value-watch/diagnose')
+def value_diagnose(code: str = Query(..., pattern=r'^\d{6}$'),
+                   target: Optional[date] = Query(None, alias='date'), session: Session = Depends(get_session)):
+    result = diagnose_value(session, code, target)
+    if result is None:
+        raise HTTPException(404, '本地股票名单没有该代码')
+    return result
 
 
 @router.get('/value-watch/repair/outcomes')

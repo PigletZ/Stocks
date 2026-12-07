@@ -2,6 +2,7 @@
 import json
 from collections import defaultdict
 from datetime import timedelta
+from decimal import Decimal
 from statistics import mean
 
 from sqlalchemy.dialects.sqlite import insert
@@ -17,13 +18,16 @@ from .strategy_discovery import _history, discover
 from .strategy_archive_status import archive_calendar, reconcile_recent, record_attempt, record_unsaved
 from .strategy_execution import HORIZON, ROUND_TRIP_COST_PCT, adjusted_close, execution_path, opening_data
 from .strategy_index_confirmation import INDEX_BY_MARKET
-from .strategy_observation_portfolio import observation_portfolio
+from .strategy_portfolio_ledger import read_portfolio
+from .strategy_price_limits import daily_limits
 
 
 MAX_DAYS = 30
 COHORTS = ('top5', 'top10', 'rank6_10', 'after10', 'all', 'index_aligned', 'index_inactive', 'index_unknown',
            'peer_confirmed', 'peer_unconfirmed', 'peer_unknown')
 MISSING = (None, None, None)
+COST_SCENARIOS = (('low', Decimal('.15'), Decimal(0)), ('base', ROUND_TRIP_COST_PCT, Decimal(0)),
+                  ('stress', Decimal('.45'), Decimal('.1')))
 
 
 @tracked_job('strategy-short-snapshot')
@@ -128,7 +132,8 @@ def archive_outcomes(session, as_of=None, now=None, calendar=None):
     result = {'archive_days': len(archives), 'from': str(signals[0][0]) if signals else None,
               'through': str(signals[-1][0]) if signals else None, 'as_of': str(target),
               'horizon': HORIZON, 'cost_pct': float(ROUND_TRIP_COST_PCT), 'groups': {},
-              'calendar': archive_calendar(session, target, local, read_calendar), 'portfolio': None, 'comparisons': []}
+              'calendar': archive_calendar(session, target, local, read_calendar), 'portfolio': read_portfolio(session, target, MAX_DAYS),
+              'comparisons': [], 'scenarios': [], 'limit_coverage': {'known': 0, 'attempted': 0}}
     if not signals:
         return result
     cached = read_calendar(signals[0][0], target)
@@ -140,10 +145,12 @@ def archive_outcomes(session, as_of=None, now=None, calendar=None):
     index_codes = tuple(INDEX_BY_MARKET.values())
     quotes = _history(session, codes, needed) if needed else {}
     bars, index_open = opening_data(session, codes, needed, index_codes) if needed else ({}, {})
+    limits = daily_limits(session, needed)
     index_close = {(code, day): positive_decimal(close) for code, day, close in session.exec(select(
         IndexDaily.code, IndexDaily.trade_date, IndexDaily.close,
     ).where(IndexDaily.code.in_(index_codes), IndexDaily.trade_date.in_(needed)))} if needed else {}
     cohorts = defaultdict(list)
+    scenarios = defaultdict(list)
     for day, rows in signals:
         window = ranges.get(day)
         for row in rows:
@@ -156,19 +163,22 @@ def archive_outcomes(session, as_of=None, now=None, calendar=None):
             else:
                 history = quotes.get(code, {})
                 entry, exit_day = window[1], window[-1]
-                outcome = execution_path(bars.get((code, entry)), bars.get((code, exit_day)),
-                                         [history.get(d, MISSING) for d in window[1:]],
-                                         adjusted_close(history.get(day, MISSING)),
-                                         index_open.get((index, entry)), index_close.get((index, exit_day)))
+                arguments = (bars.get((code, entry)), bars.get((code, exit_day)),
+                             [history.get(d, MISSING) for d in window[1:]], adjusted_close(history.get(day, MISSING)),
+                             index_open.get((index, entry)), index_close.get((index, exit_day)))
+                rules = {'entry_limit': limits.get((code, entry)), 'exit_limit': limits.get((code, exit_day))}
+                result['limit_coverage']['attempted'] += 1
+                result['limit_coverage']['known'] += int(bool(rules['entry_limit'] and rules['exit_limit']))
+                outcome = execution_path(*arguments, **rules)
+                if outcome[0] == 'simulated':
+                    for name, fee, slippage in COST_SCENARIOS:
+                        trade = outcome if name == 'base' else execution_path(
+                            *arguments, **rules, cost_pct=fee, slippage_pct=slippage)
+                        scenarios[name].append((day, *trade))
             for group in memberships(row):
                 cohorts[group].append((day, *outcome))
     result['groups'] = {group: summarize(cohorts[group]) for group in COHORTS}
     result['comparisons'] = [same_day_comparison(cohorts['top5'], cohorts[key], key) for key in ('rank6_10', 'after10')]
-    # Incomplete whole-market sessions are kept in the outcome calendar until quotes are available.
-    known_closes = {day for (_, day), price in index_close.items() if price}
-    known_closes.update(day for history in quotes.values() for day in history)
-    latest_quote = max(known_closes, default=None)
-    mark_days = [day for day in days if latest_quote is not None and day <= latest_quote]
-    result['portfolio'] = observation_portfolio({day: [row['code'] for row in rows[:5]] for day, rows in signals},
-                                                mark_days, quotes, bars) if mark_days else None
+    result['scenarios'] = [{'id': name, 'fee_pct': float(fee), 'slippage_pct': float(slippage), **summarize(scenarios[name])}
+                           for name, fee, slippage in COST_SCENARIOS]
     return result

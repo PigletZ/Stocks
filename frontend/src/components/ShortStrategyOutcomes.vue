@@ -37,18 +37,38 @@
         同日对照 前 5 对 {{ labels[row.against] }} · {{ row.days }} 个可比日
         <template v-if="row.difference_pct != null"> · 净超额差 {{ signed(row.difference_pct, ' 个百分点') }}</template>
       </p>
-      <details v-if="report.portfolio && report.portfolio.days.length > 1" class="portfolio">
+      <details v-if="report.portfolio" class="portfolio">
         <summary>前 5 观察组合</summary>
         <p>模拟 {{ report.portfolio.slots }} 个等权仓位，下一交易日开盘买入，信号后第 {{ report.horizon }} 个交易日收盘退出。卖出受限继续占用仓位。</p>
-        <p>净收益 {{ signed(report.portfolio.net_return_pct, '%') }} · 最大回撤 {{ signed(report.portfolio.max_drawdown_pct, '%') }}
-          · 买入 {{ report.portfolio.totals.buys }} 笔 · 卖出 {{ report.portfolio.totals.sells }} 笔
+        <p>{{ report.portfolio.started_on }} 至 {{ report.portfolio.through }} 连续净值 · 累计净收益 {{ signed(report.portfolio.net_return_pct, '%') }} · 最大回撤 {{ signed(report.portfolio.max_drawdown_pct, '%') }}</p>
+        <p>当前显示窗口买入 {{ report.portfolio.totals.buys }} 笔 · 卖出 {{ report.portfolio.totals.sells }} 笔
           · 延迟退出 {{ report.portfolio.totals.exit_delayed }} 笔次 · 重复信号跳过 {{ report.portfolio.totals.repeated }} 次
         </p>
         <div class="table-wrap">
-          <table><thead><tr><th scope="col">日期</th><th scope="col">净值</th><th scope="col">持有</th><th scope="col">资金占用</th></tr></thead>
+          <table><thead><tr><th scope="col">日期</th><th scope="col">净值</th><th scope="col">持有</th><th scope="col">资金占用</th><th scope="col">模拟流水</th></tr></thead>
             <tbody><tr v-for="day in [...report.portfolio.days].reverse()" :key="day.date">
               <td>{{ day.date }}</td><td>{{ day.equity.toFixed(4) }}</td><td>{{ day.positions }} 只<small v-if="day.stale">{{ day.stale }} 只沿用上次估值</small></td>
-              <td>{{ day.invested_pct.toFixed(1) }}%</td>
+              <td>{{ day.invested_pct.toFixed(1) }}%<small>现金 {{ day.cash_pct.toFixed(1) }}%</small></td>
+              <td><details v-if="day.events.length"><summary>{{ day.events.length }} 条</summary>
+                <ul><li v-for="(event, index) in day.events" :key="index">
+                  {{ event.code }} · {{ eventLabels[event.action] ?? event.action }}
+                  <span v-if="event.price != null"> · 复权价 {{ event.price.toFixed(2) }}</span>
+                  <span v-if="event.official === true"> · 涨跌停价已核对</span>
+                </li></ul>
+              </details><span v-else>—</span></td>
+            </tr></tbody>
+          </table>
+        </div>
+      </details>
+      <details v-if="report.scenarios.length" class="portfolio">
+        <summary>成本和滑点对照</summary>
+        <p>全榜使用同一批可模拟信号。已到期尝试中 {{ report.limit_coverage.known }}/{{ report.limit_coverage.attempted }} 条入场、退出均有实际涨跌停价。</p>
+        <div class="table-wrap">
+          <table><thead><tr><th scope="col">情景</th><th scope="col">双边费率</th><th scope="col">单边滑点</th><th scope="col">净超额</th><th scope="col">平均最大回撤</th></tr></thead>
+            <tbody><tr v-for="scenario in report.scenarios" :key="scenario.id">
+              <th scope="row">{{ scenarioLabels[scenario.id] }}</th>
+              <td>{{ scenario.fee_pct.toFixed(2) }}%</td><td>{{ scenario.slippage_pct.toFixed(2) }}%</td>
+              <td>{{ signed(scenario.net_excess_pct, ' 个百分点') }}</td><td>{{ signed(scenario.drawdown_pct, '%') }}</td>
             </tr></tbody>
           </table>
         </div>
@@ -77,6 +97,12 @@ const labels: Record<ShortArchiveCohort, string> = {
   index_unknown: '指数资料不足', peer_confirmed: '有三板同行佐证', peer_unconfirmed: '未见三板同行佐证', peer_unknown: '同行资料不足',
 }
 const statuses = { frozen: '已冻结', closed: '休市', unknown: '日历待核对', pending: '待归档', retry: '待重试', missing: '缺档' }
+const scenarioLabels = { low: '低费用', base: '基准', stress: '费用与滑点压力' }
+const eventLabels: Record<string, string> = {
+  buy: '模拟买入', sell: '模拟卖出', buy_locked: '买入受限', buy_unavailable: '买入资料不足',
+  exit_locked: '卖出受限，继续持有', unavailable: '退出资料不足，继续持有',
+  repeated: '已有持仓', full: '仓位已满',
+}
 const missing = computed(() => report.value?.calendar.filter(day => day.state === 'missing').length ?? 0)
 const rows = computed(() => (byEvidence.value ? evidence : ranks)
   .map(key => ({ key, data: report.value?.groups[key] }))

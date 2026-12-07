@@ -12,6 +12,7 @@ with patch.dict(os.environ, {
 }):
     from app.models import FinBalance, FinCashflow, FinIncome, Stock, StockDailyQuote, StrategyValueSnapshot
     from app.services import strategy_value as value
+    from app.services.strategy_value_diagnosis import diagnose_value
 
 
 class ValueSnapshotTests(unittest.TestCase):
@@ -78,11 +79,17 @@ class ValueSnapshotTests(unittest.TestCase):
         res = value.read_value_snapshot(self.session, self.today, 1)
         self.assertEqual([item['code'] for item in res['items']], ['600002', '600001'])
         self.assertEqual(value.read_value_snapshot(self.session, self.today - timedelta(days=1), 1)['status'], 'snapshot_missing')
+        rejected = diagnose_value(self.session, self.codes[-1], self.today)
+        self.assertFalse(rejected['listed'])
+        self.assertTrue(rejected['exact'])
+        self.assertEqual(rejected['reason'], 'earnings_quality')
+        self.assertFalse(rejected['checks'][5]['passed'])
 
         row = self.session.get(StrategyValueSnapshot, self.today)
         result['signal_rule_version'] = 1
         result['coverage']['signal_covered'] = 2
         result['items'][0]['momentum'] = {'state': 'candidate'}
+        result.pop('diagnostic')
         row.payload_json = json.dumps(result)
         self.session.add(row)
         self.session.commit()
@@ -92,6 +99,8 @@ class ValueSnapshotTests(unittest.TestCase):
         self.assertNotIn('signal_covered', legacy['coverage'])
         self.assertNotIn('momentum', legacy['items'][0])
         self.assertEqual(json.loads(row.payload_json)['items'][0]['momentum']['state'], 'candidate')
+        self.assertFalse(diagnose_value(self.session, self.codes[0], self.today)['exact'])
+        self.assertTrue(diagnose_value(self.session, self.codes[0], self.today)['listed'])
 
     def test_report_windows_switch_at_the_annual_report(self):
         annual = date(2026, 12, 31)

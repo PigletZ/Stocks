@@ -286,6 +286,23 @@ class StrategyShortArchiveRun(SQLModel, table=True):
     note: str
 
 
+class StrategyPriceLimit(SQLModel, table=True):
+    __tablename__ = 'strategy_price_limit'
+
+    trade_date: date = Field(primary_key=True)
+    stock_code: str = Field(primary_key=True)
+    upper_price: str
+    lower_price: str
+
+
+class StrategyPortfolioDay(SQLModel, table=True):
+    __tablename__ = 'strategy_portfolio_day'
+
+    trade_date: date = Field(primary_key=True)
+    recorded_at: datetime = Field(default_factory=datetime.utcnow)
+    payload_json: str
+
+
 class StrategyValueAdvice(SQLModel, table=True):
     """Cached, dated model advice tied to an exact set of value evidence."""
     __tablename__ = 'strategy_value_advice'

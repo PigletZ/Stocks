@@ -17,6 +17,7 @@ from .runtime_state import RuntimeStore, utc_now
 from .strategy_discovery import _checks, _history, _metrics, _pool_issue, _universe
 from .strategy_execution import HORIZON, empty_execution, execution_path, opening_data, record_execution, summarize_execution
 from .strategy_index_confirmation import INDEX_BY_MARKET
+from .strategy_price_limits import daily_limits
 from .strategy_rules import DEFAULT_RULES, TUNING, append_version, as_of, compile_rules, next_session, timeline, version_view
 
 
@@ -100,6 +101,7 @@ def sample_signals(session, days, positions, options):
     indices = _index_prices(session, days)
     entry_exit = sorted({days[i + offset] for i in positions for offset in (1, HORIZON)})
     bars, index_open = opening_data(session, stocks, entry_exit, tuple(INDEX_BY_MARKET.values()))
+    limits = daily_limits(session, entry_exit)
     rules = [compile_rules(option) for option in options]
     lower_move = min(Decimal(str(rule['min_change_pct'])) for rule in rules)
     groups = {i: [_daily() for _ in options] for i in positions}
@@ -148,7 +150,8 @@ def sample_signals(session, days, positions, options):
                 excess = float((prices[i + HORIZON] / prices[i] - end_index / start_index) * 100)
             trade = execution_path(bars.get((code, entry)), bars.get((code, end)),
                                    [history.get(d, (None, None, None)) for d in days[i + 1:i + HORIZON + 1]],
-                                   prices[i], index_open.get((code_index, entry)), end_index)
+                                   prices[i], index_open.get((code_index, entry)), end_index,
+                                   entry_limit=limits.get((code, entry)), exit_limit=limits.get((code, end)))
             for j in matches:
                 row = groups[i][j]
                 row['picked'] += 1

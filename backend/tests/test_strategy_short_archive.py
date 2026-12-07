@@ -10,10 +10,11 @@ from unittest.mock import patch
 with patch.dict(os.environ, {
     'AUTH_USERNAME': 'archive-fixture', 'AUTH_PASSWORD': 'fixture-only', 'AUTH_SECRET': 'fixture-signing-key-' * 3,
 }):
-    from app.models import ShortTermEvent, Stock, StockAdjustmentFactor, StockDailyQuote, StrategyShortSnapshot, WatchlistItem
+    from app.models import Bar, ShortTermEvent, Stock, StockAdjustmentFactor, StockDailyQuote, StrategyPortfolioDay, StrategyShortSnapshot, WatchlistItem
     from app.services.strategy_archive_status import record_attempt, record_unsaved
     from app.services.strategy_discovery import discover
-    from app.services.strategy_execution import execution_path
+    from app.services.strategy_execution import closing_fill, execution_path, opening_fill
+    from app.services.strategy_portfolio_ledger import advance_portfolio, read_portfolio
     from app.services.strategy_repair_lifecycle import FOLLOW_DAYS, close_repair, compare_fixed_peers, entry_basis
     from app.services.strategy_short_archive import archive_outcomes, archive_short_list
     from app.services.strategy_observation_portfolio import observation_portfolio
@@ -30,7 +31,45 @@ class ShortArchiveTests(unittest.TestCase):
                                 Decimal('10'), Decimal('100'), Decimal('101'))
         self.assertEqual(result[0], 'simulated')
         self.assertAlmostEqual(result[1], -11.25)
-        self.assertAlmostEqual(result[2], (9 / 10.4 - 1) * 100)
+        self.assertAlmostEqual(result[2], (9 * (1 - .00125) / 10.4 - 1) * 100)
+
+    def test_actual_price_limit_blocks_fill_even_when_range_is_nonzero(self):
+        limits = (Decimal('11'), Decimal('9'))
+        self.assertEqual(opening_fill((11, 11, 10, 10.5, 100), (10.5, 100, 1), Decimal('10'), limits),
+                         ('locked', None))
+        self.assertEqual(closing_fill((9.5, 10, 9, 9, 100), (9, 100, 1), Decimal('10'), limits),
+                         ('exit_locked', None))
+
+    def test_continuous_ledger_keeps_prior_day_and_open_position(self):
+        engine = create_engine('sqlite://')
+        self.addCleanup(engine.dispose)
+        SQLModel.metadata.create_all(engine)
+        days = [date(2026, 12, i) for i in (4, 7, 8)]
+        now = datetime(2026, 12, 8, 12, tzinfo=timezone.utc)
+        code = '600001'
+
+        def calendar(start, end):
+            return [day for day in days if start <= day <= end], now
+
+        with Session(engine) as session:
+            session.add(StrategyShortSnapshot(trade_date=days[0], payload_json='{"items":[{"code":"600001"}]}'))
+            for day in days[:2]:
+                session.add(StockDailyQuote(stock_code=code, trade_date=day, close=10, amount=100))
+                session.add(StockAdjustmentFactor(stock_code=code, trade_date=day, factor='1'))
+                session.add(Bar(stock_code=code, timestamp=datetime.combine(day, datetime.min.time()), interval='1d',
+                                open=10, close=10, low=9.9, high=10.1, volume=100))
+            session.commit()
+            self.assertEqual(advance_portfolio.__wrapped__(session, now=now, calendar=calendar), 2)
+            first = session.get(StrategyPortfolioDay, days[1]).payload_json
+            session.add(StockDailyQuote(stock_code=code, trade_date=days[2], close=11, amount=100))
+            session.add(StockAdjustmentFactor(stock_code=code, trade_date=days[2], factor='1'))
+            session.commit()
+            self.assertEqual(advance_portfolio.__wrapped__(session, now=now, calendar=calendar), 1)
+            latest = read_portfolio(session, days[2], 1)
+            self.assertEqual(latest['started_on'], str(days[0]))
+            self.assertEqual(latest['days'][0]['positions'], 1)
+            self.assertGreater(latest['days'][0]['equity'], 1)
+            self.assertEqual(session.get(StrategyPortfolioDay, days[1]).payload_json, first)
 
     def test_frozen_rank_survives_quote_revision_and_live_watchlist_updates(self):
         engine = create_engine('sqlite://')

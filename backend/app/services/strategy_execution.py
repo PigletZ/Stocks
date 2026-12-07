@@ -29,7 +29,7 @@ def opening_data(session, codes, days, indices):
     return bars, benchmarks
 
 
-def opening_fill(bar, quote, previous_adjusted):
+def opening_fill(bar, quote, previous_adjusted, prices=None):
     if bar is None or not previous_adjusted:
         return 'unavailable', None
     opening, high, low, close, volume = map(positive_decimal, bar)
@@ -38,12 +38,17 @@ def opening_fill(bar, quote, previous_adjusted):
         return 'unavailable', None
     if not low <= opening <= high or abs(close - quote_close) > Decimal('.01'):
         return 'unavailable', None
-    if opening == high == low and opening * factor > previous_adjusted:
+    if prices and prices[0]:
+        if opening > prices[0]:
+            return 'unavailable', None
+        if opening == prices[0]:
+            return 'locked', None
+    elif opening == high == low and opening * factor > previous_adjusted:
         return 'locked', None
     return 'simulated', opening * factor
 
 
-def closing_fill(bar, quote, previous_adjusted):
+def closing_fill(bar, quote, previous_adjusted, prices=None):
     price = adjusted_close(quote)
     if bar is None or price is None:
         return 'unavailable', None
@@ -51,15 +56,20 @@ def closing_fill(bar, quote, previous_adjusted):
     raw_close = positive_decimal(quote[0])
     if not all((high, low, close, volume, raw_close)) or not low <= close <= high or abs(close - raw_close) > Decimal('.01'):
         return 'unavailable', None
-    if high == low == close and (previous_adjusted is None or price < previous_adjusted):
+    if prices and prices[1]:
+        if close < prices[1]:
+            return 'unavailable', None
+        if close == prices[1]:
+            return 'exit_locked', None
+    elif high == low == close and (previous_adjusted is None or price < previous_adjusted):
         return 'exit_locked', None
     return 'simulated', price
 
 
-def next_open(bar, quote, previous_adjusted, exit_adjusted, index_open, index_close):
+def next_open(bar, quote, previous_adjusted, exit_adjusted, index_open, index_close, *, entry_limit=None):
     if not exit_adjusted or not index_open or not index_close:
         return 'unavailable', None
-    state, opening = opening_fill(bar, quote, previous_adjusted)
+    state, opening = opening_fill(bar, quote, previous_adjusted, entry_limit)
     if state != 'simulated':
         return state, None
     result = (exit_adjusted / opening - index_close / index_open) * 100 - ROUND_TRIP_COST_PCT
@@ -71,20 +81,28 @@ def adjusted_close(quote):
     return close * factor if close and amount and factor else None
 
 
-def execution_path(entry, exit_bar, quotes, signal_price, index_open, index_close):
+def execution_path(entry, exit_bar, quotes, signal_price, index_open, index_close, *,
+                   entry_limit=None, exit_limit=None, cost_pct=ROUND_TRIP_COST_PCT, slippage_pct=Decimal(0)):
     """A next-open entry and T+3 closing exit with observable quotes on the path."""
     prices = [adjusted_close(quote) for quote in quotes]
-    state, excess = next_open(entry, quotes[0], signal_price, prices[-1], index_open, index_close)
+    if not prices[-1] or not index_open or not index_close:
+        return 'unavailable', None, None
+    state, opening = opening_fill(entry, quotes[0], signal_price, entry_limit)
     if state != 'simulated':
         return state, None, None
     if not all(prices):
         return 'unavailable', None, None
-    exit_state, _ = closing_fill(exit_bar, quotes[-1], prices[-2])
+    exit_state, closing = closing_fill(exit_bar, quotes[-1], prices[-2], exit_limit)
     if exit_state != 'simulated':
         return exit_state, None, None
-    peak = positive_decimal(entry[0]) * positive_decimal(quotes[0][2])
+    friction = slippage_pct / 100
+    entry_paid = opening * (1 + friction)
+    exit_received = closing * (1 - friction)
+    excess = float((exit_received / entry_paid - index_close / index_open) * 100 - cost_pct)
+    fee = cost_pct / 200
+    peak = entry_paid * (1 + fee)
     drawdown = Decimal(0)
-    for price in prices:
+    for price in [*prices[:-1], exit_received * (1 - fee)]:
         peak = max(peak, price)
         drawdown = min(drawdown, 100 * (price / peak - 1))
     if not isfinite(excess):
