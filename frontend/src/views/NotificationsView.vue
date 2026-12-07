@@ -44,7 +44,7 @@ const source=computed(()=>typeof route.query.source==='string'?route.query.sourc
 const state=computed(()=>typeof route.query.state==='string'?route.query.state:'unread')
 const days=computed(()=>Number(route.query.days)||30),heldOnly=computed(()=>route.query.held==='1')
 const focus=computed(()=>route.query.focus==='all'?'all':'recent')
-const sources=[{value:'all',label:'全部'},{value:'review',label:'复盘待办'},{value:'short_term',label:'短线异动'},{value:'value',label:'估值修复'},{value:'seat',label:'游资／席位'},{value:'etf',label:'宽基 ETF'},{value:'revision',label:'关联数据修订'}]
+const sources=[{value:'all',label:'全部'},{value:'review',label:'复盘待办'},{value:'short_term',label:'短线异动'},{value:'value',label:'估值修复'},{value:'strategy',label:'策略归档'},{value:'seat',label:'游资／席位'},{value:'etf',label:'宽基 ETF'},{value:'revision',label:'关联数据修订'}]
 const outcomeView=computed(()=>route.query.view==='outcomes'),grouped=computed(()=>route.query.grouped!=='0'),outcomeRefresh=ref(0)
 const weeklyView=computed(()=>route.query.view==='weekly'),weeklyRefresh=ref(0)
 const data=ref<NotificationPage|null>(null),loading=ref(false),error=ref(''),notice=ref(''),working=ref(''),saving=ref(false),includeHoldings=ref(false)

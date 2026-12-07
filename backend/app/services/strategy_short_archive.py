@@ -14,12 +14,14 @@ from .job_monitor import record_progress, tracked_job
 from .price_basis import positive_decimal
 from .runtime_state import utc_now
 from .strategy_discovery import _history, discover
+from .strategy_archive_status import archive_calendar, reconcile_recent, record_attempt, record_unsaved
 from .strategy_execution import HORIZON, ROUND_TRIP_COST_PCT, adjusted_close, execution_path, opening_data
 from .strategy_index_confirmation import INDEX_BY_MARKET
+from .strategy_observation_portfolio import observation_portfolio
 
 
 MAX_DAYS = 30
-COHORTS = ('top5', 'top10', 'all', 'index_aligned', 'index_inactive', 'index_unknown',
+COHORTS = ('top5', 'top10', 'rank6_10', 'after10', 'all', 'index_aligned', 'index_inactive', 'index_unknown',
            'peer_confirmed', 'peer_unconfirmed', 'peer_unknown')
 MISSING = (None, None, None)
 
@@ -29,16 +31,24 @@ def archive_short_list(session, now=None, calendar=None):
     instant = utc(now or utc_now())
     current = instant.astimezone(SH)
     day = current.date()
+    reconcile_recent(session, day, instant, calendar or EtfService().cached_trade_dates)
     if session.get(StrategyShortSnapshot, day) is not None:
         record_progress(skipped=1, confirmed_skip=True, message='已冻结当日首次完整短线榜')
         return False
-    result = discover(session, day, now=instant, calendar=calendar, capture=True)
+    try:
+        result = discover(session, day, now=instant, calendar=calendar, capture=True)
+    except Exception:
+        session.rollback()
+        record_unsaved(session, day, instant, 'error')
+        raise
     if result['status'] == 'non_trading_day':
+        record_unsaved(session, day, instant, result['status'])
         record_progress(skipped=1, confirmed_skip=True, message='休市日')
         return False
     coverage = result['coverage']
     if (result['status'] != 'ready' or not coverage or not coverage['universe']
             or coverage['quoted'] < .90 * coverage['universe'] or coverage['evaluated'] < .85 * coverage['liquid']):
+        record_unsaved(session, day, instant, result['status'])
         record_progress(deferred=1, message=f'{day} 收盘报价或复权覆盖不足，等待下次重试')
         return False
     payload = {key: result[key] for key in (
@@ -49,7 +59,7 @@ def archive_short_list(session, now=None, calendar=None):
     statement = insert(StrategyShortSnapshot).values(trade_date=day, captured_at=instant.replace(tzinfo=None),
                                                     payload_json=json.dumps(payload, ensure_ascii=False, allow_nan=False))
     session.exec(statement.on_conflict_do_nothing(index_elements=['trade_date']))
-    session.commit()
+    record_attempt(session, day, instant, 'frozen', '已保存正式榜')
     record_progress(succeeded=1, written_rows=result['total'], message=f'{day} 短线快照已冻结')
     return True
 
@@ -60,6 +70,10 @@ def memberships(row):
         groups.append('top10')
     if row['rank'] <= 5:
         groups.append('top5')
+    elif row['rank'] <= 10:
+        groups.append('rank6_10')
+    else:
+        groups.append('after10')
     index = row['index_confirmation']['status']
     groups.append(f'index_{index}' if index in ('aligned', 'inactive') else 'index_unknown')
     peers = row['peer_evidence'] or []
@@ -88,6 +102,20 @@ def summarize(samples):
             'better_days': sum(value > 0 for value in average)}
 
 
+def same_day_comparison(left, right, name):
+    series = []
+    for group in (left, right):
+        daily = defaultdict(list)
+        for day, state, excess, _ in group:
+            if state == 'simulated':
+                daily[day].append(excess)
+        series.append(daily)
+    a, b = series
+    common = sorted(a.keys() & b.keys())
+    return {'against': name, 'days': len(common),
+            'difference_pct': mean(mean(a[day]) - mean(b[day]) for day in common) if common else None}
+
+
 def archive_outcomes(session, as_of=None, now=None, calendar=None):
     local = utc(now or utc_now()).astimezone(SH)
     target = as_of or local.date()
@@ -96,18 +124,19 @@ def archive_outcomes(session, as_of=None, now=None, calendar=None):
     archives = list(reversed(session.exec(select(StrategyShortSnapshot).where(
         StrategyShortSnapshot.trade_date <= target).order_by(StrategyShortSnapshot.trade_date.desc()).limit(MAX_DAYS)).all()))
     signals = [(record.trade_date, json.loads(record.payload_json)['items']) for record in archives]
+    read_calendar = calendar or EtfService().cached_trade_dates
     result = {'archive_days': len(archives), 'from': str(signals[0][0]) if signals else None,
               'through': str(signals[-1][0]) if signals else None, 'as_of': str(target),
-              'horizon': HORIZON, 'cost_pct': float(ROUND_TRIP_COST_PCT), 'groups': {}}
+              'horizon': HORIZON, 'cost_pct': float(ROUND_TRIP_COST_PCT), 'groups': {},
+              'calendar': archive_calendar(session, target, local, read_calendar), 'portfolio': None, 'comparisons': []}
     if not signals:
         return result
-    read_calendar = calendar or EtfService().cached_trade_dates
     cached = read_calendar(signals[0][0], target)
     days = sorted({day for day in cached[0] if day <= target and (day < local.date() or local.hour >= 15)}) if cached else []
     positions = {day: i for i, day in enumerate(days)}
     codes = {row['code'] for _, rows in signals for row in rows}
     ranges = {day: days[positions[day]:positions[day] + HORIZON + 1] for day, _ in signals if day in positions}
-    needed = sorted({d for window in ranges.values() if len(window) > HORIZON for d in window})
+    needed = days
     index_codes = tuple(INDEX_BY_MARKET.values())
     quotes = _history(session, codes, needed) if needed else {}
     bars, index_open = opening_data(session, codes, needed, index_codes) if needed else ({}, {})
@@ -134,4 +163,12 @@ def archive_outcomes(session, as_of=None, now=None, calendar=None):
             for group in memberships(row):
                 cohorts[group].append((day, *outcome))
     result['groups'] = {group: summarize(cohorts[group]) for group in COHORTS}
+    result['comparisons'] = [same_day_comparison(cohorts['top5'], cohorts[key], key) for key in ('rank6_10', 'after10')]
+    # Incomplete whole-market sessions are kept in the outcome calendar until quotes are available.
+    known_closes = {day for (_, day), price in index_close.items() if price}
+    known_closes.update(day for history in quotes.values() for day in history)
+    latest_quote = max(known_closes, default=None)
+    mark_days = [day for day in days if latest_quote is not None and day <= latest_quote]
+    result['portfolio'] = observation_portfolio({day: [row['code'] for row in rows[:5]] for day, rows in signals},
+                                                mark_days, quotes, bars) if mark_days else None
     return result

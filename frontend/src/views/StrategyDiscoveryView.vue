@@ -22,7 +22,7 @@
 
     <StrategyDiagnosis :date="selectedDate ?? data?.date ?? undefined" />
     <StrategyCalibration />
-    <ShortStrategyOutcomes :date="selectedDate" />
+    <ShortStrategyOutcomes :date="selectedDate" :show-status="route.query.archive_status === '1'" />
     <p v-if="error" class="state error" role="alert">{{ error }}</p>
     <p v-else-if="loading" class="state" role="status">正在核对日线与复权因子…</p>
     <template v-else-if="data">

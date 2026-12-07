@@ -55,7 +55,7 @@ class OutcomeReview:
                     'verified_at':utc(verification.updated_at).isoformat() if verification else None,
                     'feedback':None,'link':{'path':'/review','query':{'date':str(day),'observation':str(row.id)}}})
             return result,0
-        ids=select(func.min(ShortTermEvent.id)).where(ShortTermEvent.business_date>=start, ShortTermEvent.mode!='value',
+        ids=select(func.min(ShortTermEvent.id)).where(ShortTermEvent.business_date>=start, ShortTermEvent.mode.in_(('close', 'intraday')),
             ShortTermEvent.business_date<=day,ShortTermEvent.active.is_(True),ShortTermEvent.notify.is_(True),
             ShortTermEvent.detected_at<=self.now.replace(tzinfo=None)).group_by(ShortTermEvent.event_key,ShortTermEvent.cycle)
         records=session.exec(select(ShortTermEvent.id,ShortTermEvent.event_key,ShortTermEvent.cycle,ShortTermEvent.subject,

@@ -12,7 +12,7 @@ from ..models import StrategyValueSnapshot
 from .etf_service import EtfService
 from .price_basis import positive_decimal
 from .strategy_discovery import _history
-from .strategy_repair_lifecycle import CLOSED_HISTORY_DAYS, FOLLOW_DAYS, close_repair, entry_basis
+from .strategy_repair_lifecycle import CLOSED_HISTORY_DAYS, FOLLOW_DAYS, close_repair, compare_fixed_peers, entry_basis
 
 
 LOOKBACK = 3
@@ -92,14 +92,21 @@ def build_repair(session, sessions, period, items, quality, basis, *, min_relati
         last_end[row['code']] = max(row['ended_on'], last_end.get(row['code'], ''))
     labels = {row['code']: row for row in items}
     carried = previous.get('entries', {})
+    peers_by_industry = defaultdict(dict)
+    for code, (industry, _, pe) in basis.items():
+        peers_by_industry[industry][code] = pe
     entries = {}
     for code, company in labels.items():
         earlier = carried.get(code, {})
         if last_end.get(code, '') >= earlier.get('entered_on', date_text):
             earlier = {}
+        frozen = earlier.get('entry_basis')
+        if not frozen or not frozen.get('peers'):
+            peers = {peer: pe for peer, pe in peers_by_industry[company['industry']].items() if peer != code}
+            frozen = entry_basis(company, date_text, peers)
         entries[code] = {'name': company['name'], 'industry': company['industry'],
                          'entered_on': earlier.get('entered_on', date_text),
-                         'entry_basis': earlier.get('entry_basis') or entry_basis(company, date_text)}
+                         'entry_basis': frozen}
     # A stock may leave the value list while its discount is narrowing.
     recent = dict(entries)
     for _, (snapshot, _) in sorted(prior.items(), reverse=True):
@@ -111,7 +118,7 @@ def build_repair(session, sessions, period, items, quality, basis, *, min_relati
               'min_relative_return': min_relative_return}
     if not ready:
         for row in tracked.values():
-            former = {**row, 'status': 'insufficient', 'hit': False, 'stalled_days': 0, 'evidence': None}
+            former = {**row, 'status': 'insufficient', 'hit': False, 'stalled_days': 0, 'evidence': None, 'fixed_peers': None}
             if not recovered and str(day - timedelta(days=FOLLOW_DAYS)) >= row['first_signal']:
                 closed.append({**former, 'ended_on': date_text, 'end_reason': 'expired'})
             else:
@@ -152,6 +159,10 @@ def build_repair(session, sessions, period, items, quality, basis, *, min_relati
         status = ('confirmed' if confirmed else 'started') if hit else (
             'risk' if risk else 'insufficient' if evidence is None else 'tracking')
         current = quality.get(code) or {}
+        frozen = row.get('entry_basis') if row else recent[code].get('entry_basis')
+        if current and (not frozen or not frozen.get('peers')):
+            peers = {peer: pe for peer, pe in peers_by_industry[industry].items() if peer != code}
+            frozen = entry_basis(current, date_text, peers)
         qualified = row.get('notify_eligible', True) if row else bool(hit and evidence['relative_return'] >= min_relative_return)
         risk_on = row.get('risk_on') if row else None
         if not risk_on and first and risk == 'fundamentals' and not recovered:
@@ -162,7 +173,7 @@ def build_repair(session, sessions, period, items, quality, basis, *, min_relati
             'risk_on': risk_on, 'financial_failure': financial_failure,
             'notify_eligible': qualified,
             'entered_on': row['entered_on'] if row else recent[code]['entered_on'],
-            'entry_basis': row.get('entry_basis') if row else recent[code].get('entry_basis'),
+            'entry_basis': frozen,
             'in_value_list': code in labels, 'evidence': evidence, 'control': row['control'] if row else [],
             'confirmation_control': row.get('confirmation_control', []) if row else [],
             'cash_coverage': current.get('cash_coverage'), 'adjusted_ttm': current.get('adjusted_ttm'),
@@ -170,6 +181,7 @@ def build_repair(session, sessions, period, items, quality, basis, *, min_relati
             'normalized_pe': current.get('normalized_pe'), 'announced_on': current.get('announced_on'),
             'peer_pe': current.get('peer_pe'), 'peer_count': current.get('peer_count'),
         }
+        new_row['fixed_peers'] = compare_fixed_peers(new_row['entry_basis'], current, basis)
         reason = close_repair(new_row, row, current, day, consecutive=bool(previous), recovered=recovered)
         if reason:
             closed.append({**new_row, 'ended_on': date_text, 'end_reason': reason})

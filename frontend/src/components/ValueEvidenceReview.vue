@@ -50,7 +50,7 @@ const sections = [
 ] as const
 const evidenceLabels: Record<string, string> = {
   company: '公司与报告期', valuation: '估值', fundamentals: '盈利与现金流',
-  repair: '规则状态', price_and_peers: '股价与同行',
+  repair: '规则状态', price_and_peers: '股价与同行', fixed_peers: '固定同行折价贡献',
 }
 
 function formatTime(value: string | null) {

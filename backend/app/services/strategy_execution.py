@@ -29,8 +29,8 @@ def opening_data(session, codes, days, indices):
     return bars, benchmarks
 
 
-def next_open(bar, quote, previous_adjusted, exit_adjusted, index_open, index_close):
-    if bar is None or not previous_adjusted or not exit_adjusted or not index_open or not index_close:
+def opening_fill(bar, quote, previous_adjusted):
+    if bar is None or not previous_adjusted:
         return 'unavailable', None
     opening, high, low, close, volume = map(positive_decimal, bar)
     quote_close, amount, factor = map(positive_decimal, quote)
@@ -40,7 +40,29 @@ def next_open(bar, quote, previous_adjusted, exit_adjusted, index_open, index_cl
         return 'unavailable', None
     if opening == high == low and opening * factor > previous_adjusted:
         return 'locked', None
-    result = (exit_adjusted / (opening * factor) - index_close / index_open) * 100 - ROUND_TRIP_COST_PCT
+    return 'simulated', opening * factor
+
+
+def closing_fill(bar, quote, previous_adjusted):
+    price = adjusted_close(quote)
+    if bar is None or price is None:
+        return 'unavailable', None
+    _, high, low, close, volume = map(positive_decimal, bar)
+    raw_close = positive_decimal(quote[0])
+    if not all((high, low, close, volume, raw_close)) or not low <= close <= high or abs(close - raw_close) > Decimal('.01'):
+        return 'unavailable', None
+    if high == low == close and (previous_adjusted is None or price < previous_adjusted):
+        return 'exit_locked', None
+    return 'simulated', price
+
+
+def next_open(bar, quote, previous_adjusted, exit_adjusted, index_open, index_close):
+    if not exit_adjusted or not index_open or not index_close:
+        return 'unavailable', None
+    state, opening = opening_fill(bar, quote, previous_adjusted)
+    if state != 'simulated':
+        return state, None
+    result = (exit_adjusted / opening - index_close / index_open) * 100 - ROUND_TRIP_COST_PCT
     return 'simulated', float(result)
 
 
@@ -55,14 +77,11 @@ def execution_path(entry, exit_bar, quotes, signal_price, index_open, index_clos
     state, excess = next_open(entry, quotes[0], signal_price, prices[-1], index_open, index_close)
     if state != 'simulated':
         return state, None, None
-    if exit_bar is None or not all(prices):
+    if not all(prices):
         return 'unavailable', None, None
-    _, high, low, close, volume = map(positive_decimal, exit_bar)
-    raw_close = positive_decimal(quotes[-1][0])
-    if not all((high, low, close, volume, raw_close)) or not low <= close <= high or abs(close - raw_close) > Decimal('.01'):
-        return 'unavailable', None, None
-    if high == low == close and prices[-1] < prices[-2]:
-        return 'exit_locked', None, None
+    exit_state, _ = closing_fill(exit_bar, quotes[-1], prices[-2])
+    if exit_state != 'simulated':
+        return exit_state, None, None
     peak = positive_decimal(entry[0]) * positive_decimal(quotes[0][2])
     drawdown = Decimal(0)
     for price in prices:

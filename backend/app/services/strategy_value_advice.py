@@ -59,6 +59,8 @@ def advice_context(snapshot, code):
     ]
     if repair and repair.get('end_reason'):
         facts[-1]['end_reason'] = repair['end_reason']
+    if repair and repair.get('fixed_peers'):
+        facts.append({'id': 'fixed_peers', **repair['fixed_peers']})
     if repair and repair['evidence']:
         facts.append({'id': 'price_and_peers', **repair['evidence']})
     return {'as_of': snapshot['date'], 'facts': facts}

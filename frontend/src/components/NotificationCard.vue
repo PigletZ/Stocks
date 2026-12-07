@@ -27,7 +27,7 @@ watch([()=>props.item.key,()=>props.date,()=>props.item.feedback?.id],()=>{const
 function feedbackToggle(event:Event){if((event.target as HTMLDetailsElement).open)loadHistory()}
 function loadHistory(page=1){if(props.item.event)loader.load(signal=>fetchSignalFeedbackHistory(props.item.event!.id,props.date,page,signal))}
 async function save(){if(!props.item.event||saving.value)return;saving.value=true;feedbackError.value='';try{await saveSignalFeedback(props.item.event.id,props.date,rating.value,comment.value);if(disposed)return;emit('feedback');loadHistory()}catch(e:any){if(!disposed)feedbackError.value=typeof e?.response?.data?.detail==='string'?e.response.data.detail:'反馈保存结果未确认，请刷新核对。'}finally{if(!disposed)saving.value=false}}
-function sourceLabel(value:string){return ({review:'复盘待办',short_term:'短线异动',value:'估值修复',seat:'游资／席位',etf:'宽基 ETF',revision:'关联数据修订'} as Record<string,string>)[value]||value}
+function sourceLabel(value:string){return ({review:'复盘待办',short_term:'短线异动',value:'估值修复',strategy:'策略归档',seat:'游资／席位',etf:'宽基 ETF',revision:'关联数据修订'} as Record<string,string>)[value]||value}
 function stateLabel(value:string){return ({unread:'未处理',read:'已读',ignored:'本轮忽略',snoozed:'已暂缓',resolved:'条件解除',cooling:'冷却中'} as Record<string,string>)[value]||value}
 function ratingLabel(value:string){return ({useful:'有帮助',noise:'重复／干扰',incorrect:'疑似误报',clear:'已撤回'} as Record<string,string>)[value]||value}
 function value(text:string){const n=Number(text);return text&&Number.isFinite(n)?n.toLocaleString('zh-CN',{maximumFractionDigits:2}):text||'—'}

@@ -336,7 +336,8 @@ def read_value_snapshot(session, target, page):
     basis = {key: snapshot[key] for key in ('date', 'report_period', 'annual_periods', 'rules')}
     repair = snapshot.get('repair', {'ready': False, 'items': []})
     redacted = {
-        key: [{field: value for field, value in item.items()
+        key: [{field: ({column: amount for column, amount in value.items() if column != 'peers'}
+                       if field == 'entry_basis' and value else value) for field, value in item.items()
                if field not in ('control', 'confirmation_control', 'hit', 'stalled_days')}
               for item in repair.get(key, [])]
         for key in ('items', 'closed')

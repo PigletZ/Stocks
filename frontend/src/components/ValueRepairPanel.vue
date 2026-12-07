@@ -31,7 +31,8 @@
                 <small v-if="row.first_signal">首次 {{ row.first_signal }}<template v-if="row.confirmed_on"> · 确认 {{ row.confirmed_on }}</template></small></td>
               <td>
                 <strong v-if="row.evidence">相对同行 {{ signed(row.evidence.relative_return * 100, ' 个百分点') }}</strong>
-                <small v-if="row.entry_basis || row.discount != null">
+                <small v-if="row.fixed_peers">同组折价 {{ discount(row.fixed_peers.start_discount) }} → {{ discount(row.fixed_peers.current_discount) }}</small>
+                <small v-else-if="row.entry_basis || row.discount != null">
                   基准折价 {{ row.entry_basis ? discount(row.entry_basis.discount) : '—' }} · {{ row.ended_on ? '结束' : '当前' }}折价 {{ row.discount != null ? discount(row.discount) : '—' }}
                 </small>
                 <small v-else-if="row.evidence">折价 {{ discount(row.evidence.discount_before) }} → {{ discount(row.evidence.discount_now) }}</small>
@@ -45,6 +46,13 @@
               <td colspan="4">
                 <p v-if="row.entered_on">本轮入榜 {{ row.entered_on }}</p>
                 <p v-if="row.entry_basis">折价基准日期 {{ row.entry_basis.date }}</p>
+                <p v-if="row.fixed_peers">
+                  固定同行 {{ row.fixed_peers.matched }}/{{ row.fixed_peers.total }} 只 · 折价收窄贡献
+                  市值 {{ signed(row.fixed_peers.price_effect * 100, ' 个百分点') }} ·
+                  盈利 {{ signed(row.fixed_peers.profit_effect * 100, ' 个百分点') }} ·
+                  同行倍数 {{ signed(row.fixed_peers.peer_effect * 100, ' 个百分点') }}
+                </p>
+                <p v-else-if="row.entry_basis && !row.ended_on">固定同行覆盖待确认。</p>
                 <p v-if="row.risk">{{ row.financial_failure ? financialRisks[row.financial_failure] : risks[row.risk] }}</p>
                 <template v-if="row.evidence">
                   <p>复权股价 {{ signed(row.evidence.stock_return * 100, '%') }} · 同行 {{ signed(row.evidence.peer_return * 100, '%') }} · 同行样本 {{ row.evidence.peer_count }} 只</p>

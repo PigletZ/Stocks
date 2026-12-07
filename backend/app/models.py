@@ -277,6 +277,15 @@ class StrategyShortSnapshot(SQLModel, table=True):
     payload_json: str
 
 
+class StrategyShortArchiveRun(SQLModel, table=True):
+    __tablename__ = 'strategy_short_archive_run'
+
+    trade_date: date = Field(primary_key=True)
+    checked_at: datetime
+    state: str
+    note: str
+
+
 class StrategyValueAdvice(SQLModel, table=True):
     """Cached, dated model advice tied to an exact set of value evidence."""
     __tablename__ = 'strategy_value_advice'

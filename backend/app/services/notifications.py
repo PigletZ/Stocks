@@ -11,7 +11,7 @@ from .notification_groups import groups
 from .signal_feedback import latest as latest_feedback
 from .etf_service import EtfService
 
-SOURCES = ('review', 'short_term', 'seat', 'etf', 'revision', 'value')
+SOURCES = ('review', 'short_term', 'seat', 'etf', 'revision', 'value', 'strategy')
 
 
 def event_rows(session, start, day, now):
@@ -42,7 +42,7 @@ class NotificationService:
         events = event_rows(session, start, day, self.now)
         feedback=latest_feedback(session,[row['id'] for row in events],day)
         for row in events:
-            kind = 'value' if row['mode'] == 'value' else 'seat' if row['kind'].startswith('seat_flow_') else 'etf' if row['category']=='etf' else 'short_term'
+            kind = row['mode'] if row['mode'] in ('value', 'strategy') else 'seat' if row['kind'].startswith('seat_flow_') else 'etf' if row['category']=='etf' else 'short_term'
             code = row['subject'] if row['category']=='stock' else None
             status = 'resolved' if not row['active'] else 'ignored' if row['ignored'] else 'unread' if row['unread'] else 'cooling' if row['cooling'] else 'read'
             query = {'tab':'short-term','mode':row['mode'],'date':row['date'],'event':str(row['id'])}
@@ -55,6 +55,8 @@ class NotificationService:
             if kind == 'value':
                 link = evidence = {'path': '/strategies', 'query': {'tab': 'value', 'value_date': row['date'],
                                                                     'value_code': code}}
+            elif kind == 'strategy':
+                link = evidence = {'path': '/strategies', 'query': {'date': row['date'], 'archive_status': '1'}}
             items.append({'key':'event:'+str(row['id']),'source':kind,'title':row['title'],
                 'message':row['snapshot']['rule'],'priority':row['level'],'date':row['date'],
                 'code':code,'name':row['snapshot'].get('name'),'unread':row['unread'],'state':status,
@@ -78,7 +80,7 @@ class NotificationService:
             if calendar:
                 recent=sorted(set(value for value in calendar[0] if value<=day))[-3:]
                 calendar_known=len(recent)==3
-            if calendar_known:items=[row for row in items if row['source'] in ('review','revision') or row['date'] in {str(value) for value in recent}]
+            if calendar_known:items=[row for row in items if row['source'] in ('review','revision','strategy') or row['date'] in {str(value) for value in recent}]
         unread_groups=groups([row for row in items if row['unread']])
         counts = {'unread':sum(item['unread'] for item in items), 'total':len(items),
             'holdings_unread':sum(item['unread'] and bool(item['holding']) for item in items),

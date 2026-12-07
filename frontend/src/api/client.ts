@@ -746,7 +746,7 @@ export async function fetchStrategyDiscovery(date: string | undefined, page: num
   return (await api.get('/strategies/volume-price-strength', { params: { date, page, view }, signal })).data
 }
 
-export type ShortArchiveCohort = 'top5' | 'top10' | 'all' | 'index_aligned' | 'index_inactive'
+export type ShortArchiveCohort = 'top5' | 'top10' | 'rank6_10' | 'after10' | 'all' | 'index_aligned' | 'index_inactive'
   | 'index_unknown' | 'peer_confirmed' | 'peer_unconfirmed' | 'peer_unknown'
 export interface ShortArchiveMetrics {
   total: number; days: number; simulated: number; pending: number; locked: number; exit_locked: number
@@ -755,6 +755,13 @@ export interface ShortArchiveMetrics {
 export interface ShortArchiveReport {
   archive_days: number; from: string | null; through: string | null; as_of: string
   horizon: number; cost_pct: number; groups: Partial<Record<ShortArchiveCohort, ShortArchiveMetrics>>
+  calendar: { date: string; state: 'frozen' | 'closed' | 'unknown' | 'pending' | 'retry' | 'missing'; note: string; checked_at: string | null }[]
+  comparisons: { against: 'rank6_10' | 'after10'; days: number; difference_pct: number | null }[]
+  portfolio: {
+    slots: number; net_return_pct: number | null; max_drawdown_pct: number | null
+    totals: Record<'buys' | 'sells' | 'buy_locked' | 'exit_delayed' | 'unavailable' | 'repeated' | 'full', number>
+    days: { date: string; equity: number; invested_pct: number; drawdown_pct: number; positions: number; stale: number }[]
+  } | null
 }
 export async function fetchShortArchiveOutcomes(date?: string, signal?: AbortSignal): Promise<ShortArchiveReport> {
   return (await api.get('/strategies/volume-price-strength/archived-outcomes', { params: { date }, timeout: 30000, signal })).data
@@ -803,6 +810,10 @@ export interface ValueRepairRow {
   discount?: number | null
   ended_on?: string
   end_reason?: 'completed' | 'interrupted' | 'financial' | 'expired'
+  fixed_peers?: {
+    start_discount: number; current_discount: number; price_effect: number; profit_effect: number
+    peer_effect: number; peer_pe_before: number; peer_pe_now: number; matched: number; total: number
+  } | null
   in_value_list: boolean
   risk: 'fundamentals' | 'peer_decline' | null
   evidence: {
@@ -1580,7 +1591,7 @@ export interface ShortTermSettings {
   minute_amount_multiple:string; minute_amount_floor:string; daily_move_pct:string; daily_amount_multiple:string
 }
 export interface ShortTermEvent {
-  id:number; key:string; date:string; mode:'intraday'|'close'|'value'; category:string; subject:string; kind:string; title:string
+  id:number; key:string; date:string; mode:'intraday'|'close'|'value'|'strategy'; category:string; subject:string; kind:string; title:string
   level:number; cycle:number; active:boolean; detected_at:string; unread:boolean; ignored:boolean; cooling:boolean; notify:boolean
   snapshot:{actual:string; baseline:string; unit:string; rule:string; observed_at:string; source:string; name:string|null;
     scope_note:string; batch_id?:number; holding?:HoldingReference; observations:{id:number;date:string;reason:string}[]}
@@ -1616,7 +1627,7 @@ export async function fetchSavedShortTermEvent(id:number,date:string,signal?:Abo
   return (await api.get(`/short-term/events/${id}`,{params:{date},signal})).data
 }
 
-export type NotificationSource = 'review'|'short_term'|'seat'|'etf'|'revision'|'value'
+export type NotificationSource = 'review'|'short_term'|'seat'|'etf'|'revision'|'value'|'strategy'
 export interface HoldingReference {quantity:number;source:'journal'|'manual';as_of:string;recorded_at:string;captured_at?:string}
 export interface NotificationItem {
   key:string;source:NotificationSource;title:string;message:string;priority:number;date:string;code:string|null;name:string|null
