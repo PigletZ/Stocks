@@ -1,4 +1,4 @@
-"""A forward paper portfolio formed from the first five frozen short signals."""
+"""Advance a paper portfolio using a fixed slice of each frozen ranking."""
 from dataclasses import dataclass, field
 from decimal import Decimal
 
@@ -41,7 +41,7 @@ class Portfolio:
 COUNTERS = ('buys', 'sells', 'buy_locked', 'exit_delayed', 'unavailable', 'repeated', 'full')
 
 
-def advance_day(portfolio, day, previous, signals, quotes, bars, limits):
+def advance_day(portfolio, day, previous, signals, quotes, bars, limits, suspended=()):
     portfolio.session_no += 1
     current = portfolio.session_no
     positions = portfolio.positions
@@ -57,6 +57,9 @@ def advance_day(portfolio, day, previous, signals, quotes, bars, limits):
         if len(positions) >= SLOTS or budget <= 0:
             daily['full'] += 1
             events.append({'code': code, 'action': 'full'})
+            continue
+        if code in suspended:
+            events.append({'code': code, 'action': 'buy_suspended'})
             continue
         own = quotes.get(code, {})
         official = limits.get((code, day))
@@ -76,7 +79,8 @@ def advance_day(portfolio, day, previous, signals, quotes, bars, limits):
         quote = quotes.get(code, {}).get(day, MISSING_QUOTE)
         if current >= position.expires:
             official = limits.get((code, day))
-            state, price = closing_fill(bars.get((code, day)), quote, position.mark, official)
+            state, price = ('exit_suspended', None) if code in suspended else closing_fill(
+                bars.get((code, day)), quote, position.mark, official)
             if state == 'simulated':
                 proceeds = position.units * price * (1 - FEE)
                 portfolio.cash += proceeds

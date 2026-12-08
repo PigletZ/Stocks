@@ -1,6 +1,7 @@
 """Local cache of the source-provided raw daily stock price limits."""
 import re
 from datetime import timedelta
+from math import isnan
 
 from sqlalchemy import func
 from sqlalchemy.dialects.sqlite import insert
@@ -42,6 +43,27 @@ def normalized_limits(frame, day):
             raise ValueError('同日涨跌停价格出现冲突')
         rows[code] = prices
     return rows
+
+
+def full_day_suspensions(day):
+    """Use positive evidence of a full-day halt to resolve a missing daily bar."""
+    source = TushareClient(settings.tushare_token, timeout=10)
+    expected = day.strftime('%Y%m%d')
+    try:
+        frame = source.suspend_d(trade_date=expected, suspend_type='S',
+                                 fields='ts_code,trade_date,suspend_type,suspend_timing')
+    except TushareError:
+        return set()
+    result = set()
+    for row in frame.to_dict(orient='records'):
+        code = row.get('ts_code')
+        timing = row.get('suspend_timing')
+        if (isinstance(code, str) and re.fullmatch(r'\d{6}\.(SH|SZ)', code)
+                and str(row.get('trade_date')) == expected and row.get('suspend_type') == 'S'
+                and (timing is None or isinstance(timing, str) and not timing.strip()
+                     or isinstance(timing, float) and isnan(timing))):
+            result.add(code[:6])
+    return result
 
 
 @tracked_job('strategy-price-limits')

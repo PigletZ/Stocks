@@ -752,6 +752,39 @@ export interface ShortArchiveMetrics {
   total: number; days: number; simulated: number; pending: number; locked: number; exit_locked: number
   unavailable: number; net_excess_pct: number | null; drawdown_pct: number | null; better_days: number
 }
+export interface PortfolioIssue {
+  group: 'top5' | 'rank6_10' | 'benchmark'
+  code: string | null
+  phase: 'entry' | 'exit' | 'mark'
+  fields: ('fill' | 'limit' | 'close' | 'indices')[]
+}
+interface PortfolioRevision {
+  number: number
+  recorded_at: string
+  replaced_at: string
+  reason: 'comparison_added' | 'data_rechecked' | 'earlier_day_rechecked'
+  top5: Pick<PortfolioDay, 'equity' | 'buys' | 'sells'>
+  rank6_10: Pick<PortfolioDay, 'equity' | 'buys' | 'sells'> | null
+  issues: PortfolioIssue[]
+}
+export interface PortfolioDay {
+  date: string; equity: number; invested_pct: number; drawdown_pct: number; positions: number
+  stale: number; cash_pct: number; buys: number; sells: number
+  events: { code: string; action: string; price?: number; cash_change?: number; official?: boolean; phase?: string }[]
+}
+interface PortfolioSummary {
+  slots: number; started_on: string | null; net_return_pct: number | null; max_drawdown_pct: number | null
+  totals: Record<'buys' | 'sells' | 'buy_locked' | 'exit_delayed' | 'unavailable' | 'repeated' | 'full', number>
+}
+export interface ShortPortfolio extends PortfolioSummary {
+  through: string
+  first_pending: string | null
+  days: (PortfolioDay & { issues: PortfolioIssue[]; revisions: PortfolioRevision[] })[]
+  comparison: {
+    rank6_10: PortfolioSummary & { days: PortfolioDay[] }
+    benchmark: Pick<PortfolioSummary, 'net_return_pct' | 'max_drawdown_pct'> & { days: { date: string; equity: number | null }[] }
+  } | null
+}
 export interface ShortArchiveReport {
   archive_days: number; from: string | null; through: string | null; as_of: string
   horizon: number; cost_pct: number; groups: Partial<Record<ShortArchiveCohort, ShortArchiveMetrics>>
@@ -759,12 +792,7 @@ export interface ShortArchiveReport {
   comparisons: { against: 'rank6_10' | 'after10'; days: number; difference_pct: number | null }[]
   scenarios: (ShortArchiveMetrics & { id: 'low' | 'base' | 'stress'; fee_pct: number; slippage_pct: number })[]
   limit_coverage: { known: number; attempted: number }
-  portfolio: {
-    slots: number; started_on: string | null; through: string; net_return_pct: number | null; max_drawdown_pct: number | null
-    totals: Record<'buys' | 'sells' | 'buy_locked' | 'exit_delayed' | 'unavailable' | 'repeated' | 'full', number>
-    days: { date: string; equity: number; invested_pct: number; drawdown_pct: number; positions: number; stale: number; cash_pct: number
-      events: { code: string; action: string; price?: number; cash_change?: number; official?: boolean; phase?: string }[] }[]
-  } | null
+  portfolio: ShortPortfolio | null
 }
 export async function fetchShortArchiveOutcomes(date?: string, signal?: AbortSignal): Promise<ShortArchiveReport> {
   return (await api.get('/strategies/volume-price-strength/archived-outcomes', { params: { date }, timeout: 30000, signal })).data

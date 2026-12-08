@@ -1,3 +1,4 @@
+import json
 import os
 import unittest
 from datetime import date, datetime, timedelta, timezone
@@ -10,7 +11,9 @@ from unittest.mock import patch
 with patch.dict(os.environ, {
     'AUTH_USERNAME': 'archive-fixture', 'AUTH_PASSWORD': 'fixture-only', 'AUTH_SECRET': 'fixture-signing-key-' * 3,
 }):
-    from app.models import Bar, ShortTermEvent, Stock, StockAdjustmentFactor, StockDailyQuote, StrategyPortfolioDay, StrategyShortSnapshot, WatchlistItem
+    from app.models import (Bar, IndexDaily, ShortTermEvent, Stock, StockAdjustmentFactor, StockDailyQuote,
+                            StrategyPortfolioDay, StrategyPortfolioRevision, StrategyPriceLimit, StrategyShortSnapshot,
+                            WatchlistItem)
     from app.services.strategy_archive_status import record_attempt, record_unsaved
     from app.services.strategy_discovery import discover
     from app.services.strategy_execution import closing_fill, execution_path, opening_fill
@@ -70,6 +73,81 @@ class ShortArchiveTests(unittest.TestCase):
             self.assertEqual(latest['days'][0]['positions'], 1)
             self.assertGreater(latest['days'][0]['equity'], 1)
             self.assertEqual(session.get(StrategyPortfolioDay, days[1]).payload_json, first)
+
+    def test_delayed_bar_and_limit_revise_dependent_days_and_keep_originals(self):
+        engine = create_engine('sqlite://')
+        self.addCleanup(engine.dispose)
+        SQLModel.metadata.create_all(engine)
+        days = [date(2026, 12, i) for i in (4, 7, 8)]
+        now = datetime(2026, 12, 8, 13, tzinfo=timezone.utc)
+        codes = [f'60000{i}' for i in range(1, 7)]
+        late = codes[-1]
+
+        def calendar(start, end):
+            return [day for day in days if start <= day <= end], now
+
+        def bar(code):
+            return Bar(stock_code=code, timestamp=datetime(2026, 12, 7), interval='1d',
+                       open=10, close=10, low=9.9, high=10.1, volume=100)
+
+        with Session(engine) as session:
+            session.add(StrategyShortSnapshot(trade_date=days[0], payload_json=json.dumps(
+                {'items': [{'code': code} for code in codes]})))
+            for i, day in enumerate(days):
+                for code in codes:
+                    session.add(StockDailyQuote(stock_code=code, trade_date=day, close=10 + (i == 2), amount=100))
+                    session.add(StockAdjustmentFactor(stock_code=code, trade_date=day, factor='1'))
+                for code, initial in (('000001', 3000), ('399001', 12000)):
+                    value = initial * (1 + .01 * i)
+                    session.add(IndexDaily(code=code, name=code, trade_date=day, open=value, high=value, low=value,
+                                           close=value, volume=1, amount=1, change=0, change_pct=0))
+            for code in codes[:-1]:
+                session.add(bar(code))
+                session.add(StrategyPriceLimit(trade_date=days[1], stock_code=code, upper_price='11', lower_price='9'))
+            session.commit()
+            advance = advance_portfolio.__wrapped__
+            self.assertEqual(advance(session, now=now, calendar=calendar), 3)
+            original = session.get(StrategyPortfolioDay, days[1]).payload_json
+            report = read_portfolio(session, days[-1], 30)
+            self.assertEqual(report['first_pending'], str(days[1]))
+            self.assertEqual(report['days'][1]['buys'], 5)
+            self.assertEqual(report['comparison']['rank6_10']['days'][1]['buys'], 0)
+            self.assertAlmostEqual(report['comparison']['benchmark']['net_return_pct'], 2)
+            self.assertEqual(advance(session, now=now, calendar=calendar), 0)
+
+            session.add(bar(late))
+            session.add(StrategyPriceLimit(trade_date=days[1], stock_code=late, upper_price='11', lower_price='9'))
+            session.commit()
+            self.assertEqual(advance(session, now=now + timedelta(minutes=1), calendar=calendar), 2)
+            report = read_portfolio(session, days[-1], 30)
+            self.assertIsNone(report['first_pending'])
+            self.assertEqual(report['comparison']['rank6_10']['days'][-1]['positions'], 1)
+            self.assertGreater(report['comparison']['rank6_10']['days'][-1]['equity'], 1)
+            self.assertEqual(report['days'][1]['revisions'][0]['reason'], 'data_rechecked')
+            self.assertEqual(report['days'][2]['revisions'][0]['reason'], 'earlier_day_rechecked')
+            self.assertEqual(session.get(StrategyPortfolioRevision, (days[1], 1)).payload_json, original)
+            self.assertEqual(advance(session, now=now, calendar=calendar), 0)
+
+    def test_confirmed_halt_does_not_leave_a_missing_fill(self):
+        engine = create_engine('sqlite://')
+        self.addCleanup(engine.dispose)
+        SQLModel.metadata.create_all(engine)
+        days = [date(2026, 12, i) for i in (7, 8)]
+        now = datetime(2026, 12, 8, 13, tzinfo=timezone.utc)
+        with Session(engine) as session:
+            session.add(StrategyShortSnapshot(trade_date=days[0], payload_json='{"items":[{"code":"600001"}]}'))
+            # Use an already recorded first day and a separate liquid stock to measure market coverage.
+            for day in days:
+                session.add(StockDailyQuote(stock_code='600002', trade_date=day, close=10, amount=100))
+                for code in ('000001', '399001'):
+                    session.add(IndexDaily(code=code, name=code, trade_date=day, open=100, high=100, low=100,
+                                           close=100, volume=1, amount=1, change=0, change_pct=0))
+            session.commit()
+            advance_portfolio.__wrapped__(session, now=now, calendar=lambda start, end: (days, now),
+                                          read_suspensions=lambda day: {'600001'})
+            report = read_portfolio(session, days[-1], 10)
+            self.assertIsNone(report['first_pending'])
+            self.assertEqual(report['days'][-1]['events'][0]['action'], 'buy_suspended')
 
     def test_frozen_rank_survives_quote_revision_and_live_watchlist_updates(self):
         engine = create_engine('sqlite://')

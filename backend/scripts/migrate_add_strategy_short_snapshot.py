@@ -5,10 +5,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.database import engine
-from app.models import StrategyPortfolioDay, StrategyPriceLimit, StrategyShortArchiveRun, StrategyShortSnapshot
+from app.models import StrategyPortfolioDay, StrategyPortfolioRevision, StrategyPriceLimit, StrategyShortArchiveRun, StrategyShortSnapshot
 
 
 if __name__ == '__main__':
-    for model in (StrategyShortSnapshot, StrategyShortArchiveRun, StrategyPriceLimit, StrategyPortfolioDay):
+    for model in (StrategyShortSnapshot, StrategyShortArchiveRun, StrategyPriceLimit, StrategyPortfolioDay,
+                  StrategyPortfolioRevision):
         model.__table__.create(engine, checkfirst=True)
     print('Short strategy snapshot table ready')
