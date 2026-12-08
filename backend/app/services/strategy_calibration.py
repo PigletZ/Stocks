@@ -14,10 +14,11 @@ from .holding_scope import SH, utc
 from .job_monitor import tracked_job
 from .price_basis import positive_decimal
 from .runtime_state import RuntimeStore, utc_now
-from .strategy_discovery import _checks, _history, _metrics, _pool_issue, _universe
+from .strategy_discovery import _checks, _history, _metrics, candidate_rank
 from .strategy_execution import HORIZON, empty_execution, execution_path, opening_data, record_execution, summarize_execution
+from .strategy_historical_universe import historical_universes, refresh_universes
 from .strategy_index_confirmation import INDEX_BY_MARKET
-from .strategy_price_limits import daily_limits
+from .strategy_price_limits import daily_limits, refresh_limits
 from .strategy_rules import DEFAULT_RULES, TUNING, append_version, as_of, compile_rules, next_session, timeline, version_view
 
 
@@ -43,10 +44,12 @@ def _daily():
     return {'picked': 0, 'observed': 0, 'sum_excess': 0.0, 'execution': empty_execution()}
 
 
-def compare(days, index, need_days, need_samples):
+def compare(days, index, need_days, need_samples, *, top5=False):
     pairs = []
     for day in days:
         baseline, challenger = day[0], day[index]
+        if top5:
+            baseline, challenger = baseline['top5'], challenger['top5']
         if all(row['picked'] and row['execution']['simulated'] >= 0.85 * row['picked'] for row in (baseline, challenger)):
             pairs.append((baseline['execution'], challenger['execution']))
     samples = [sum(pair[i]['simulated'] for pair in pairs) for i in (0, 1)]
@@ -66,16 +69,19 @@ def compare(days, index, need_days, need_samples):
 
 def evaluate_options(training, holdout, options):
     """验证只看训练选中的一项，不从验证集再挑看起来最好的选项。"""
-    trials = [{'parameters': option, 'training': compare(training, i, 7, 25)}
+    trials = [{'parameters': option, 'training': compare(training, i, 7, 25),
+               'training_top5': compare(training, i, 7, 15, top5=True)}
               for i, option in enumerate(options[1:], 1)]
     ranked = [(row['training']['improvement_pct'], i) for i, row in enumerate(trials, 1)
               if row['training'] and row['training']['improvement_pct'] >= MIN_ADVANTAGE
+              and acceptable_front_ranks(row['training_top5'])
               and row['training']['challenger_drawdown_pct'] >= row['training']['baseline_drawdown_pct'] - MAX_DRAWDOWN_DETERIORATION]
     if not ranked:
         return None, trials, 'training_weak'
     _, index = max(ranked, key=lambda pair: pair[0])
     validation = compare(holdout, index, HOLDOUT_DAYS, 15)
-    selected = {**trials[index - 1], 'validation': validation}
+    front_ranks = compare(holdout, index, HOLDOUT_DAYS, 15, top5=True)
+    selected = {**trials[index - 1], 'validation': validation, 'validation_top5': front_ranks}
     if validation is None:
         return selected, trials, 'validation_missing'
     if validation['baseline_excess_pct'] <= 0 and validation['challenger_excess_pct'] <= 0:
@@ -84,7 +90,14 @@ def evaluate_options(training, holdout, options):
             or validation['challenger_excess_pct'] <= 0
             or validation['challenger_drawdown_pct'] < validation['baseline_drawdown_pct'] - MAX_DRAWDOWN_DETERIORATION):
         return selected, trials, 'validation_weak'
+    if not acceptable_front_ranks(front_ranks):
+        return selected, trials, 'top5_weak'
     return selected, trials, 'recommended'
+
+
+def acceptable_front_ranks(result):
+    return bool(result and result['improvement_pct'] >= 0
+                and result['challenger_drawdown_pct'] >= result['baseline_drawdown_pct'] - MAX_DRAWDOWN_DETERIORATION)
 
 
 def _index_prices(session, days):
@@ -94,20 +107,35 @@ def _index_prices(session, days):
             IndexDaily.code.in_(codes), IndexDaily.trade_date.in_(days))).all()}
 
 
+def execution_dates(days, positions):
+    return sorted({days[i + offset] for i in positions for offset in (1, HORIZON)})
+
+
+def record_sample(row, trade, excess, verified_limits):
+    row['picked'] += 1
+    row['verified_limits'] = row.get('verified_limits', 0) + verified_limits
+    if excess is not None and isfinite(excess):
+        row['observed'] += 1
+        row['sum_excess'] += excess
+    record_execution(row['execution'], trade, excess)
+
+
 def sample_signals(session, days, positions, options):
     width = DEFAULT_RULES['history_days'] + 1
-    stocks = _universe(session, days[max(positions)])
+    universes = historical_universes(session, [days[i] for i in positions])
+    stocks = set().union(*(universe.keys() for universe in universes.values()))
     quotes = _history(session, stocks, days)
     indices = _index_prices(session, days)
-    entry_exit = sorted({days[i + offset] for i in positions for offset in (1, HORIZON)})
+    entry_exit = execution_dates(days, positions)
     bars, index_open = opening_data(session, stocks, entry_exit, tuple(INDEX_BY_MARKET.values()))
     limits = daily_limits(session, entry_exit)
     rules = [compile_rules(option) for option in options]
     lower_move = min(Decimal(str(rule['min_change_pct'])) for rule in rules)
     groups = {i: [_daily() for _ in options] for i in positions}
+    ranks = {i: [[] for _ in options] for i in positions}
     coverage = {i: {'eligible': 0, 'quoted': 0, 'liquid': 0, 'complete': 0} for i in positions}
 
-    for code, stock in stocks.items():
+    for code in sorted(stocks):
         history = quotes.get(code, {})
         prices, amounts = [], []
         for day in days:
@@ -115,11 +143,12 @@ def sample_signals(session, days, positions, options):
             price, factor_value = positive_decimal(close), positive_decimal(factor)
             prices.append(price * factor_value if price is not None and factor_value is not None else None)
             amounts.append(positive_decimal(amount))
-        code_index = INDEX_BY_MARKET[stock.exchange]
         for i in positions:
             day = days[i]
-            if _pool_issue(stock, day) is not None:
+            exchange = universes.get(day, {}).get(code)
+            if exchange is None:
                 continue
+            code_index = INDEX_BY_MARKET[exchange]
             stats = coverage[i]
             stats['eligible'] += 1
             if prices[i] is None or amounts[i] is None:
@@ -148,17 +177,21 @@ def sample_signals(session, days, positions, options):
             excess = None
             if prices[i + HORIZON] is not None and start_index and end_index:
                 excess = float((prices[i + HORIZON] / prices[i] - end_index / start_index) * 100)
+            entry_limit, exit_limit = limits.get((code, entry)), limits.get((code, end))
+            verified = bool(entry_limit and exit_limit)
             trade = execution_path(bars.get((code, entry)), bars.get((code, end)),
                                    [history.get(d, (None, None, None)) for d in days[i + 1:i + HORIZON + 1]],
                                    prices[i], index_open.get((code_index, entry)), end_index,
-                                   entry_limit=limits.get((code, entry)), exit_limit=limits.get((code, end)))
+                                   entry_limit=entry_limit, exit_limit=exit_limit) if verified else ('unavailable', None, None)
             for j in matches:
-                row = groups[i][j]
-                row['picked'] += 1
-                if excess is not None and isfinite(excess):
-                    row['observed'] += 1
-                    row['sum_excess'] += excess
-                record_execution(row['execution'], trade, excess)
+                record_sample(groups[i][j], trade, excess, verified)
+                ranks[i][j].append((candidate_rank(code, metrics), trade, excess, verified))
+
+    for i in positions:
+        for j, row in enumerate(groups[i]):
+            front = row['top5'] = _daily()
+            for _, trade, excess, verified in sorted(ranks[i][j], key=lambda sample: sample[0])[:5]:
+                record_sample(front, trade, excess, verified)
 
     valid = {
         i for i, row in coverage.items()
@@ -168,7 +201,7 @@ def sample_signals(session, days, positions, options):
     return groups, valid
 
 
-def calculate(session, *, now=None, calendar=None):
+def calculate(session, *, now=None, calendar=None, refresh=False):
     current = utc(now or utc_now()).astimezone(SH)
     today = current.date()
     read_calendar = calendar or EtfService().cached_trade_dates
@@ -217,8 +250,20 @@ def calculate(session, *, now=None, calendar=None):
         used_until = last_adopted['evidence']['holdout']['end']
         if report['holdout']['start'] <= used_until or versions[0].id != active['id']:
             return {**report, 'status': 'waiting_new_samples', 'used_until': used_until}
+    signal_days = [days[i] for i in train + test]
+    limit_days = execution_dates(days, train + test)
+    if refresh:
+        refresh_universes(session, signal_days)
+        refresh_limits(session, now=current, days=limit_days)
+    report['history_coverage'] = {
+        'pool_days': len(historical_universes(session, signal_days)), 'required_pool_days': len(signal_days),
+        'limit_days': len({day for _, day in daily_limits(session, limit_days)}), 'required_limit_days': len(limit_days),
+    }
     groups, valid = sample_signals(session, days, train + test, options)
     report['execution'] = summarize_execution([groups[i][0] for i in train + test if i in valid and i in indexed])
+    records = [groups[i][0] for i in train + test]
+    report['history_coverage'].update(attempted=sum(row['picked'] for row in records),
+                                      verified_limits=sum(row.get('verified_limits', 0) for row in records))
     for name, sample in [('training', train), ('holdout', test)]:
         report[name]['covered_days'] = sum(i in valid for i in sample)
     if sum(i in valid for i in train) < 7 or any(i not in valid for i in test):
@@ -261,7 +306,7 @@ def schedule_adjustment(session, report, *, now=None, calendar=None):
 @tracked_job('strategy-calibration')
 def run_calibration(session, store=None):
     store = store or RuntimeStore()
-    report = schedule_adjustment(session, calculate(session))
+    report = schedule_adjustment(session, calculate(session, refresh=True))
     store.write(STATE_KEY, report)
     return report
 

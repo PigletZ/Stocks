@@ -13,18 +13,26 @@ from .etf_service import EtfService
 from .holding_scope import SH, utc
 from .job_monitor import record_progress, tracked_job
 from .price_basis import positive_decimal
+from .review_records import chunks
 from .runtime_state import utc_now
 from .tushare_client import TushareClient, TushareError
 
 
-def daily_limits(session, days):
+def daily_limits(session, days, codes=None):
     if not days:
         return {}
-    return {(code, day): (positive_decimal(upper), positive_decimal(lower))
-            for code, day, upper, lower in session.exec(select(
-                StrategyPriceLimit.stock_code, StrategyPriceLimit.trade_date,
-                StrategyPriceLimit.upper_price, StrategyPriceLimit.lower_price,
-            ).where(StrategyPriceLimit.trade_date.in_(days)))}
+    query = select(StrategyPriceLimit.stock_code, StrategyPriceLimit.trade_date,
+                   StrategyPriceLimit.upper_price, StrategyPriceLimit.lower_price
+                   ).where(StrategyPriceLimit.trade_date.in_(days))
+    batches = (query,) if codes is None else (query.where(StrategyPriceLimit.stock_code.in_(batch))
+                                             for batch in chunks(sorted(codes), size=300))
+    limits = {}
+    for statement in batches:
+        for code, day, upper, lower in session.exec(statement):
+            high, low = positive_decimal(upper), positive_decimal(lower)
+            if high and low and high > low:
+                limits[code, day] = (high, low)
+    return limits
 
 
 def normalized_limits(frame, day):
@@ -67,15 +75,18 @@ def full_day_suspensions(day):
 
 
 @tracked_job('strategy-price-limits')
-def refresh_limits(session, *, now=None):
+def refresh_limits(session, *, now=None, days=None):
     local = utc(now or utc_now()).astimezone(SH)
     today = local.date()
-    calendar = EtfService().cached_trade_dates(today - timedelta(days=20), today)
-    if calendar is None:
-        return
-    days = sorted({day for day in calendar[0] if day < today or local.hour >= 15})[-4:]
-    source = TushareClient(settings.tushare_token, timeout=10)
-    for day in reversed(days):
+    if days is None:
+        calendar = EtfService().cached_trade_dates(today - timedelta(days=20), today)
+        if calendar is None:
+            return
+        days = sorted({day for day in calendar[0] if day < today or local.hour >= 15})[-4:]
+    source = TushareClient(settings.tushare_token, timeout=6)
+    for day in sorted(set(days), reverse=True):
+        if day > today or day == today and local.hour < 15:
+            continue
         count = session.exec(select(func.count()).select_from(StrategyPriceLimit)
                              .where(StrategyPriceLimit.trade_date == day)).one()
         # Completed full-market batches need no repeated call on the same session.

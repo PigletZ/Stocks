@@ -28,6 +28,10 @@ VIEWS = ('candidate', 'near', 'extended')
 DIAGNOSIS_DAYS = 10
 
 
+def candidate_rank(code, metrics):
+    return -metrics['amount_multiple'], -metrics['breakout_pct'], code
+
+
 def _pool_issue(stock, day):
     if stock.exchange not in ('SH', 'SZ') or not is_main_board(stock.code):
         return '当前候选范围为沪深主板'
@@ -277,7 +281,7 @@ def discover(session, target=None, page=1, now=None, calendar=None, view='candid
         return result
 
     matches = groups[view]
-    matches.sort(key=lambda pair: (-pair[1]['amount_multiple'], -pair[1]['breakout_pct'], pair[0]))
+    matches.sort(key=lambda pair: candidate_rank(*pair))
     total = len(matches)
     pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
     page = min(page, pages)

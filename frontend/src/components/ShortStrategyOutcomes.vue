@@ -61,6 +61,7 @@
               </details><span v-else>—</span></td>
               <td><details v-if="review.issues.length || review.revisions.length">
                 <summary>{{ review.issues.length ? '待核验' : '已核验' }}<template v-if="review.revisions.length"> · {{ review.revisions.length }} 次修订</template></summary>
+                <p v-if="review.source_revisions?.length">来源订正 {{ review.source_revisions.length }} 条 · <RouterLink to="/system?tab=revisions">查看数据修订</RouterLink></p>
                 <ul v-if="review.issues.length"><li v-for="(issue, i) in review.issues" :key="i">{{ describeIssue(issue) }}</li></ul>
                 <ul v-if="review.revisions.length"><li v-for="revision in review.revisions" :key="revision.number">
                   {{ displayTime(revision.replaced_at) }} · {{ revisionLabels[revision.reason] }}
@@ -118,7 +119,7 @@ const eventLabels: Record<string, string> = {
   exit_locked: '卖出受限，继续持有', unavailable: '退出资料不足，继续持有',
   repeated: '已有持仓', full: '仓位已满', buy_suspended: '全天停牌，未买入', exit_suspended: '全天停牌，继续持有',
 }
-const revisionLabels = { comparison_added: '补齐对照账本', data_rechecked: '重新核对资料', earlier_day_rechecked: '随前序日结更新' }
+const revisionLabels = { comparison_added: '补齐对照账本', data_rechecked: '重新核对资料', earlier_day_rechecked: '随前序日结更新', source_corrected: '行情或指数订正' }
 const issueFields = { fill: '日线或复权', limit: '涨跌停价', close: '收盘估值', indices: '指数收盘' }
 const issuePhases = { entry: '买入', exit: '卖出', mark: '估值' }
 const portfolioRows = computed(() => {

@@ -762,7 +762,7 @@ interface PortfolioRevision {
   number: number
   recorded_at: string
   replaced_at: string
-  reason: 'comparison_added' | 'data_rechecked' | 'earlier_day_rechecked'
+  reason: 'comparison_added' | 'data_rechecked' | 'earlier_day_rechecked' | 'source_corrected'
   top5: Pick<PortfolioDay, 'equity' | 'buys' | 'sells'>
   rank6_10: Pick<PortfolioDay, 'equity' | 'buys' | 'sells'> | null
   issues: PortfolioIssue[]
@@ -779,7 +779,7 @@ interface PortfolioSummary {
 export interface ShortPortfolio extends PortfolioSummary {
   through: string
   first_pending: string | null
-  days: (PortfolioDay & { issues: PortfolioIssue[]; revisions: PortfolioRevision[] })[]
+  days: (PortfolioDay & { issues: PortfolioIssue[]; source_revisions: number[]; revisions: PortfolioRevision[] })[]
   comparison: {
     rank6_10: PortfolioSummary & { days: PortfolioDay[] }
     benchmark: Pick<PortfolioSummary, 'net_return_pct' | 'max_drawdown_pct'> & { days: { date: string; equity: number | null }[] }
@@ -873,9 +873,16 @@ export interface ValueOutcomeMetrics {
   underperformed: number
   average_drawdown: number | null
 }
+export interface ValueExecutionMetrics {
+  days: number; filled: number; ready: number; pending: number; locked: number; exit_locked: number
+  unavailable: number; limit_missing: number; peer_missing: number; cost_pct: number
+  average_net_return: number | null; average_matched_return: number | null
+  average_peer_return: number | null; average_excess: number | null
+}
 export interface ValueRepairOutcome extends ValueOutcomeMetrics {
   horizon: number
   confirmed: ValueOutcomeMetrics
+  execution: { started: ValueExecutionMetrics; confirmed: ValueExecutionMetrics }
   study: (ValueOutcomeMetrics & { verdict: 'support' | 'caution' | 'uncertain' | 'unreviewed'; model: string | null })[]
 }
 export interface ValueRepairPolicy {
@@ -969,6 +976,7 @@ export interface CalibrationComparison {
 export interface CalibrationTrial {
   parameters: StrategyParameters
   training: CalibrationComparison | null
+  training_top5?: CalibrationComparison | null
 }
 export interface CalibrationReport {
   basis?: 'next_open_net'
@@ -976,13 +984,16 @@ export interface CalibrationReport {
     gross_close_excess_pct: number | null; net_open_excess_pct: number | null; cost_pct: number; exit_locked?: number; drawdown_pct?: number | null } | null
   id: string
   base_parameters: StrategyParameters
-  status: 'coverage_missing' | 'index_missing' | 'stale_data' | 'waiting_new_samples' | 'training_weak' | 'validation_missing' | 'validation_weak' | 'recommended'
+  status: 'coverage_missing' | 'index_missing' | 'stale_data' | 'waiting_new_samples' | 'training_weak'
+    | 'validation_missing' | 'validation_weak' | 'observing_negative' | 'top5_weak' | 'recommended'
   generated_at: string
   analysis_date: string | null
   horizon: number
   training: { start: string; end: string; days: number; covered_days: number | null; index_days: number } | null
   holdout: CalibrationReport['training']
-  selected: (CalibrationTrial & { validation: CalibrationComparison | null }) | null
+  selected: (CalibrationTrial & { validation: CalibrationComparison | null; validation_top5?: CalibrationComparison | null }) | null
+  history_coverage?: { pool_days: number; required_pool_days: number; limit_days: number; required_limit_days: number
+    attempted: number; verified_limits: number }
   trials: CalibrationTrial[]
   used_until?: string
   scheduled_version?: number

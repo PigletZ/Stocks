@@ -5,7 +5,7 @@ from datetime import datetime, time, timedelta, timezone
 from sqlalchemy import func, text
 from sqlmodel import select
 
-from ..models import (DataRevision, EtfDailyQuote, FinIncome, FinBalance, FinCashflow,
+from ..models import (Bar, DataRevision, EtfDailyQuote, FinIncome, FinBalance, FinCashflow, StrategyPriceLimit,
     StockDailyQuote, StockAdjustmentFactor, MarketDailyStat, IndexDaily,
     ReviewObservation, ShortTermEvent)
 from .financial_fields import FIELD_MAPS
@@ -13,13 +13,15 @@ from .financial_fields import FIELD_MAPS
 SH = timezone(timedelta(hours=8))
 SOURCES = {'stock_quotes':'股票日线', 'stock_factors':'股票复权因子', 'etf_quotes':'ETF 日线',
     'financial_income':'利润表', 'financial_balance':'资产负债表', 'financial_cashflow':'现金流量表',
-    'market':'市场统计', 'index':'主要指数'}
+    'market':'市场统计', 'index':'主要指数', 'stock_daily_bars':'股票未复权日线',
+    'strategy_limits':'股票涨跌停价'}
 LABELS = {'close':'收盘价（元）','change_pct':'涨跌幅（%）','pct_chg':'涨跌幅（%）',
     'source_amount':'成交额（千元，源单位）','amount':'成交额（元）','factor':'复权因子',
     'total_revenue':'营业总收入（元）','revenue':'营业收入（元）','n_income_attr_p':'归母净利润（元）',
     'n_cashflow_act':'经营现金流净额（元）','f_ann_date':'实际公告日','report_type':'报表类型',
     'total_assets':'总资产（元）','total_liab':'总负债（元）','oper_cost':'营业成本（元）',
-    'cached_f_ann_date':'已入库实际公告日','up':'上涨家数','down':'下跌家数','flat':'平盘家数','total_turnover':'市场成交额（元）'}
+    'cached_f_ann_date':'已入库实际公告日','up':'上涨家数','down':'下跌家数','flat':'平盘家数','total_turnover':'市场成交额（元）',
+    'upper_price':'涨停价（元）','lower_price':'跌停价（元）'}
 
 
 def install_triggers(engine):
@@ -30,6 +32,8 @@ def install_triggers(engine):
     EtfDailyQuote.__table__.create(engine, checkfirst=True)
     specs = [(StockDailyQuote,'stock_quotes','stock_code','trade_date',None),
         (StockAdjustmentFactor,'stock_factors','stock_code','trade_date',['factor']),
+        (Bar,'stock_daily_bars','stock_code','timestamp',['open','high','low','close','volume']),
+        (StrategyPriceLimit,'strategy_limits','stock_code','trade_date',['upper_price','lower_price']),
         (EtfDailyQuote,'etf_quotes','stock_code','trade_date',['close','pct_chg','amount']),
         (MarketDailyStat,'market',None,'stat_date',None), (IndexDaily,'index','code','trade_date',None),
         (FinIncome,'financial_income','stock_code','end_date',['f_ann_date']),
@@ -60,11 +64,15 @@ def install_triggers(engine):
                 changed += " OR (OLD.data_json IS NOT NEW.data_json AND (EXISTS(SELECT 1 FROM json_each(%s) a LEFT JOIN json_each(%s) b ON a.key=b.key WHERE b.key IS NULL OR a.value IS NOT b.value)" % (old,new)
                 changed += " OR EXISTS(SELECT 1 FROM json_each(%s) b LEFT JOIN json_each(%s) a ON a.key=b.key WHERE a.key IS NULL)))" % (new,old)
             identifier = 'NEW."'+subject+'"' if subject else "'market'"
+            business_date = 'NEW."'+period+'"'
+            if model is Bar:
+                changed = 'NEW.interval = \'1d\' AND NEW.adjusted = 0 AND (' + changed + ')'
+                business_date = 'date(NEW.timestamp)'
             sql = '''CREATE TRIGGER IF NOT EXISTS audit_revision_%s AFTER UPDATE ON "%s"
                 WHEN (%s) BEGIN
                 INSERT INTO data_revision(source,subject,business_date,before_json,after_json,captured_at)
-                VALUES('%s',%s,NEW."%s",%s,%s,strftime('%%Y-%%m-%%d %%H:%%M:%%f','now'));
-                END''' % (source,table,changed,source,identifier,period,snapshot('OLD'),snapshot('NEW'))
+                VALUES('%s',%s,%s,%s,%s,strftime('%%Y-%%m-%%d %%H:%%M:%%f','now'));
+                END''' % (source,table,changed,source,identifier,business_date,snapshot('OLD'),snapshot('NEW'))
             connection.execute(text(sql))
 
 

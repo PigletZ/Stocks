@@ -7,7 +7,7 @@ from decimal import Decimal
 from sqlalchemy import func, or_
 from sqlmodel import select
 
-from ..models import IndexDaily, StockDailyQuote, StrategyPortfolioDay, StrategyPortfolioRevision, StrategyShortSnapshot
+from ..models import DataRevision, IndexDaily, StockDailyQuote, StrategyPortfolioDay, StrategyPortfolioRevision, StrategyShortSnapshot
 from .etf_service import EtfService
 from .holding_scope import SH, utc
 from .job_monitor import record_progress, tracked_job
@@ -23,6 +23,9 @@ from .strategy_price_limits import daily_limits
 GROUPS = ('top5', 'rank6_10')
 BENCHMARK_CODES = (INDEX_BY_MARKET['SH'], INDEX_BY_MARKET['SZ'])
 FILL_EVENTS = {'buy', 'buy_locked', 'buy_unavailable', 'sell', 'exit_locked', 'unavailable'}
+REVISION_FIELDS = {'stock_quotes': ('close', 'amount'), 'stock_factors': ('factor',), 'index': ('close',),
+                   'stock_daily_bars': ('open', 'high', 'low', 'close', 'volume'),
+                   'strategy_limits': ('upper_price', 'lower_price')}
 
 
 def complete_quotes(session, day, previous):
@@ -37,6 +40,39 @@ def complete_quotes(session, day, previous):
 def pending_dates():
     payload = StrategyPortfolioDay.payload_json
     return or_(func.json_type(payload, '$.rank6_10').is_(None), func.json_array_length(payload, '$.issues') > 0)
+
+
+def corrected_dates(session, end, instant):
+    revisions = DataRevision
+    ledger = StrategyPortfolioDay
+    records = session.exec(select(revisions, ledger.payload_json).join(
+        ledger, ledger.trade_date == revisions.business_date).where(
+        revisions.source.in_(REVISION_FIELDS), revisions.business_date <= end,
+        revisions.captured_at > ledger.recorded_at, revisions.captured_at <= instant,
+    ).order_by(revisions.id))
+    affected, watched = defaultdict(list), {}
+    for revision, payload in records:
+        before, after = json.loads(revision.before_json), json.loads(revision.after_json)
+        if not any(before.get(key) != after.get(key) for key in REVISION_FIELDS[revision.source]):
+            continue
+        if revision.source == 'index':
+            if revision.subject in BENCHMARK_CODES:
+                affected[revision.business_date].append(revision.id)
+            continue
+        day = revision.business_date
+        if day not in watched:
+            state = json.loads(payload)
+            codes = set(state.get('inputs', []))
+            for group in (state, state.get('rank6_10', {})):
+                codes.update(group.get('state', {}).get('positions', {}))
+                codes.update(event['code'] for event in group.get('daily', {}).get('events', []))
+            archive = session.get(StrategyShortSnapshot, day)
+            if archive:
+                codes.update(row['code'] for row in json.loads(archive.payload_json)['items'][:2 * SLOTS])
+            watched[day] = codes
+        if revision.subject in watched[day]:
+            affected[day].append(revision.id)
+    return affected
 
 
 def record_fill_issues(result, holdings, group, prices, day, suspended):
@@ -85,7 +121,7 @@ def settle_day(session, day, previous, portfolios, prior, original, read_suspens
     suspended = missing.intersection((original or {}).get('suspended', []))
     if read_suspensions and missing - suspended:
         suspended.update(missing.intersection(read_suspensions(day)))
-    payload = {'issues': [], 'suspended': sorted(suspended)}
+    payload = {'issues': [], 'suspended': sorted(suspended), 'inputs': sorted(codes)}
     for group, portfolio in portfolios.items():
         day_result = advance_day(portfolio, day, previous, signals[group], prices, bars, limits, suspended)
         old = prior if group == 'top5' else (prior or {}).get(group)
@@ -105,15 +141,23 @@ def settle_day(session, day, previous, portfolios, prior, original, read_suspens
     return payload
 
 
-def store_day(session, day, saved, payload, original, instant):
+def store_day(session, day, saved, payload, original, instant, corrections):
+    if corrections:
+        payload['source_revisions'] = corrections
+    elif original and 'source_revisions' in original:
+        payload['source_revisions'] = original['source_revisions']
     if original == payload:
         return False
     serialized = json.dumps(payload, ensure_ascii=False, allow_nan=False)
     if saved:
         revisions = session.exec(select(func.max(StrategyPortfolioRevision.revision)).where(
             StrategyPortfolioRevision.trade_date == day)).one()
-        reason = 'comparison_added' if 'rank6_10' not in original else (
-            'data_rechecked' if original['issues'] else 'earlier_day_rechecked')
+        if corrections:
+            reason = 'source_corrected'
+        elif 'rank6_10' not in original:
+            reason = 'comparison_added'
+        else:
+            reason = 'data_rechecked' if original['issues'] else 'earlier_day_rechecked'
         session.add(StrategyPortfolioRevision(trade_date=day, revision=(revisions or 0) + 1,
                                               recorded_at=saved.recorded_at, replaced_at=instant,
                                               reason=reason, payload_json=saved.payload_json))
@@ -131,7 +175,10 @@ def advance_portfolio(session, *, now=None, calendar=None, read_suspensions=None
     first = session.exec(select(func.min(StrategyShortSnapshot.trade_date))).one()
     if first is None or first > end:
         return 0
-    retry = session.exec(select(func.min(StrategyPortfolioDay.trade_date)).where(pending_dates())).one()
+    checked_at = instant.replace(tzinfo=None)
+    corrections = corrected_dates(session, end, checked_at)
+    pending_day = session.exec(select(func.min(StrategyPortfolioDay.trade_date)).where(pending_dates())).one()
+    retry = min([*corrections, *([pending_day] if pending_day else [])], default=None)
     checkpoint = select(StrategyPortfolioDay).order_by(StrategyPortfolioDay.trade_date.desc()).limit(1)
     if retry is not None:
         checkpoint = checkpoint.where(StrategyPortfolioDay.trade_date < retry)
@@ -157,7 +204,7 @@ def advance_portfolio(session, *, now=None, calendar=None, read_suspensions=None
             break
         original = json.loads(current.payload_json) if current else None
         payload = settle_day(session, day, previous, portfolios, prior, original, read_suspensions)
-        written += store_day(session, day, current, payload, original, instant.replace(tzinfo=None))
+        written += store_day(session, day, current, payload, original, checked_at, corrections.get(day))
         pending += bool(payload['issues'])
         previous, prior = day, payload
     # The superseded records and every dependent day become visible in one transaction.
@@ -201,7 +248,8 @@ def read_portfolio(session, through, limit):
     first = session.exec(select(func.min(table.trade_date))).one()
     earliest = session.exec(select(func.min(table.trade_date)).where(table.trade_date <= through, pending_dates())).one()
     revisions = revision_view(session, [row.trade_date for row in saved])
-    daily = [{**row['daily'], 'issues': row.get('issues', []), 'revisions': revisions[snapshot.trade_date]}
+    daily = [{**row['daily'], 'issues': row.get('issues', []), 'source_revisions': row.get('source_revisions', []),
+              'revisions': revisions[snapshot.trade_date]}
              for snapshot, row in zip(saved, payloads)]
     result = portfolio_summary(daily, started_on=str(first), peak_drawdown=payloads[-1]['worst'])
     comparison = None

@@ -1,3 +1,4 @@
+import json
 import os
 import unittest
 from datetime import date, datetime, timedelta, timezone
@@ -11,16 +12,19 @@ with patch.dict(os.environ, {
     'AUTH_PASSWORD': 'fixture-only',
     'AUTH_SECRET': 'strategy-fixture-signing-key-' * 3,
 }):
-    from app.models import IndexDaily, Stock, StockAdjustmentFactor, StockDailyQuote
+    from app.models import IndexDaily, Stock, StockAdjustmentFactor, StockDailyQuote, StrategyUniverseDay
     from app.services import strategy_calibration as calibration
     from app.services.strategy_discovery import diagnose, discover
     from app.services.strategy_rules import DEFAULT_RULES, as_of, install_history, parameters, timeline, version_view
 
 
-def observation(excess, count=8, drawdown=-1):
+def observation(excess, count=8, drawdown=-1, *, front=None):
     execution = calibration.empty_execution()
     execution.update(simulated=count, open_sum=count * excess, drawdown_sum=count * drawdown)
-    return {'picked': count, 'observed': count, 'sum_excess': 25 * count, 'execution': execution}
+    row = {'picked': count, 'observed': count, 'sum_excess': 25 * count, 'execution': execution}
+    if count > 5:
+        row['top5'] = observation(front if front is not None else excess, 5, drawdown)
+    return row
 
 
 class StrategyCalibrationTests(unittest.TestCase):
@@ -54,12 +58,15 @@ class StrategyCalibrationTests(unittest.TestCase):
         self.assertEqual(calibration.evaluate_options(training, held_up, self.options[:3])[2], 'recommended')
         riskier = [[observation(0), observation(.4, drawdown=-2.1), observation(1)]] * 5
         self.assertEqual(calibration.evaluate_options(training, riskier, self.options[:3])[2], 'validation_weak')
+        worse_ranks = [[observation(0), observation(.5, front=-.2), observation(1)]] * 5
+        self.assertEqual(calibration.evaluate_options(training, worse_ranks, self.options[:3])[2], 'top5_weak')
 
     def test_price_and_index_outcome_keep_the_fixed_three_session_horizon(self):
         days = self.days[:41]
         signal = days[20]
         end = days[23]
-        self.session.add(Stock(code='600186', exchange='SH', name='莲花控股', list_date=date(2018, 1, 1)))
+        self.session.add(Stock(code='600186', exchange='SH', name='*ST测试', list_date=date(2018, 1, 1)))
+        self.session.add(StrategyUniverseDay(trade_date=signal, payload_json=json.dumps({'members': {'600186': 'SH'}})))
         for day in days:
             close = 10.175 if day == signal else 5.291 if day >= end else 10
             factor = 2 if day >= end else 1
@@ -76,6 +83,11 @@ class StrategyCalibrationTests(unittest.TestCase):
         self.assertEqual(groups[20][0]['picked'], 0)
         self.assertEqual(groups[20][1]['observed'], 1)
         self.assertAlmostEqual(groups[20][1]['sum_excess'], 3)
+        self.assertEqual(groups[20][1]['top5']['picked'], 1)
+        self.assertEqual(groups[20][1]['execution']['unavailable'], 1)
+        groups, valid = calibration.sample_signals(self.session, days, [21], self.options)
+        self.assertFalse(valid)
+        self.assertEqual(groups[21][1]['picked'], 0)
 
     def test_mature_windows_and_automatic_version_retain_history_after_rollback(self):
         closed = [day for day in self.days if day < self.today]

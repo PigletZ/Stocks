@@ -11,7 +11,7 @@ from unittest.mock import patch
 with patch.dict(os.environ, {
     'AUTH_USERNAME': 'archive-fixture', 'AUTH_PASSWORD': 'fixture-only', 'AUTH_SECRET': 'fixture-signing-key-' * 3,
 }):
-    from app.models import (Bar, IndexDaily, ShortTermEvent, Stock, StockAdjustmentFactor, StockDailyQuote,
+    from app.models import (Bar, DataRevision, IndexDaily, ShortTermEvent, Stock, StockAdjustmentFactor, StockDailyQuote,
                             StrategyPortfolioDay, StrategyPortfolioRevision, StrategyPriceLimit, StrategyShortSnapshot,
                             WatchlistItem)
     from app.services.strategy_archive_status import record_attempt, record_unsaved
@@ -126,7 +126,26 @@ class ShortArchiveTests(unittest.TestCase):
             self.assertEqual(report['days'][1]['revisions'][0]['reason'], 'data_rechecked')
             self.assertEqual(report['days'][2]['revisions'][0]['reason'], 'earlier_day_rechecked')
             self.assertEqual(session.get(StrategyPortfolioRevision, (days[1], 1)).payload_json, original)
-            self.assertEqual(advance(session, now=now, calendar=calendar), 0)
+            fixed_at = now + timedelta(minutes=2)
+            self.assertEqual(advance(session, now=fixed_at, calendar=calendar), 0)
+
+            close = session.exec(select(StockDailyQuote).where(StockDailyQuote.stock_code == late,
+                                                               StockDailyQuote.trade_date == days[2])).one()
+            close.close = 12
+            revision = DataRevision(source='stock_quotes', subject=late, business_date=days[2],
+                                    before_json='{"close":11}', after_json='{"close":12}',
+                                    captured_at=fixed_at.replace(tzinfo=None))
+            session.add(revision)
+            session.add(DataRevision(source='stock_quotes', subject='600099', business_date=days[1],
+                                     before_json='{"close":10}', after_json='{"close":11}',
+                                     captured_at=fixed_at.replace(tzinfo=None)))
+            session.commit()
+            self.assertEqual(advance(session, now=fixed_at + timedelta(seconds=1), calendar=calendar), 1)
+            updated = read_portfolio(session, days[-1], 30)
+            self.assertEqual(updated['days'][-1]['source_revisions'], [revision.id])
+            self.assertEqual(updated['days'][-1]['revisions'][0]['reason'], 'source_corrected')
+            self.assertGreater(updated['comparison']['rank6_10']['net_return_pct'], report['comparison']['rank6_10']['net_return_pct'])
+            self.assertEqual(advance(session, now=fixed_at + timedelta(seconds=2), calendar=calendar), 0)
 
     def test_confirmed_halt_does_not_leave_a_missing_fill(self):
         engine = create_engine('sqlite://')

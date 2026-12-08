@@ -1,7 +1,7 @@
 import json
 import os
 import unittest
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from unittest.mock import patch
 
 from sqlmodel import SQLModel, Session, create_engine
@@ -9,7 +9,7 @@ from sqlmodel import SQLModel, Session, create_engine
 with patch.dict(os.environ, {
     'AUTH_USERNAME': 'repair-fixture', 'AUTH_PASSWORD': 'fixture-only', 'AUTH_SECRET': 'fixture-signing-key-' * 3,
 }):
-    from app.models import StrategyValueSnapshot
+    from app.models import Bar, StockAdjustmentFactor, StockDailyQuote, StrategyPriceLimit, StrategyValueSnapshot
     from app.services import strategy_value_advice as advice, strategy_value_repair as repair
 
 
@@ -104,6 +104,18 @@ class ValueRepairTests(unittest.TestCase):
         paths = {code: dict.fromkeys(days, 10) for code in [*self.peers, self.code]}
         paths[self.code][days[3]] = 8
         paths[self.code][days[-1]] = 11
+        for code in (self.code, *self.peers[:3]):
+            for current in (day, days[1], days[-1]):
+                price = paths[code][current]
+                self.session.add(StockDailyQuote(stock_code=code, trade_date=current, close=price, amount=100))
+                self.session.add(StockAdjustmentFactor(stock_code=code, trade_date=current, factor='1'))
+                if current != day:
+                    opened = 10.5 if code == self.code and current == days[1] else price
+                    self.session.add(Bar(stock_code=code, timestamp=datetime.combine(current, datetime.min.time()),
+                                         interval='1d', open=opened, close=price, high=max(opened, price),
+                                         low=min(opened, price), volume=100))
+                    self.session.add(StrategyPriceLimit(stock_code=code, trade_date=current, upper_price='12', lower_price='9'))
+        self.session.commit()
         with patch.object(repair.EtfService, 'cached_trade_dates', return_value=(days, None)), \
                 patch.object(repair, 'adjusted_paths', return_value=paths):
             matured, pending = repair.repair_outcomes(self.session, days[-1])
@@ -111,6 +123,13 @@ class ValueRepairTests(unittest.TestCase):
         self.assertAlmostEqual(matured['average_excess'], .1)
         self.assertAlmostEqual(matured['average_drawdown'], -.2)
         self.assertEqual(pending['pending'], 1)
+        filled = matured['execution']['started']
+        self.assertEqual(filled['ready'], 1)
+        fee = .99875 / 1.00125
+        self.assertAlmostEqual(filled['average_net_return'], (11 / 10.5) * fee - 1)
+        self.assertAlmostEqual(filled['average_peer_return'], fee - 1)
+        self.assertAlmostEqual(filled['average_excess'], (11 / 10.5 - 1) * fee)
+        self.assertEqual(pending['execution']['started']['pending'], 1)
 
     def test_advice_reuses_exact_evidence_and_needs_current_rule_for_high_priority(self):
         day = self.days[0]

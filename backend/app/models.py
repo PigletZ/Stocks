@@ -295,6 +295,13 @@ class StrategyPriceLimit(SQLModel, table=True):
     lower_price: str
 
 
+class StrategyUniverseDay(SQLModel, table=True):
+    __tablename__ = 'strategy_universe_day'
+
+    trade_date: date = Field(primary_key=True)
+    payload_json: str
+
+
 class StrategyPortfolioDay(SQLModel, table=True):
     __tablename__ = 'strategy_portfolio_day'
 

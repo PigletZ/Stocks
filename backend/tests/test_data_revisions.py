@@ -73,7 +73,7 @@ class RevisionTests(unittest.TestCase):
         revisions.install_triggers(self.engine);revisions.install_triggers(self.engine)
         self.assertEqual(self.rows(),[])
         triggers=self.session.execute(text("SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name LIKE 'audit_revision_%'" )).scalar()
-        self.assertEqual(triggers,8)
+        self.assertEqual(triggers,10)
 
     def test_historical_queries_use_discovery_time_and_do_not_reveal_later_related_records(self):
         self.session.add(DataRevision(source='stock_quotes',subject='600519',business_date=self.day,

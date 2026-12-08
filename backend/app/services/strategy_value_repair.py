@@ -13,13 +13,13 @@ from .etf_service import EtfService
 from .price_basis import positive_decimal
 from .strategy_discovery import _history
 from .strategy_repair_lifecycle import CLOSED_HISTORY_DAYS, FOLLOW_DAYS, close_repair, compare_fixed_peers, entry_basis
+from .strategy_value_execution import MIN_CONTROL, RepairExecution, summarize_fills
 
 
 LOOKBACK = 3
 MIN_PEERS = 5
 MIN_EXCESS = .015
 MIN_DISCOUNT_NARROWING = .02
-MIN_CONTROL = 3
 HORIZONS = (20, 60)
 
 
@@ -213,7 +213,7 @@ def path_outcome(prices, days):
     return prices[days[-1]] / first - 1, worst
 
 
-def collect_outcomes(session, as_of, *, calibration=False):
+def collect_outcomes(session, as_of, *, calibration=False, executable=False):
     table = StrategyValueSnapshot
     # Evaluate completed early alerts using the original, frozen cohort. Never rerank historical peers.
     start = as_of - timedelta(days=540 if calibration else 180)
@@ -237,6 +237,13 @@ def collect_outcomes(session, as_of, *, calibration=False):
     positions = {day: pos for pos, day in enumerate(days)}
     codes = {code for rows in events.values() for row in rows for code in (row['code'], *row['control'])}
     prices = adjusted_paths(session, codes, days) if days else {}
+    fills = None
+    if executable:
+        windows = {(day, days[pos + 1], days[pos + horizon]) for day in events
+                   if (pos := positions.get(day)) is not None
+                   for horizon in HORIZONS if pos + horizon < len(days)}
+        if windows:
+            fills = RepairExecution(session, codes, windows)
     outcomes = []
     for horizon in HORIZONS:
         for day, rows in events.items():
@@ -253,6 +260,11 @@ def collect_outcomes(session, as_of, *, calibration=False):
                     controls = [p for code in row['control'] if (p := path_outcome(prices.get(code, {}), window)) is not None]
                     if own is not None and len(controls) >= MIN_CONTROL and len(controls) >= .8 * len(row['control']):
                         result.update(state='ready', excess=own[0] - median(p[0] for p in controls), drawdown=own[1])
+                if executable:
+                    state = 'pending' if result['state'] == 'pending' else 'unavailable'
+                    result['execution'] = {'state': state}
+                    if fills and pos is not None and pos + horizon < len(days):
+                        result['execution'] = fills.compare(row['code'], row['control'], (day, days[pos + 1], days[pos + horizon]))
                 outcomes.append(result)
     return outcomes, days
 
@@ -274,7 +286,7 @@ def summarize_outcomes(rows):
 
 def repair_outcomes(session, as_of):
     from .strategy_value_validation import study_verdicts
-    rows, _ = collect_outcomes(session, as_of)
+    rows, _ = collect_outcomes(session, as_of, executable=True)
     verdicts = study_verdicts(session, {(row['day'], row['code']) for row in rows if row['study']})
     results = []
     for horizon in HORIZONS:
@@ -287,6 +299,7 @@ def repair_outcomes(session, as_of):
                 groups[verdict, model].append(row)
         results.append({
             'horizon': horizon, **summarize_outcomes(started), 'confirmed': summarize_outcomes(confirmed),
+            'execution': {'started': summarize_fills(started), 'confirmed': summarize_fills(confirmed)},
             'study': [{'verdict': verdict, 'model': model, **summarize_outcomes(group)}
                       for (verdict, model), group in sorted(groups.items())],
         })

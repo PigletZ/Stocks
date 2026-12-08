@@ -90,6 +90,18 @@
             <p>确认日对照 {{ result.confirmed.samples }} 条可比 · {{ result.confirmed.pending }} 条待到期
               <template v-if="result.confirmed.average_excess != null"> · {{ signed(result.confirmed.average_excess * 100, ' 个百分点') }}</template>
             </p>
+            <div v-if="result.execution" class="study executable">
+              <b>次日开盘模拟 · 双边费率 {{ result.execution.started.cost_pct }}%</b>
+              <p v-for="(item, phase) in result.execution" :key="phase">
+                {{ phase === 'started' ? '首次提醒' : '确认日' }} · {{ item.filled }} 笔完成 · {{ item.ready }} 笔有同行可比 · {{ item.pending }} 笔待到期
+                <template v-if="item.average_matched_return != null && item.average_peer_return != null && item.average_excess != null">
+                  · 可比净收益 {{ signed(item.average_matched_return * 100, '%') }} · 同行净收益 {{ signed(item.average_peer_return * 100, '%') }}
+                  · 净超额 {{ signed(item.average_excess * 100, ' 个百分点') }}</template>
+                <template v-else-if="item.average_net_return != null"> · 已成交净收益 {{ signed(item.average_net_return * 100, '%') }}</template>
+                <small>买入受限 {{ item.locked }} · 卖出受限 {{ item.exit_locked }} · 限价缺失 {{ item.limit_missing }}
+                  · 行情缺失 {{ item.unavailable }} · 同行不足 {{ item.peer_missing }}</small>
+              </p>
+            </div>
             <div v-if="result.study.length" class="study">
               <b>首次触发日 Kimi 样本</b>
               <p v-for="group in result.study" :key="group.verdict + group.model">

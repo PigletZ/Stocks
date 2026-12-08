@@ -21,6 +21,11 @@
           <small v-if="data.report.analysis_date"> 数据截至 {{ data.report.analysis_date }} · {{ data.report.basis === 'next_open_net' ? '次日开盘扣费' : '信号日收盘' }} · {{ data.report.horizon }} 日相对指数表现</small>
         </p>
         <p v-if="data.report.used_until">等待完整的 5 个新验证日。上次调整使用的验证样本截至 {{ data.report.used_until }}。</p>
+        <p v-if="data.report.history_coverage" class="history-coverage">
+          当日股票池 {{ data.report.history_coverage.pool_days }}/{{ data.report.history_coverage.required_pool_days }} 日
+          · 实际限价 {{ data.report.history_coverage.limit_days }}/{{ data.report.history_coverage.required_limit_days }} 日
+          · 双端限价齐备 {{ data.report.history_coverage.verified_limits }}/{{ data.report.history_coverage.attempted }} 条
+        </p>
         <div class="periods">
           <p v-if="data.report.training?.covered_days != null">训练 {{ data.report.training.start }} 至 {{ data.report.training.end }} · 个股 {{ data.report.training.covered_days }}/{{ data.report.training.days }} 日 · 指数 {{ data.report.training.index_days }}/{{ data.report.training.days }} 日</p>
           <p v-if="data.report.holdout?.covered_days != null">验证 {{ data.report.holdout.start }} 至 {{ data.report.holdout.end }} · 个股 {{ data.report.holdout.covered_days }}/{{ data.report.holdout.days }} 日 · 指数 {{ data.report.holdout.index_days }}/{{ data.report.holdout.days }} 日</p>
@@ -46,6 +51,11 @@
             平均最大回撤 {{ signed(data.report.selected.validation.baseline_drawdown_pct ?? null, '%') }}
             → {{ signed(data.report.selected.validation.challenger_drawdown_pct, '%') }}。
           </p>
+          <p v-if="data.report.selected.validation_top5">
+            前 5 验证变化 {{ signed(data.report.selected.validation_top5.improvement_pct, ' 个百分点') }}
+            · {{ data.report.selected.validation_top5.days }} 个可比日。前 5 表现下降或回撤超限时保留现行参数。
+          </p>
+          <p v-else-if="data.report.history_coverage">前 5 验证样本不足。</p>
           <p v-if="data.report.schedule_issue">{{ data.report.schedule_issue }}</p>
         </div>
         <details v-if="data.report.trials.length" class="trial-list">
@@ -54,6 +64,7 @@
             <li v-for="(trial, i) in data.report.trials" :key="i">
               {{ difference(data.report.base_parameters, trial.parameters) }} ·
               {{ trial.training ? signed(trial.training.improvement_pct, ' 个百分点') + ' · ' + trial.training.days + ' 个共同日期' : '对照样本不足' }}
+              <small v-if="data.report?.history_coverage">前 5 {{ trial.training_top5 ? signed(trial.training_top5.improvement_pct, ' 个百分点') : '样本不足' }}</small>
             </li>
           </ul>
         </details>
@@ -102,6 +113,7 @@ const statuses = {
   training_weak: '训练样本未支持调整',
   validation_missing: '较晚样本暂不足以验证调整',
   validation_weak: '建议未通过较晚样本验证',
+  top5_weak: '前 5 未通过独立验证，保留现行规则',
   observing_negative: '两套规则验证期均未跑赢指数，继续观察',
   recommended: '有一项建议通过验证',
 }
