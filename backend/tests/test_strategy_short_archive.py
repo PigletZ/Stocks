@@ -17,10 +17,10 @@ with patch.dict(os.environ, {
     from app.services.strategy_archive_status import record_attempt, record_unsaved
     from app.services.strategy_discovery import discover
     from app.services.strategy_execution import closing_fill, execution_path, opening_fill
-    from app.services.strategy_portfolio_ledger import advance_portfolio, read_portfolio
+    from app.services.strategy_portfolio_ledger import advance_portfolio, delayed_positions, read_portfolio
     from app.services.strategy_repair_lifecycle import FOLLOW_DAYS, close_repair, compare_fixed_peers, entry_basis
     from app.services.strategy_short_archive import archive_outcomes, archive_short_list
-    from app.services.strategy_observation_portfolio import observation_portfolio
+    from app.services.strategy_observation_portfolio import Portfolio, advance_day, observation_portfolio
 
 
 class ShortArchiveTests(unittest.TestCase):
@@ -260,3 +260,27 @@ class ShortArchiveTests(unittest.TestCase):
         self.assertEqual(result['totals']['exit_delayed'], 1)
         self.assertAlmostEqual(result['days'][1]['invested_pct'], 20, places=1)
         self.assertEqual([row['positions'] for row in result['days']], [0, 1, 1, 1, 0])
+
+    def test_expired_position_reports_weight_and_original_mark_through_a_halt(self):
+        days = [date(2026, 12, i) for i in (7, 8, 9, 10, 11)]
+        portfolio = Portfolio()
+        prices = {'A': {days[0]: (10, 100, 1), days[1]: (10, 100, 1), days[2]: (10.2, 100, 1),
+                        days[-1]: (9.5, 100, 1)}}
+        bars = {('A', days[1]): (10, 10.1, 9.9, 10, 100), ('A', days[-1]): (9.6, 9.7, 9.5, 9.5, 100)}
+        limits = {('A', days[1]): (Decimal('11'), Decimal('9'))}
+        for index, day in enumerate(days[:4]):
+            previous = days[index - 1] if index else None
+            result = advance_day(portfolio, day, previous, ['A'] if index == 1 else [],
+                                 prices, bars, limits, {'A'} if index == 3 else set())
+        restored = Portfolio.restore(portfolio.dump())
+        record = delayed_positions({'state': restored.dump(), 'daily': result})[0]
+        self.assertEqual(record['reason'], 'exit_suspended')
+        self.assertEqual(record['sessions'], 1)
+        self.assertEqual(record['mark_on'], str(days[2]))
+        self.assertAlmostEqual(record['mark_price'], 10.2)
+        self.assertAlmostEqual(record['weight_pct'], result['invested_pct'])
+        next_day = advance_day(restored, days[4], days[3], [], prices, bars, limits, {'A'})
+        self.assertEqual(delayed_positions({'state': restored.dump(), 'daily': next_day})[0]['sessions'], 2)
+        resumed = Portfolio.restore(portfolio.dump())
+        next_day = advance_day(resumed, days[4], days[3], [], prices, bars, limits)
+        self.assertEqual(delayed_positions({'state': resumed.dump(), 'daily': next_day}), [])

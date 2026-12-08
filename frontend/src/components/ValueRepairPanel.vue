@@ -40,7 +40,8 @@
               </td>
               <td><button :aria-expanded="expanded === rowKey(row)" @click="expanded = expanded === rowKey(row) ? '' : rowKey(row)">
                 {{ expanded === rowKey(row) ? '收起' : '展开' }}
-              </button></td>
+              </button><router-link v-if="date && row.first_signal && !row.ended_on" class="review-link"
+                :to="strategyReviewLink('repair', row.code, date)">加入复盘观察</router-link></td>
             </tr>
             <tr v-if="expanded === rowKey(row)" class="detail">
               <td colspan="4">
@@ -122,7 +123,7 @@
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { fetchValueRepairOutcomes, type ValueRepairOutcome, type ValueRepairPolicy, type ValueRepairRow } from '../api/client'
 import { createLatestLoader } from '../utils/latestLoader'
-import { signed } from '../utils/strategyDisplay'
+import { signed, strategyReviewLink } from '../utils/strategyDisplay'
 import ValueEvidenceReview from './ValueEvidenceReview.vue'
 
 const props = defineProps<{ date: string; ready: boolean; evaluated: number; pool: number; items: ValueRepairRow[];
@@ -193,6 +194,7 @@ onUnmounted(loader.dispose)
 <style scoped>
 .repair-panel { padding: 16px; margin: 16px 0; background: #111c2c; border: 1px solid #2d405a; border-radius: 10px; }
 .heading, nav { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.review-link { display: block; margin-top: 6px; color: #9ac9fc; white-space: nowrap; }
 .heading { justify-content: space-between; }
 h2 { margin: 0; font-size: 17px; color: #eaf1fb; }
 p, span, small { color: #a9bad1; font-size: 12px; line-height: 1.55; }

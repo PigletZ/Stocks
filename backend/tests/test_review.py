@@ -1,3 +1,4 @@
+import json
 import os
 import unittest
 from datetime import date, datetime, timezone
@@ -7,11 +8,12 @@ with patch.dict(os.environ, {'AUTH_USERNAME':'test-user', 'AUTH_PASSWORD':'test-
                               'AUTH_SECRET':'test-signing-key-only-'*3}):
     from sqlmodel import SQLModel, Session, create_engine, select
     from app.models import (MarketDailyStat, LimitUpDaily, StockDailyQuote, Stock,
-                            ReviewObservation, ReviewVerification, TradeJournal)
+                            ReviewObservation, ReviewStrategySource, ReviewVerification, StrategyShortSnapshot,
+                            StrategyValueSnapshot, TradeJournal)
     from app.services.review_workbench import ReviewWorkbench
     from app.services.review_service import ReviewService
     from app.services.journal_service import JournalService
-    from app.routers.review import create_observation, verify_observation, ObservationIn, VerificationIn
+    from app.routers.review import create_observation, get_strategy_draft, verify_observation, ObservationIn, VerificationIn
     from fastapi import HTTPException
 
 
@@ -57,6 +59,46 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(result[0]['promote_rate'],50)
         wider=ReviewService().get_emotion_series(self.prev,self.day,self.session)
         self.assertEqual(wider[-1]['promote_rate'],result[0]['promote_rate'])
+
+    def test_strategy_draft_checks_version_and_keeps_original_evidence(self):
+        code = '000001'
+        candidate = {'code': code, 'name': '观察样本', 'value_rank': 3, 'normalized_pe': 11, 'peer_pe': 16,
+                     'discount': .3125, 'cash_coverage': 1.17}
+        payload = {'rules': {'version': 1}, 'items': [candidate]}
+        archive = StrategyValueSnapshot(trade_date=self.prev, payload_json=json.dumps(payload))
+        self.session.add(Stock(code=code, name='观察样本', exchange='SZ'))
+        self.session.add(archive)
+        self.session.add(StrategyShortSnapshot(trade_date=self.prev, payload_json=json.dumps(
+            {'rule_version': 2, 'items': [{'code': code, 'name': '观察样本', 'rank': 4, 'breakout_level': 10}]})))
+        self.session.commit()
+
+        short_draft = get_strategy_draft('short', code, self.prev, self.session)
+        self.assertEqual(short_draft['deadline_days'], 3)
+        self.assertEqual(short_draft['source']['rule_version'], 2)
+        initial = get_strategy_draft('value', code, self.prev, self.session)
+        self.assertEqual(initial['deadline_days'], 20)
+        self.assertIsNone(initial['existing_id'])
+        candidate['normalized_pe'] = 12
+        archive.payload_json = json.dumps(payload)
+        self.session.commit()
+        body = ObservationIn(code=code, observation_date=self.prev, reason='用户编辑的理由',
+                             criterion=initial['criterion'], deadline=self.day,
+                             strategy={'kind': 'value', 'fingerprint': initial['fingerprint']})
+        with self.assertRaises(HTTPException) as stale:
+            create_observation(body, self.session)
+        self.assertEqual(stale.exception.status_code, 409)
+        self.assertFalse(self.session.exec(select(ReviewObservation)).all())
+
+        current = get_strategy_draft('value', code, self.prev, self.session)
+        body.strategy.fingerprint = current['fingerprint']
+        observation = create_observation(body, self.session)
+        candidate['normalized_pe'] = 14
+        archive.payload_json = json.dumps(payload)
+        self.session.commit()
+        source = self.session.get(ReviewStrategySource, observation['id'])
+        self.assertEqual(json.loads(source.payload_json)['metrics']['normalized_pe'], 12)
+        self.assertEqual(self.session.get(ReviewObservation, observation['id']).reason, '用户编辑的理由')
+        self.assertEqual(get_strategy_draft('value', code, self.prev, self.session)['existing_id'], observation['id'])
 
     def test_historical_observation_does_not_read_future_verdict_or_price(self):
         self.session.add(Stock(code='000001',name='Example',exchange='SZ'))

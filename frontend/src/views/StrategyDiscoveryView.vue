@@ -109,9 +109,10 @@
                     <strong>高出前 {{ data.rules.breakout_days }} 日最高收盘 {{ item.breakout_pct.toFixed(2) }}%</strong>
                     <small>突破位 {{ item.breakout_level.toFixed(2) }} 元 · 距前 {{ data.rules.history_days }} 日均价 +{{ item.average_distance_pct.toFixed(2) }}%</small>
                   </td>
-                  <td><button :disabled="item.watched || saved[item.code] || saving[item.code]" @click="add(item)">
+                  <td class="review-actions"><button :disabled="item.watched || saved[item.code] || saving[item.code]" @click="add(item)">
                     {{ item.watched || saved[item.code] ? '已在自选' : saving[item.code] ? '添加中…' : '加自选' }}
-                  </button></td>
+                  </button><router-link v-if="data.date && data.snapshot_at && view === 'candidate'"
+                    :to="strategyReviewLink('short', item.code, data.date)">加入复盘观察</router-link></td>
                 </tr>
                 <tr v-if="isExpanded(item.code, 'index')" class="index-row">
                   <td colspan="5">
@@ -191,7 +192,7 @@ import StrategyCalibration from '../components/StrategyCalibration.vue'
 import ShortStrategyOutcomes from '../components/ShortStrategyOutcomes.vue'
 import ValueStrategyPanel from '../components/ValueStrategyPanel.vue'
 import { createLatestLoader } from '../utils/latestLoader'
-import { signed, strategyViewLabels, yuan } from '../utils/strategyDisplay'
+import { signed, strategyReviewLink, strategyViewLabels, yuan } from '../utils/strategyDisplay'
 
 const route = useRoute()
 const router = useRouter()
@@ -368,6 +369,7 @@ td, th { padding: 12px 9px; text-align: left; white-space: nowrap; border-bottom
 th { color: #a9bad1; font-weight: 500; }
 small { display: block; margin-top: 3px; }
 a, .signal { color: #9ac9fc; text-decoration: none; }
+.review-actions a { display: block; margin-top: 6px; }
 .up { color: #ff9a9c; }
 .paging { justify-content: flex-end; margin-top: 14px; font-size: 12px; }
 .rules summary { cursor: pointer; font-size: 14px; }

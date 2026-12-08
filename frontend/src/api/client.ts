@@ -779,6 +779,10 @@ interface PortfolioSummary {
 export interface ShortPortfolio extends PortfolioSummary {
   through: string
   first_pending: string | null
+  delayed_positions: Partial<Record<'top5' | 'rank6_10', {
+    code: string; name: string; reason: 'exit_locked' | 'exit_suspended' | 'unavailable'; official: boolean
+    sessions: number; weight_pct: number; mark_price: number; mark_on: string | null; mark_source: 'open' | 'close' | null
+  }[]>>
   days: (PortfolioDay & { issues: PortfolioIssue[]; source_revisions: number[]; revisions: PortfolioRevision[] })[]
   comparison: {
     rank6_10: PortfolioSummary & { days: PortfolioDay[] }
@@ -1281,7 +1285,20 @@ export async function fetchReviewWorkbench(date?: string, signal?: AbortSignal):
   return data
 }
 export interface ReviewConditionSpec { kind: 'end_change' | 'hold_change'; operator: 'ge' | 'le'; threshold_pct: string; note: string; price_basis: 'raw' | 'adjusted' }
-export async function createReviewObservation(body: { code: string; observation_date: string; reason: string; criterion: string; deadline: string; condition?: ReviewConditionSpec }): Promise<{id:number}> {
+export type StrategySourceKind = 'short' | 'value' | 'repair'
+export interface ReviewStrategySource {
+  kind: StrategySourceKind; code: string; name: string; date: string; recorded_at: string
+  rule_version: number; rank: number | null; metrics: Record<string, number | null>
+  first_signal?: string; confirmed_on?: string | null; status?: ValueRepairRow['status']
+}
+export interface ReviewStrategyDraft {
+  source: ReviewStrategySource; fingerprint: string; reason: string; criterion: string
+  deadline_days: 3 | 20; existing_id: number | null
+}
+export async function fetchStrategyObservationDraft(kind: StrategySourceKind, code: string, date: string, signal?: AbortSignal): Promise<ReviewStrategyDraft> {
+  return (await api.get('/review/strategy-observation-draft', { params: { kind, code, date }, signal })).data
+}
+export async function createReviewObservation(body: { code: string; observation_date: string; reason: string; criterion: string; deadline: string; condition?: ReviewConditionSpec; strategy?: { kind: StrategySourceKind; fingerprint: string } }): Promise<{id:number}> {
   const { data } = await api.post('/review/observations', body)
   return data
 }
@@ -1343,6 +1360,7 @@ export interface ReviewObservationPage {
 }
 export interface ReviewObservationDetail {
   observation: ReviewObservation; entry: ReviewAssistantEntry; ai: ReviewAssistantData['ai']
+  strategy_source: ReviewStrategySource | null
 }
 export interface ReviewAuditHistory {
   items: Pick<ReviewAudit,'id'|'date'|'created_at'|'model'>[]; total: number; page: number; page_size: number; pages: number
@@ -1363,8 +1381,8 @@ export async function fetchSavedReviewAudit(id: number, auditId: number, date: s
   const { data } = await api.get(`/review/observations/${id}/audits/${auditId}`, { params: { date }, signal })
   return data
 }
-export async function fetchReviewDeadlines(date: string, signal?: AbortSignal): Promise<{date:string;options:{days:number;date:string}[]}> {
-  const { data } = await api.get('/review/deadlines', { params: { date }, signal })
+export async function fetchReviewDeadlines(date: string, signal?: AbortSignal, horizon?: 20): Promise<{date:string;options:{days:number;date:string}[]}> {
+  const { data } = await api.get('/review/deadlines', { params: { date, horizon }, signal })
   return data
 }
 export async function confirmReviewCondition(id: number, body: { effective_date: string; kind: string; operator: string; threshold_pct: string; note: string; price_basis: string }): Promise<ReviewCondition> {

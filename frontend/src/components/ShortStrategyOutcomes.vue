@@ -47,6 +47,24 @@
           <button :aria-pressed="portfolioGroup === 'top5'" @click="portfolioGroup = 'top5'">前 5 流水</button>
           <button v-if="report.portfolio.comparison" :aria-pressed="portfolioGroup === 'rank6_10'" @click="portfolioGroup = 'rank6_10'">第 6–10 名流水</button>
         </div>
+        <section class="delayed-positions" aria-label="滞留持仓">
+          <h3>滞留持仓</h3>
+          <p v-if="!delayed.length">截至 {{ report.portfolio.through }}，该组合暂无到期未退出的持仓。</p>
+          <template v-else>
+            <p>截至 {{ report.portfolio.through }}，{{ delayed.length }} 只占组合净值 {{ delayedWeight.toFixed(1) }}%。</p>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th scope="col">股票</th><th scope="col">退出受阻</th><th scope="col">滞留交易日</th><th scope="col">净值占用</th><th scope="col">最近有效复权估值</th></tr></thead>
+                <tbody><tr v-for="row in delayed" :key="row.code">
+                  <th scope="row"><RouterLink :to="{ name: 'stock-detail', params: { code: row.code } }">{{ row.name }} {{ row.code }}</RouterLink></th>
+                  <td>{{ row.reason === 'exit_locked' && row.official ? '跌停受限' : delayedLabels[row.reason] }}</td>
+                  <td>{{ row.sessions }} 日</td><td>{{ row.weight_pct.toFixed(1) }}%</td>
+                  <td>{{ row.mark_price.toFixed(2) }}<small>{{ row.mark_on ?? '旧日结未记录估值日' }}<template v-if="row.mark_source"> · {{ row.mark_source === 'close' ? '收盘' : '开盘' }}</template></small></td>
+                </tr></tbody>
+              </table>
+            </div>
+          </template>
+        </section>
         <div class="table-wrap">
           <table><thead><tr><th scope="col">日期</th><th scope="col">净值</th><th scope="col">持有</th><th scope="col">资金占用</th><th scope="col">模拟流水</th><th scope="col">核验</th></tr></thead>
             <tbody><tr v-for="{ day, review } in portfolioRows" :key="day.date">
@@ -119,6 +137,9 @@ const eventLabels: Record<string, string> = {
   exit_locked: '卖出受限，继续持有', unavailable: '退出资料不足，继续持有',
   repeated: '已有持仓', full: '仓位已满', buy_suspended: '全天停牌，未买入', exit_suspended: '全天停牌，继续持有',
 }
+const delayedLabels = { exit_locked: '卖出受限', exit_suspended: '全天停牌', unavailable: '退出资料不足' }
+const delayed = computed(() => report.value?.portfolio?.delayed_positions?.[portfolioGroup.value] ?? [])
+const delayedWeight = computed(() => delayed.value.reduce((sum, row) => sum + row.weight_pct, 0))
 const revisionLabels = { comparison_added: '补齐对照账本', data_rechecked: '重新核对资料', earlier_day_rechecked: '随前序日结更新', source_corrected: '行情或指数订正' }
 const issueFields = { fill: '日线或复权', limit: '涨跌停价', close: '收盘估值', indices: '指数收盘' }
 const issuePhases = { entry: '买入', exit: '卖出', mark: '估值' }
@@ -172,6 +193,9 @@ onUnmounted(loader.dispose)
 summary { cursor: pointer; color: #e4edf9; font-weight: 600; }
 p, small { color: #a9bad1; font-size: 12px; line-height: 1.55; }
 .pending { color: #f1bf73; }
+.delayed-positions { margin: 10px 0 16px; }
+.delayed-positions h3 { margin: 0; font-size: 14px; }
+.delayed-positions a { color: #9ac9fc; white-space: nowrap; }
 .archive-calendar, .portfolio { margin: 12px 0; padding: 10px; border: 1px solid #2d405a; border-radius: 6px; }
 .archive-calendar ul { padding-left: 20px; max-height: 245px; overflow: auto; color: #a9bad1; font-size: 12px; line-height: 1.8; }
 small { display: block; }

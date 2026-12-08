@@ -1,6 +1,7 @@
 """Advance a paper portfolio using a fixed slice of each frozen ranking."""
 from dataclasses import dataclass, field
 from decimal import Decimal
+from typing import Optional
 
 from .strategy_execution import HORIZON, ROUND_TRIP_COST_PCT, adjusted_close, closing_fill, opening_fill
 
@@ -15,6 +16,8 @@ class Position:
     units: Decimal
     expires: int
     mark: Decimal
+    mark_on: Optional[str] = None
+    mark_source: Optional[str] = None
 
 
 @dataclass
@@ -26,14 +29,16 @@ class Portfolio:
 
     def dump(self):
         return {'cash': str(self.cash), 'peak': str(self.peak), 'session_no': self.session_no, 'positions': {
-            code: {'units': str(pos.units), 'expires': pos.expires, 'mark': str(pos.mark)}
+            code: {'units': str(pos.units), 'expires': pos.expires, 'mark': str(pos.mark),
+                   'mark_on': pos.mark_on, 'mark_source': pos.mark_source}
             for code, pos in self.positions.items()
         }}
 
     @classmethod
-    def restore(cls, state):
+    def restore(cls, state, last_valid_close=None):
         return cls(Decimal(state['cash']), Decimal(state['peak']), state['session_no'], {
-            code: Position(Decimal(pos['units']), pos['expires'], Decimal(pos['mark']))
+            code: Position(Decimal(pos['units']), pos['expires'], Decimal(pos['mark']),
+                           pos.get('mark_on') or last_valid_close, pos.get('mark_source') or ('close' if last_valid_close else None))
             for code, pos in state['positions'].items()
         })
 
@@ -70,7 +75,7 @@ def advance_day(portfolio, day, previous, signals, quotes, bars, limits, suspend
             events.append({'code': code, 'action': 'buy_locked' if state == 'locked' else 'buy_unavailable',
                            'official': bool(official)})
             continue
-        positions[code] = Position(budget / (opening * (1 + FEE)), current + HORIZON - 1, opening)
+        positions[code] = Position(budget / (opening * (1 + FEE)), current + HORIZON - 1, opening, str(day), 'open')
         portfolio.cash = max(Decimal(0), portfolio.cash - budget)
         daily['buys'] += 1
         events.append({'code': code, 'action': 'buy', 'price': float(opening), 'cash_change': float(-budget), 'official': bool(official)})
@@ -96,6 +101,8 @@ def advance_day(portfolio, day, previous, signals, quotes, bars, limits, suspend
             stale += 1
         else:
             position.mark = close
+            position.mark_on = str(day)
+            position.mark_source = 'close'
     invested = sum(pos.units * pos.mark for pos in positions.values())
     equity = portfolio.cash + invested
     portfolio.peak = max(portfolio.peak, equity)

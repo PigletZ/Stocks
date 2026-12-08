@@ -31,6 +31,13 @@ import PigletStockDetailPopup from '../components/strategy/PigletStockDetailPopu
 const route=useRoute(),data=ref<ReviewWorkbenchData|null>(null),loading=ref(false),error=ref('')
 const assistantRevision=ref(0),feedbackRevision=ref(0),observationsRef=ref<InstanceType<typeof ReviewObservations>|null>(null)
 watch(()=>[data.value?.date,route.query.observation,loading.value],()=>{const id=Number(route.query.observation);if(Number.isSafeInteger(id)&&id>0&&data.value&&!loading.value)observationsRef.value?.focus(id)},{flush:'post'})
+watch(() => [route.query.strategy_source, route.query.strategy_code, route.query.date, data.value?.date, observationsRef.value] as const,
+  ([kind, code, target, loaded, panel]) => {
+    if (!panel || target !== loaded) return
+    if ((kind === 'short' || kind === 'value' || kind === 'repair') && typeof code === 'string' && /^\d{6}$/.test(code)) {
+      void panel.openStrategyDraft(kind, code)
+    }
+  }, { flush: 'post' })
 const emotionOpen=ref(route.query.section === 'emotion' || route.hash === '#emotion')
 const emotionSection=ref<HTMLDetailsElement|null>(null),emotionRange=ref(29)
 const outcome=ref(''),boards=ref(0),expanded=ref(false),observationSection=ref<HTMLElement|null>(null)

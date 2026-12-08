@@ -221,6 +221,13 @@ class ReviewObservation(SQLModel, table=True):
     created_at: datetime = Field(default_factory=datetime.utcnow)
 
 
+class ReviewStrategySource(SQLModel, table=True):
+    __tablename__ = "review_strategy_source"
+
+    observation_id: int = Field(primary_key=True, foreign_key="review_observation.id")
+    payload_json: str
+
+
 class ReviewVerification(SQLModel, table=True):
     __tablename__ = "review_verification"
     __table_args__ = (UniqueConstraint("observation_id", "review_date", name="uix_verification_observation_date"),)

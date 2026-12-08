@@ -53,7 +53,9 @@
                     <small>同行 {{ item.peer_pe.toFixed(2) }} 倍 · 低 {{ percentage(item.discount) }}</small></td>
                   <td><strong>覆盖 {{ item.cash_coverage.toFixed(2) }} 倍</strong><small>{{ riskText(item) }}</small></td>
                   <td><button :aria-expanded="expanded === item.code" @click="expanded = expanded === item.code ? '' : item.code">
-                    {{ expanded === item.code ? '收起' : '展开' }}</button></td>
+                    {{ expanded === item.code ? '收起' : '展开' }}</button>
+                    <router-link v-if="current.date" class="review-link"
+                      :to="strategyReviewLink('value', item.code, current.date)">加入复盘观察</router-link></td>
                 </tr>
                 <tr v-if="expanded === item.code" class="evidence">
                   <td colspan="4">
@@ -104,7 +106,7 @@ import { computed, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { fetchValueStrategy, type ValueStrategyRow, type ValueStrategySnapshot } from '../api/client'
 import { createLatestLoader } from '../utils/latestLoader'
-import { signed, yuan } from '../utils/strategyDisplay'
+import { signed, strategyReviewLink, yuan } from '../utils/strategyDisplay'
 import ValueEvidenceReview from './ValueEvidenceReview.vue'
 import ValueRepairPanel from './ValueRepairPanel.vue'
 import ValueDiagnosis from './ValueDiagnosis.vue'
@@ -182,6 +184,7 @@ table { width: 100%; border-collapse: collapse; font-size: 13px; }
 th, td { padding: 10px 9px; text-align: left; border-bottom: 1px solid #2d405a; }
 td small { display: block; }
 td strong { color: #e8f0fa; }
+.review-link { display: block; margin-top: 6px; color: #9ac9fc; white-space: nowrap; }
 .evidence td { background: #101a2a; }
 .evidence-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr)); gap: 12px; margin-bottom: 10px; }
 .evidence p { margin: 3px 0; }

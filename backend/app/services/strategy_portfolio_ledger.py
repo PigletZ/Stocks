@@ -7,7 +7,7 @@ from decimal import Decimal
 from sqlalchemy import func, or_
 from sqlmodel import select
 
-from ..models import DataRevision, IndexDaily, StockDailyQuote, StrategyPortfolioDay, StrategyPortfolioRevision, StrategyShortSnapshot
+from ..models import DataRevision, IndexDaily, Stock, StockDailyQuote, StrategyPortfolioDay, StrategyPortfolioRevision, StrategyShortSnapshot
 from .etf_service import EtfService
 from .holding_scope import SH, utc
 from .job_monitor import record_progress, tracked_job
@@ -193,8 +193,14 @@ def advance_portfolio(session, *, now=None, calendar=None, read_suspensions=None
         return 0
     dates = sorted({day for day in cached[0] if start <= day <= end and (previous is None or day > previous)})
     prior = json.loads(saved.payload_json) if saved else None
-    portfolios = {group: Portfolio.restore((prior if group == 'top5' else prior[group])['state'])
-                  if prior else Portfolio() for group in GROUPS}
+    portfolios = {}
+    for group in GROUPS:
+        previous_group = (prior if group == 'top5' else prior[group]) if prior else None
+        if previous_group:
+            daily = previous_group['daily']
+            portfolios[group] = Portfolio.restore(previous_group['state'], daily['date'] if daily['stale'] == 0 else None)
+        else:
+            portfolios[group] = Portfolio()
     written = pending = 0
     market_wait = None
     for day in dates:
@@ -238,6 +244,41 @@ def revision_view(session, days):
     return grouped
 
 
+def delayed_positions(payload):
+    state, daily = payload['state'], payload['daily']
+    equity = Decimal(str(daily['equity']))
+    delayed = []
+    for event in daily['events']:
+        if event.get('phase') != 'exit':
+            continue
+        code = event['code']
+        position = state['positions'].get(code)
+        if position is None:
+            continue
+        mark = Decimal(position['mark'])
+        mark_on, mark_source = position.get('mark_on'), position.get('mark_source')
+        if mark_on is None and daily['stale'] == 0:
+            mark_on, mark_source = daily['date'], 'close'
+        delayed.append({
+            'code': code, 'reason': event['action'], 'official': event['official'],
+            'sessions': state['session_no'] - position['expires'] + 1,
+            'weight_pct': float(100 * Decimal(position['units']) * mark / equity),
+            'mark_price': float(mark), 'mark_on': mark_on, 'mark_source': mark_source,
+        })
+    return sorted(delayed, key=lambda row: (-row['sessions'], -row['weight_pct'], row['code']))
+
+
+def delayed_view(session, latest):
+    result = {group: delayed_positions(payload) for group, payload in
+              (('top5', latest), ('rank6_10', latest.get('rank6_10'))) if payload is not None}
+    codes = {row['code'] for rows in result.values() for row in rows}
+    names = dict(session.exec(select(Stock.code, Stock.name).where(Stock.code.in_(codes))).all()) if codes else {}
+    for rows in result.values():
+        for row in rows:
+            row['name'] = names.get(row['code'], row['code'])
+    return result
+
+
 def read_portfolio(session, through, limit):
     table = StrategyPortfolioDay
     saved = list(reversed(session.exec(select(table).where(table.trade_date <= through)
@@ -264,4 +305,4 @@ def read_portfolio(session, through, limit):
                      for snapshot, row in zip(saved, payloads)],
         }}
     return {**result, 'through': str(saved[-1].trade_date), 'first_pending': str(earliest) if earliest else None,
-            'comparison': comparison}
+            'comparison': comparison, 'delayed_positions': delayed_view(session, payloads[-1])}

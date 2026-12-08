@@ -1,9 +1,10 @@
 """分页关注清单、独立详情及跨日审阅历史。"""
+import json
 from datetime import date, timedelta
 
 from sqlmodel import select
 
-from ..models import ReviewAudit
+from ..models import ReviewAudit, ReviewStrategySource
 from .review_ai import ai_status
 from .review_assistant import ReviewAssistant, audit_view
 from .review_records import latest_records, observation_query, query_count
@@ -41,7 +42,9 @@ def observation_detail(session, observation, as_of, assistant=None):
     assistant = assistant or ReviewAssistant()
     current = assistant.context(session, observation, as_of)
     latest = latest_records(session, ReviewAudit, [observation.id], ReviewAudit.review_date, as_of).get(observation.id)
+    source = session.get(ReviewStrategySource, observation.id)
     return {"observation": ReviewWorkbench.observations(session, as_of, records=[observation])[0],
+            "strategy_source": json.loads(source.payload_json) if source else None,
             "entry": {"observation_id": observation.id, "code": observation.stock_code, "rule": current["rule"],
                       "evaluation": current["evaluation"],
                       "audit": attach_feedback(session, audit_view(latest, current["context_hash"], current["context"]), as_of) if latest else None},
@@ -56,14 +59,15 @@ def audit_history(session, observation, as_of, page=1, page_size=5):
                        "model": row.model} for row in records], **paging}
 
 
-def trading_deadlines(base, calendar):
+def trading_deadlines(base, calendar, *, long_window=False):
     end = base+timedelta(days=90)
     cursor, following = base, []
-    while cursor <= end and len(following) < 10:
+    options = (3, 5, 10, 20) if long_window else (3, 5, 10)
+    while cursor <= end and len(following) < options[-1]:
         until = min(end, date(cursor.year, 12, 31))
         following.extend(day for day in calendar(cursor, until) if base < day <= until)
         following = sorted(set(following))
         cursor = until+timedelta(days=1)
     if len(following) < 10:
         raise RuntimeError("官方日历不足以确认后续十个交易日，请稍后重试或手动选择日期")
-    return {"date": str(base), "options": [{"days": n, "date": str(following[n-1])} for n in (3, 5, 10)]}
+    return {"date": str(base), "options": [{"days": n, "date": str(following[n-1])} for n in options if n <= len(following)]}

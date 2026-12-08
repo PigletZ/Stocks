@@ -1,3 +1,4 @@
+import json
 from datetime import datetime, date, timedelta
 from typing import Optional
 
@@ -12,12 +13,13 @@ from ..database import get_session
 from ..validation import parse_iso_date
 from ..services.review_service import ReviewService
 from ..services.review_workbench import ReviewWorkbench, today_shanghai
-from ..models import ReviewAudit, ReviewCondition, ReviewObservation, ReviewReminderState, ReviewVerification, Stock
+from ..models import ReviewAudit, ReviewCondition, ReviewObservation, ReviewReminderState, ReviewStrategySource, ReviewVerification, Stock
 from ..services.review_assistant import ConditionInput, ConditionSpec, ReviewAssistant, audit_view, condition_view, save_condition
 from ..services.review_ai import AuditBusy, AuditUnavailable, generate_audit
 from ..services import review_tracking
 from ..services.etf_service import EtfService
 from ..services.price_basis import StockFactorService
+from ..services.review_strategy_source import StrategySourceKind, fingerprint, source_payload, strategy_draft
 from ..services import review_feedback
 
 router = APIRouter()
@@ -28,6 +30,11 @@ def workbench(target: Optional[date] = Query(None, alias="date"), session: Sessi
     return ReviewWorkbench().get(session, target, include_observations)
 
 
+class StrategyDraftIn(BaseModel):
+    kind: StrategySourceKind
+    fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
 class ObservationIn(BaseModel):
     code: str = Field(pattern=r"^\d{6}$")
     observation_date: date
@@ -35,6 +42,20 @@ class ObservationIn(BaseModel):
     criterion: str = Field(min_length=1, max_length=2000)
     deadline: date
     condition: Optional[ConditionSpec] = None
+    strategy: Optional[StrategyDraftIn] = None
+
+
+@router.get("/strategy-observation-draft")
+def get_strategy_draft(kind: StrategySourceKind, code: str = Query(..., pattern=r"^\d{6}$"),
+                       target: date = Query(..., alias="date"), session: Session = Depends(get_session)):
+    if target > today_shanghai():
+        raise HTTPException(400, "策略日期不能晚于今天")
+    source = source_payload(session, kind, target, code)
+    if source is None:
+        raise HTTPException(404, "该日没有可用于复盘的策略依据")
+    existing = session.exec(select(ReviewObservation.id).where(
+        ReviewObservation.stock_code == code, ReviewObservation.observation_date == target)).first()
+    return {**strategy_draft(source), 'existing_id': existing}
 
 
 @router.post("/observations")
@@ -45,6 +66,11 @@ def create_observation(body: ObservationIn, session: Session = Depends(get_sessi
         raise HTTPException(400, "请填写关注理由及待验证条件")
     if session.exec(select(Stock).where(Stock.code == body.code)).first() is None:
         raise HTTPException(400, "请输入本地股票列表中的 A 股代码")
+    source = None
+    if body.strategy:
+        source = source_payload(session, body.strategy.kind, body.observation_date, body.code)
+        if source is None or fingerprint(source) != body.strategy.fingerprint:
+            raise HTTPException(409, "策略依据已经变化，请重新读取后再保存")
     record = ReviewObservation(stock_code=body.code, observation_date=body.observation_date,
         reason=body.reason.strip(), criterion=body.criterion.strip(), deadline=body.deadline)
     session.add(record)
@@ -52,6 +78,9 @@ def create_observation(body: ObservationIn, session: Session = Depends(get_sessi
         session.flush()
         if body.condition:
             save_condition(session, record, ConditionInput(**body.condition.model_dump(), effective_date=body.observation_date), commit=False)
+        if source:
+            session.add(ReviewStrategySource(observation_id=record.id, payload_json=json.dumps(
+                source, ensure_ascii=False, allow_nan=False)))
         session.commit()
     except IntegrityError:
         session.rollback()
@@ -128,11 +157,11 @@ def review_assistant(target: Optional[date] = Query(None, alias="date"), session
 
 
 @router.get("/deadlines")
-def get_deadlines(target: date = Query(..., alias="date")):
+def get_deadlines(target: date = Query(..., alias="date"), horizon: Optional[Literal['20']] = None):
     if target > today_shanghai():
         raise HTTPException(400, "关注日期不能晚于今天")
     try:
-        return review_tracking.trading_deadlines(target, EtfService()._fetch_trade_dates)
+        return review_tracking.trading_deadlines(target, EtfService()._fetch_trade_dates, long_window=horizon == '20')
     except RuntimeError:
         raise HTTPException(503, "暂未取得完整官方日历，可稍后重试或手动选择日期") from None
 
