@@ -11,10 +11,18 @@
           <option value="">最新</option>
           <option v-for="date in data?.dates" :key="date" :value="date">{{ date }}</option>
         </select>
+        <template v-if="data?.versions.length && (data.versions.length > 1 || selectedVersion)">
+          <label for="value-version">版本</label>
+          <select id="value-version" :value="selectedVersion ?? ''" @change="changeVersion">
+            <option value="">最新 v{{ data.versions[0].version }}</option>
+            <option v-for="item in data.versions" :key="item.version" :value="item.version">v{{ item.version }} · {{ formatTime(item.generated_at) }}</option>
+          </select>
+        </template>
         <button :disabled="loading" @click="load(current?.page ?? 1)">刷新</button>
       </div>
     </header>
-    <ValueDiagnosis :date="selectedDate" :code="diagnosisCode" />
+    <ValueDiagnosis :date="selectedDate ?? current?.date ?? undefined" :code="diagnosisCode"
+      :version="selectedVersion ?? (current?.date === selectedDate || !selectedDate ? current?.version : undefined)" />
     <p v-if="data?.update_failed && !selectedDate && !loading" class="panel error" role="status">
       最近一次生成未完成，页面显示已有的完整快照。
     </p>
@@ -25,7 +33,7 @@
     <p v-if="error" class="panel error" role="alert">{{ error }}</p>
     <p v-else-if="loading" class="panel" role="status">正在读取收盘快照…</p>
     <p v-else-if="data?.status === 'snapshot_missing'" class="panel" role="status">
-      {{ data.date ? `${data.date} 暂无完整快照。` : '暂无完整快照。财报和收盘数据齐备后，由晚间任务生成。' }}
+      {{ data.versions.length ? '该日没有所选版本。' : data.date ? `${data.date} 暂无完整快照。` : '暂无完整快照。财报和收盘数据齐备后，由晚间任务生成。' }}
       <button v-if="selectedDate" @click="setDate(undefined)">查看最新</button>
     </p>
     <template v-else-if="current">
@@ -36,7 +44,10 @@
         <div><strong>{{ current.coverage.quoted }}/{{ current.coverage.universe }}</strong><span>有成交且滚动市盈率为正</span></div>
       </div>
       <p v-if="current.recovered" class="panel" role="status">这期估值快照于 {{ formatTime(current.generated_at) }} 补齐。</p>
-      <ValueRepairPanel :key="current.date ?? ''" :date="current.date ?? ''" :selected-code="selectedCode" v-bind="current.repair" />
+      <ValueVersionComparison v-if="current.date && current.versions.length > 1" :key="current.date + '-' + current.versions[0].version"
+        :date="current.date" :versions="current.versions" :initial-code="diagnosisCode" />
+      <ValueRepairPanel :key="current.date + '-' + current.version" :date="current.date ?? ''" :version="current.version"
+        :selected-code="selectedCode" v-bind="current.repair" />
       <section class="panel results">
         <p v-if="!current.items.length" role="status">这期暂无通过财务和估值筛选的股票。</p>
         <div v-else class="table-wrap">
@@ -55,7 +66,7 @@
                   <td><button :aria-expanded="expanded === item.code" @click="expanded = expanded === item.code ? '' : item.code">
                     {{ expanded === item.code ? '收起' : '展开' }}</button>
                     <router-link v-if="current.date" class="review-link"
-                      :to="strategyReviewLink('value', item.code, current.date)">加入复盘观察</router-link></td>
+                      :to="strategyReviewLink('value', item.code, current.date, current.version)">加入复盘观察</router-link></td>
                 </tr>
                 <tr v-if="expanded === item.code" class="evidence">
                   <td colspan="4">
@@ -73,7 +84,8 @@
                       </div>
                     </div>
                     <router-link :to="{ path: '/financial', query: { codes: item.code, basis: 'cumulative' } }">查看财务分析</router-link>
-                    <ValueEvidenceReview :key="item.code + current.date" :code="item.code" :date="current.date ?? ''" />
+                    <ValueEvidenceReview :key="item.code + current.date + current.version" :code="item.code"
+                      :date="current.date ?? ''" :version="current.version" />
                   </td>
                 </tr>
               </template>
@@ -95,7 +107,7 @@
           <li>正常化市盈率＝当日总市值 ÷ 盈利基准。同行至少 {{ current.rules.min_peer_count }} 家，按同口径计算，相对同行中位数至少低 {{ percentage(current.rules.min_discount) }}。</li>
         </ul>
         <p>可估值 {{ current.coverage.normalized }} 只 · 价值规则 v{{ current.rules.version }}</p>
-        <p>生成于 {{ formatTime(current.generated_at) }}，财报和行情以该日快照记录为准。</p>
+        <p>快照 v{{ current.version }} · 生成于 {{ formatTime(current.generated_at) }}。</p>
       </details>
     </template>
   </section>
@@ -110,10 +122,15 @@ import { signed, strategyReviewLink, yuan } from '../utils/strategyDisplay'
 import ValueEvidenceReview from './ValueEvidenceReview.vue'
 import ValueRepairPanel from './ValueRepairPanel.vue'
 import ValueDiagnosis from './ValueDiagnosis.vue'
+import ValueVersionComparison from './ValueVersionComparison.vue'
 
 const route = useRoute()
 const router = useRouter()
 const selectedDate = computed(() => typeof route.query.value_date === 'string' ? route.query.value_date : undefined)
+const selectedVersion = computed(() => {
+  const version = Number(route.query.value_version)
+  return Number.isSafeInteger(version) && version > 0 && typeof route.query.value_version === 'string' ? version : undefined
+})
 const selectedCode = computed(() => typeof route.query.value_code === 'string' ? route.query.value_code : undefined)
 const diagnosisCode = computed(() => typeof route.query.value_diagnose === 'string' ? route.query.value_diagnose : undefined)
 const data = ref<ValueStrategySnapshot | null>(null)
@@ -146,18 +163,23 @@ const loader = createLatestLoader<ValueStrategySnapshot>({
 function load(page = 1) {
   error.value = ''
   expanded.value = ''
-  return loader.load(signal => fetchValueStrategy(selectedDate.value, page, signal))
+  return loader.load(signal => fetchValueStrategy(selectedDate.value, page, signal, selectedVersion.value))
 }
 
 function setDate(date: string | undefined) {
-  router.replace({ query: { ...route.query, value_date: date, value_code: undefined } })
+  router.replace({ query: { ...route.query, value_date: date, value_code: undefined, value_version: undefined } })
 }
 
 function changeDate(event: Event) {
   setDate((event.target as HTMLSelectElement).value || undefined)
 }
 
-watch(selectedDate, () => load(), { immediate: true })
+function changeVersion(event: Event) {
+  const version = (event.target as HTMLSelectElement).value || undefined
+  router.replace({ query: { ...route.query, value_date: current.value?.date ?? selectedDate.value, value_version: version } })
+}
+
+watch([selectedDate, selectedVersion], () => load(), { immediate: true })
 onUnmounted(loader.dispose)
 </script>
 

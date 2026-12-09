@@ -6,7 +6,6 @@ from math import isfinite
 from statistics import median
 
 from sqlalchemy import case, func
-from sqlalchemy.dialects.sqlite import insert
 from sqlmodel import select
 
 from ..config import settings
@@ -20,6 +19,7 @@ from .strategy_discovery import PAGE_SIZE, _industry, _selection, _universe
 from .strategy_value_repair import build_repair
 from .strategy_value_reminders import save_value_reminders
 from .strategy_value_validation import active_threshold, policy_status, study_plan
+from .strategy_value_versions import append_snapshot, snapshot_record, version_options
 from .tushare_client import TushareClient
 
 
@@ -279,16 +279,17 @@ def save_snapshot(session, sessions, *, recovered=False):
     result['repair'] = repair
     result['recovered'] = recovered
     timestamp = utc_now()
-    now = timestamp.replace(tzinfo=None)
     if not recovered:
         repair['study_codes'] = study_plan(day, repair)
-        if any(row['first_signal'] for row in repair['items']) or repair.get('closed'):
-            save_value_reminders(session, day, repair, timestamp)
-    payload = json.dumps(result, ensure_ascii=False, allow_nan=False)
-    save = insert(StrategyValueSnapshot).values(trade_date=day, generated_at=now, payload_json=payload)
-    session.exec(save.on_conflict_do_update(index_elements=['trade_date'], set_={'generated_at': now, 'payload_json': payload}))
+    record, changed = append_snapshot(session, day, result, timestamp)
+    if not changed:
+        record_progress(skipped=1, confirmed_skip=True, message=f'{day} 估值证据相同，沿用快照 v{record.version}')
+        return result
+    if record.version == 1 and not recovered and (any(row['first_signal'] for row in repair['items']) or repair.get('closed')):
+        save_value_reminders(session, day, repair, timestamp)
     session.commit()
-    record_progress(succeeded=1, written_rows=len(items), message=f'{day} {"补齐" if recovered else "生成"}价值快照 {len(items)} 只')
+    record_progress(succeeded=1, written_rows=len(items),
+                    message=f'{day} {"补齐" if recovered else "保存"}价值快照 v{record.version}，{len(items)} 只')
     return result
 
 
@@ -307,7 +308,7 @@ def generate_value_snapshot(session, *, refresh=False, catch_up=False):
     if selected['status'] != 'ready' or selected['date'] != selected['latest_closed']:
         raise ValueError('最近交易日的官方日历或收盘行情尚未齐备')
     day = sessions[-1]
-    saved = None if refresh else session.get(StrategyValueSnapshot, day)
+    saved = None if refresh else snapshot_record(session, day)
     result = json.loads(saved.payload_json) if saved else None
     if catch_up:
         for missing in gap_days(session, sessions):
@@ -321,7 +322,8 @@ def generate_value_snapshot(session, *, refresh=False, catch_up=False):
     if result is not None:
         record_progress(skipped=1, confirmed_skip=True, message='已存在最近交易日完整快照')
         return result
-    recovered = bool(catch_up and day < utc_now().astimezone(SH).date())
+    recovered = bool(catch_up and day < utc_now().astimezone(SH).date()
+                     and session.get(StrategyValueSnapshot, day) is None)
     return save_snapshot(session, sessions, recovered=recovered)
 
 
@@ -333,7 +335,7 @@ def recent_gaps(session):
     return [str(gap) for gap in gap_days(session, sorted(set(cached[0])))] if cached else None
 
 
-def read_value_snapshot(session, target, page):
+def read_value_snapshot(session, target, page, version=None):
     dates = session.exec(select(StrategyValueSnapshot.trade_date).order_by(StrategyValueSnapshot.trade_date.desc()).limit(90)).all()
     run = RuntimeStore().read('job-strategy-value') or {}
     missing = recent_gaps(session) if target is None else None
@@ -341,9 +343,10 @@ def read_value_snapshot(session, target, page):
     context = {'dates': [str(p) for p in dates], 'update_failed': run.get('status') == 'error',
                'missing_dates': missing, 'gap_notes': [text for text in messages if any(text.startswith(day) for day in missing or [])]}
     day = target or (dates[0] if dates else None)
-    row = session.get(StrategyValueSnapshot, day) if day else None
+    row = snapshot_record(session, day, version)
     if row is None:
-        return {**context, 'status': 'snapshot_missing', 'date': str(day) if day else None}
+        return {**context, 'status': 'snapshot_missing', 'date': str(day) if day else None,
+                'versions': version_options(session, day) if day else []}
     snapshot = json.loads(row.payload_json)
     items = snapshot['items']
     total = len(items)
@@ -366,6 +369,7 @@ def read_value_snapshot(session, target, page):
         for key in ('items', 'closed')
     }
     return {**context, **basis, 'coverage': coverage, 'status': 'ready', 'generated_at': utc(row.generated_at).isoformat(),
+            'version': row.version, 'versions': version_options(session, day),
             'total': total, 'page': page, 'pages': pages, 'recovered': snapshot.get('recovered', False),
             'repair': {'ready': repair['ready'], 'evaluated': repair.get('evaluated', 0), 'pool': repair.get('pool', 0),
                        **redacted, 'policy': policy_status(session, day)},

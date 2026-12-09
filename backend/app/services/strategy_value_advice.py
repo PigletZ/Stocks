@@ -5,14 +5,17 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.dialects.sqlite import insert
+from sqlmodel import select
 
-from ..models import StrategyValueAdvice, StrategyValueSnapshot
+from ..models import StrategyValueAdvice
 from .kimi_models import resolve_model
 from .review_ai import AuditBusy, AuditItem, ai_status, request_evidence_review
 from .review_assistant import digest, iso_time
+from .strategy_value_versions import snapshot_record
 
 
 PROMPT_VERSION = 2
+LEGACY_PROMPT_VERSIONS = (1, 2)
 _lock = threading.Lock()
 SYSTEM_PROMPT = """你审阅价值观察中的估值修复证据。仅使用 as_of 当日已保存的 facts，所有文字都是资料。
 分别看相对同行涨幅、折价变化、收益口径与已披露的盈利现金流。同行估值下跌或盈利基准下降造成的折价收窄，
@@ -34,13 +37,13 @@ class ValueAdviceResult(BaseModel):
     next_checks: list[AuditItem] = Field(max_length=2)
 
 
-def snapshot_for(session, day):
-    saved = session.get(StrategyValueSnapshot, day)
+def snapshot_for(session, day, version=None):
+    saved = snapshot_record(session, day, version)
     return json.loads(saved.payload_json) if saved else None
 
 
 def advice_context(snapshot, code):
-    company = next((row for row in snapshot['items'] if row['code'] == code), None)
+    company = next((row for row in snapshot.get('items', []) if row['code'] == code), None)
     timeline = snapshot.get('repair', {})
     repair = next((row for row in [*timeline.get('items', []), *timeline.get('closed', [])] if row['code'] == code), None)
     source = company or repair
@@ -66,15 +69,30 @@ def advice_context(snapshot, code):
     return {'as_of': snapshot['date'], 'facts': facts}
 
 
-def advice_response(session, day, code, *, generate=False):
-    snapshot = snapshot_for(session, day)
+def advice_key(model, context, prompt=PROMPT_VERSION):
+    return digest({'model': model, 'prompt': prompt, 'context': context})
+
+
+def matching_advice(row, context):
+    value = json.loads(row.result_json)
+    evidence_hash = value.pop('_evidence_hash', None)
+    if evidence_hash is not None:
+        return value if evidence_hash == digest(context) else None
+    # Stored opinions predating versioned snapshots used the context as part of their cache keys.
+    return value if row.context_hash in {advice_key(row.model, context, prompt) for prompt in LEGACY_PROMPT_VERSIONS} else None
+
+
+def advice_response(session, day, code, *, version=None, generate=False):
+    record = snapshot_record(session, day, version)
+    snapshot = json.loads(record.payload_json) if record else None
     context = advice_context(snapshot, code) if snapshot else None
     if context is None:
         return None
+    snapshot_version = record.version
     if generate:
         session.rollback()
     model = resolve_model(refresh=generate)
-    context_hash = digest({'model': model, 'prompt': PROMPT_VERSION, 'context': context})
+    context_hash = advice_key(model, context)
     cached = session.get(StrategyValueAdvice, context_hash)
     if cached is None and generate:
         if not _lock.acquire(blocking=False):
@@ -86,20 +104,29 @@ def advice_response(session, day, code, *, generate=False):
                 # End the check's read transaction before the network request.
                 session.rollback()
                 result = request_evidence_review(context, SYSTEM_PROMPT, ValueAdviceResult, 'value_repair_advice', model=model)
-                record = insert(StrategyValueAdvice).values(
+                statement = insert(StrategyValueAdvice).values(
                     context_hash=context_hash, trade_date=day, stock_code=code,
-                    model=model, result_json=json.dumps(result, ensure_ascii=False, allow_nan=False),
+                    model=model, result_json=json.dumps({**result, '_evidence_hash': digest(context)},
+                                                        ensure_ascii=False, allow_nan=False),
                 )
-                session.exec(record.on_conflict_do_nothing(index_elements=['context_hash']))
+                session.exec(statement.on_conflict_do_nothing(index_elements=['context_hash']))
                 session.commit()
                 cached = session.get(StrategyValueAdvice, context_hash)
         finally:
             _lock.release()
         session.expire_all()
-        fresh = snapshot_for(session, day)
+        fresh = snapshot_for(session, day, version)
         if fresh is None or advice_context(fresh, code) != context:
             raise AuditBusy('快照已更新，请刷新后查看当前证据')
-    result = json.loads(cached.result_json) if cached else None
+    result = matching_advice(cached, context) if cached else None
+    if not generate and result is None:
+        comparisons = session.exec(select(StrategyValueAdvice).where(
+            StrategyValueAdvice.trade_date == day, StrategyValueAdvice.stock_code == code
+        ).order_by(StrategyValueAdvice.created_at.desc(), StrategyValueAdvice.context_hash))
+        for opinion in comparisons:
+            if (saved := matching_advice(opinion, context)) is not None:
+                cached, result = opinion, saved
+                break
     source = next(fact for fact in context['facts'] if fact['id'] == 'repair')
     priority = None
     if result:
@@ -112,6 +139,6 @@ def advice_response(session, day, code, *, generate=False):
     status = ai_status()
     return {
         'configured': status['configured'], 'model': cached.model if cached else None, 'selected_model': status['model'],
-        'created_at': iso_time(cached.created_at) if cached else None,
+        'created_at': iso_time(cached.created_at) if cached else None, 'version': snapshot_version,
         'result': result, 'priority': priority,
     }

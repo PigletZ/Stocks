@@ -27,7 +27,7 @@
           </template>
         </div>
       </div>
-      <small>{{ advice.model }} · {{ formatTime(advice.created_at) }} · 依据 {{ date }} 收盘快照</small>
+      <small>{{ advice.model }} · {{ formatTime(advice.created_at) }} · 依据 {{ date }} 快照 v{{ advice.version }}</small>
     </template>
   </section>
 </template>
@@ -37,7 +37,7 @@ import { onUnmounted, ref, watch } from 'vue'
 import { fetchValueStrategyAdvice, generateValueStrategyAdvice, type ValueStrategyAdvice } from '../api/client'
 import { createLatestLoader } from '../utils/latestLoader'
 
-const props = defineProps<{ code: string; date: string }>()
+const props = defineProps<{ code: string; date: string; version?: number }>()
 const advice = ref<ValueStrategyAdvice | null>(null)
 const error = ref('')
 const loading = ref(false)
@@ -70,10 +70,10 @@ function load(generate: boolean) {
   generating.value = generate
   error.value = ''
   const fetch = generate ? generateValueStrategyAdvice : fetchValueStrategyAdvice
-  return loader.load(signal => fetch(props.code, props.date, signal))
+  return loader.load(signal => fetch(props.code, props.date, signal, props.version))
 }
 
-watch(() => [props.code, props.date], () => { advice.value = null; load(false) }, { immediate: true })
+watch(() => [props.code, props.date, props.version], () => { advice.value = null; load(false) }, { immediate: true })
 onUnmounted(loader.dispose)
 </script>
 

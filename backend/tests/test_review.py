@@ -77,6 +77,7 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(short_draft['source']['rule_version'], 2)
         initial = get_strategy_draft('value', code, self.prev, self.session)
         self.assertEqual(initial['deadline_days'], 20)
+        self.assertEqual(initial['source']['snapshot_version'], 1)
         self.assertIsNone(initial['existing_id'])
         candidate['normalized_pe'] = 12
         archive.payload_json = json.dumps(payload)

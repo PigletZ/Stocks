@@ -2,8 +2,9 @@
   <section class="source-evidence">
     <div>
       <strong>{{ strategySourceLabels[source.kind] }}</strong>
-      <span>{{ source.date }} · 规则 v{{ source.rule_version }}<template v-if="source.rank"> · 第 {{ source.rank }} 名</template></span>
-      <RouterLink :to="sourceStrategyLink(source.kind, source.code, source.date)">查看该日策略页</RouterLink>
+      <span>{{ source.date }}<template v-if="source.snapshot_version"> · 快照 v{{ source.snapshot_version }}</template>
+        · 规则 v{{ source.rule_version }}<template v-if="source.rank"> · 第 {{ source.rank }} 名</template></span>
+      <RouterLink :to="sourceStrategyLink(source.kind, source.code, source.date, source.snapshot_version)">查看该日策略页</RouterLink>
     </div>
     <div v-if="source.first_signal">
       <span>首次触发 {{ source.first_signal }}<template v-if="source.confirmed_on"> · 确认 {{ source.confirmed_on }}</template></span>

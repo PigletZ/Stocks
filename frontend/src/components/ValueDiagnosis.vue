@@ -11,8 +11,8 @@
     <p v-else-if="error" role="alert" class="fail">{{ error }}</p>
     <p v-else-if="data?.status === 'snapshot_missing'">该日期暂无完整价值快照。</p>
     <template v-else-if="data?.status === 'ready'">
-      <p class="conclusion"><strong>{{ data.stock.name }} {{ data.stock.code }} · {{ reasons[data.reason] ?? '核对各项筛选条件' }}</strong>
-        <small>{{ data.date }} 收盘 · 财报期 {{ data.report_period }}<template v-if="data.rank"> · 第 {{ data.rank }} 名</template></small>
+      <p class="conclusion"><strong>{{ data.stock.name }} {{ data.stock.code }} · {{ valueDiagnosticReasons[data.reason] ?? '核对各项筛选条件' }}</strong>
+        <small>{{ data.date }} 收盘 · 快照 v{{ data.version }} · 财报期 {{ data.report_period }}<template v-if="data.rank"> · 第 {{ data.rank }} 名</template></small>
       </p>
       <p v-if="!data.exact">根据已保存估值和可核对的同期财报列示。缺失的条件标为待核对。</p>
       <div class="metrics">
@@ -39,21 +39,15 @@
 import { onUnmounted, ref, watch } from 'vue'
 import { fetchValueDiagnosis, type ValueDiagnosis as Diagnosis } from '../api/client'
 import { createLatestLoader } from '../utils/latestLoader'
-import { yuan } from '../utils/strategyDisplay'
+import { valueDiagnosticReasons, yuan } from '../utils/strategyDisplay'
 
-const props = defineProps<{ date?: string; code?: string }>()
+const props = defineProps<{ date?: string; code?: string; version?: number }>()
 const input = ref(props.code ?? '')
 const submitted = ref('')
 const loading = ref(false)
 const error = ref('')
 const data = ref<Diagnosis | null>(null)
 const comparison = { gt: '>', min: '≥', max: '≤' }
-const reasons: Record<string, string> = {
-  qualified: '已入榜', cash: '经营现金流未通过', profit: '扣非利润未通过', debt: '资产负债未通过',
-  earnings_quality: '盈利质量未通过', discount: '同行折价未达到要求', peers_missing: '同行样本不足',
-  adjusted_missing: '扣非利润资料不足', statements_missing: '财报资料不足',
-  not_screened: '当期无有效估值筛选记录', archived_excluded: '当期未入榜',
-}
 const loader = createLatestLoader<Diagnosis>({
   pending: state => loading.value = state,
   resolve: value => data.value = value,
@@ -73,7 +67,7 @@ function multiple(value: number | null) { return value === null ? '—' : `${val
 function load(code: string) {
   error.value = ''
   data.value = null
-  return loader.load(signal => fetchValueDiagnosis(code, props.date, signal))
+  return loader.load(signal => fetchValueDiagnosis(code, props.date, signal, props.version))
 }
 function search() {
   if (!/^\d{6}$/.test(input.value)) return
@@ -86,7 +80,7 @@ watch(() => props.code, code => {
     search()
   }
 }, { immediate: true })
-watch(() => props.date, () => { if (submitted.value) load(submitted.value) })
+watch(() => [props.date, props.version], () => { if (submitted.value) load(submitted.value) })
 onUnmounted(loader.dispose)
 </script>
 

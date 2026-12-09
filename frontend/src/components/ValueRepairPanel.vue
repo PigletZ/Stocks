@@ -8,6 +8,7 @@
       <template v-if="policy.effective_on"> · {{ policy.effective_on }} 生效</template>
       <template v-else> · 等待独立到期样本验证</template>
     </p>
+    <p v-if="version > 1">这里显示修订版复核结果，正式触发、提醒和效果统计使用首版。</p>
     <p v-if="!ready" role="status">需要 4 个连续交易日的价值快照，才能核对折价与同行走势。</p>
     <p v-else-if="pool && !evaluated" role="status">当前同行或复权数据覆盖不足。</p>
     <nav v-if="closed.length" class="repair-filters" aria-label="修复跟踪状态">
@@ -41,7 +42,7 @@
               <td><button :aria-expanded="expanded === rowKey(row)" @click="expanded = expanded === rowKey(row) ? '' : rowKey(row)">
                 {{ expanded === rowKey(row) ? '收起' : '展开' }}
               </button><router-link v-if="date && row.first_signal && !row.ended_on" class="review-link"
-                :to="strategyReviewLink('repair', row.code, date)">加入复盘观察</router-link></td>
+                :to="strategyReviewLink('repair', row.code, date, version)">加入复盘观察</router-link></td>
             </tr>
             <tr v-if="expanded === rowKey(row)" class="detail">
               <td colspan="4">
@@ -62,7 +63,8 @@
                   </p>
                   <p>股价对折价收窄的贡献 {{ signed(row.evidence.price_contribution * 100, ' 个百分点') }} · 同行估值 {{ signed(row.evidence.peer_pe_change * 100, '%') }} · 盈利基准 {{ signed(row.evidence.profit_change * 100, '%') }}</p>
                 </template>
-                <ValueEvidenceReview :key="rowKey(row) + date" :code="row.code" :date="row.ended_on || date" />
+                <ValueEvidenceReview :key="rowKey(row) + date + version" :code="row.code" :date="row.ended_on || date"
+                  :version="row.ended_on && row.ended_on !== date ? 1 : version" />
               </td>
             </tr>
           </template>
@@ -126,7 +128,7 @@ import { createLatestLoader } from '../utils/latestLoader'
 import { signed, strategyReviewLink } from '../utils/strategyDisplay'
 import ValueEvidenceReview from './ValueEvidenceReview.vue'
 
-const props = defineProps<{ date: string; ready: boolean; evaluated: number; pool: number; items: ValueRepairRow[];
+const props = defineProps<{ date: string; version: number; ready: boolean; evaluated: number; pool: number; items: ValueRepairRow[];
   closed: ValueRepairRow[]; policy?: ValueRepairPolicy; selectedCode?: string }>()
 const labels = { started: '首次信号', confirmed: '修复确认', tracking: '继续跟踪', risk: '口径风险', insufficient: '证据不足' }
 const risks = { fundamentals: '正常化盈利基准下降。', peer_decline: '同期同行估值回落，需要核对折价收窄的来源。' }

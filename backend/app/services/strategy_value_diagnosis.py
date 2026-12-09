@@ -8,6 +8,7 @@ from sqlmodel import select
 from ..models import FinCashflow, Stock, StrategyValueSnapshot
 from .holding_scope import utc
 from .strategy_value import annual_periods, required_periods, statement_rows, trailing
+from .strategy_value_versions import snapshot_record
 
 
 CHECKS = (
@@ -63,12 +64,13 @@ def legacy_diagnosis(session, stock, record, snapshot, company):
     return {'reason': reason, 'metrics': metrics}
 
 
-def diagnose_value(session, code, target=None):
+def diagnose_value(session, code, target=None, version=None):
     stock = session.exec(select(Stock).where(Stock.code == code)).first()
     if stock is None:
         return None
-    record = session.get(StrategyValueSnapshot, target) if target else session.exec(
-        select(StrategyValueSnapshot).order_by(StrategyValueSnapshot.trade_date.desc()).limit(1)).first()
+    day = target or session.exec(select(StrategyValueSnapshot.trade_date)
+                                .order_by(StrategyValueSnapshot.trade_date.desc()).limit(1)).first()
+    record = snapshot_record(session, day, version)
     identity = {'stock': {'code': code, 'name': stock.name}, 'date': str(target) if target else None}
     if record is None:
         return {**identity, 'status': 'snapshot_missing'}
@@ -83,6 +85,7 @@ def diagnose_value(session, code, target=None):
             evidence = legacy_diagnosis(session, stock, record, snapshot, company)
     metrics = evidence['metrics']
     return {**identity, 'date': str(record.trade_date), 'status': 'ready', 'report_period': snapshot['report_period'],
+            'version': record.version,
             'generated_at': utc(record.generated_at).isoformat(), 'listed': company is not None,
             'rank': company.get('value_rank') if company else None,
             'exact': exact, 'reason': evidence['reason'], 'metrics': {key: metrics.get(key) for key in (

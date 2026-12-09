@@ -899,11 +899,15 @@ export interface ValueStrategyAdvice {
   model: string | null
   selected_model: string | null
   created_at: string | null
+  version: number
   priority: 'risk' | 'review' | 'watch' | null
   result: ({
     verdict: 'support' | 'caution' | 'uncertain'
   } & Record<'supporting_evidence' | 'counter_evidence' | 'uncertainties' | 'next_checks',
     { text: string; evidence_ids: string[] }[]>) | null
+}
+export interface ValueSnapshotVersion {
+  version: number; generated_at: string; total: number | null; report_period: string | null
 }
 export type ValueStrategySnapshot = {
   date: string | null
@@ -911,8 +915,10 @@ export type ValueStrategySnapshot = {
   update_failed: boolean
   missing_dates: string[] | null
   gap_notes: string[]
+  versions: ValueSnapshotVersion[]
 } & ({ status: 'snapshot_missing' } | {
   status: 'ready'
+  version: number
   report_period: string
   annual_periods: string[]
   generated_at: string
@@ -926,34 +932,54 @@ export type ValueStrategySnapshot = {
   repair: { ready: boolean; evaluated: number; pool: number; items: ValueRepairRow[]; closed: ValueRepairRow[]; policy: ValueRepairPolicy }
 })
 
-export async function fetchValueStrategy(date: string | undefined, page: number, signal?: AbortSignal): Promise<ValueStrategySnapshot> {
-  const { data } = await api.get('/strategies/value-watch', { params: { date, page }, signal })
+export async function fetchValueStrategy(date: string | undefined, page: number, signal?: AbortSignal, version?: number): Promise<ValueStrategySnapshot> {
+  const { data } = await api.get('/strategies/value-watch', { params: { date, page, version }, signal })
   return data
 }
 
 export type ValueDiagnosis = { stock: { code: string; name: string }; date: string | null } & (
   { status: 'snapshot_missing' } | {
-    status: 'ready'; report_period: string; generated_at: string; listed: boolean; rank: number | null
+    status: 'ready'; report_period: string; generated_at: string; listed: boolean; rank: number | null; version: number
     exact: boolean; reason: string
     metrics: Record<'close' | 'pe_ttm' | 'normalized_pe' | 'normalized_profit' | 'peer_pe' | 'discount' | 'operating_cash_ttm', number | null>
     checks: { label: string; actual: number | null; limit: number | null; unit: 'yuan' | 'ratio' | 'count'
       operation: 'gt' | 'min' | 'max'; passed: boolean | null }[]
   }
 )
-export async function fetchValueDiagnosis(code: string, date: string | undefined, signal?: AbortSignal): Promise<ValueDiagnosis> {
-  return (await api.get('/strategies/value-watch/diagnose', { params: { code, date }, signal })).data
+export async function fetchValueDiagnosis(code: string, date: string | undefined, signal?: AbortSignal, version?: number): Promise<ValueDiagnosis> {
+  return (await api.get('/strategies/value-watch/diagnose', { params: { code, date, version }, signal })).data
+}
+
+interface ValueComparedCompany {
+  rank: number | null; reason: string
+  repair: { status: ValueRepairRow['status'] | null; first_signal: string | null; confirmed_on: string | null
+    end_reason: NonNullable<ValueRepairRow['end_reason']> | null; risk: ValueRepairRow['risk'] }
+}
+export interface ValueVersionComparison {
+  date: string; from_version: number; to_version: number
+  before: { total: number; report_period: string }
+  after: { total: number; report_period: string }
+  entered: number; left: number; rank_changed: number
+  entered_examples: { code: string; name: string; rank: number }[]
+  left_examples: { code: string; name: string; rank: number }[]
+  company: { code: string; before: ValueComparedCompany; after: ValueComparedCompany
+    fields: { label: string; unit: 'price' | 'money' | 'percent' | 'multiple' | 'count' | 'text'
+      before: number | string | null; after: number | string | null }[] } | null
+}
+export async function compareValueVersions(date: string, from: number, to: number, code?: string, signal?: AbortSignal): Promise<ValueVersionComparison> {
+  return (await api.get('/strategies/value-watch/compare', { params: { date, from_version: from, to_version: to, code }, signal })).data
 }
 
 export async function fetchValueRepairOutcomes(date: string, signal?: AbortSignal): Promise<ValueRepairOutcome[]> {
   return (await api.get('/strategies/value-watch/repair/outcomes', { params: { date }, signal })).data
 }
 
-export async function fetchValueStrategyAdvice(code: string, date: string, signal?: AbortSignal): Promise<ValueStrategyAdvice> {
-  return (await api.get('/strategies/value-watch/advice', { params: { code, date }, signal })).data
+export async function fetchValueStrategyAdvice(code: string, date: string, signal?: AbortSignal, version?: number): Promise<ValueStrategyAdvice> {
+  return (await api.get('/strategies/value-watch/advice', { params: { code, date, version }, signal })).data
 }
 
-export async function generateValueStrategyAdvice(code: string, date: string, signal?: AbortSignal): Promise<ValueStrategyAdvice> {
-  return (await api.post('/strategies/value-watch/advice', null, { params: { code, date }, timeout: 150000, signal })).data
+export async function generateValueStrategyAdvice(code: string, date: string, signal?: AbortSignal, version?: number): Promise<ValueStrategyAdvice> {
+  return (await api.post('/strategies/value-watch/advice', null, { params: { code, date, version }, timeout: 150000, signal })).data
 }
 
 export type StrategyParameter = 'min_change_pct' | 'min_amount_multiple' | 'max_average_distance_pct'
@@ -1290,15 +1316,16 @@ export interface ReviewStrategySource {
   kind: StrategySourceKind; code: string; name: string; date: string; recorded_at: string
   rule_version: number; rank: number | null; metrics: Record<string, number | null>
   first_signal?: string; confirmed_on?: string | null; status?: ValueRepairRow['status']
+  snapshot_version?: number
 }
 export interface ReviewStrategyDraft {
   source: ReviewStrategySource; fingerprint: string; reason: string; criterion: string
   deadline_days: 3 | 20; existing_id: number | null
 }
-export async function fetchStrategyObservationDraft(kind: StrategySourceKind, code: string, date: string, signal?: AbortSignal): Promise<ReviewStrategyDraft> {
-  return (await api.get('/review/strategy-observation-draft', { params: { kind, code, date }, signal })).data
+export async function fetchStrategyObservationDraft(kind: StrategySourceKind, code: string, date: string, signal?: AbortSignal, version?: number): Promise<ReviewStrategyDraft> {
+  return (await api.get('/review/strategy-observation-draft', { params: { kind, code, date, version }, signal })).data
 }
-export async function createReviewObservation(body: { code: string; observation_date: string; reason: string; criterion: string; deadline: string; condition?: ReviewConditionSpec; strategy?: { kind: StrategySourceKind; fingerprint: string } }): Promise<{id:number}> {
+export async function createReviewObservation(body: { code: string; observation_date: string; reason: string; criterion: string; deadline: string; condition?: ReviewConditionSpec; strategy?: { kind: StrategySourceKind; fingerprint: string; version?: number } }): Promise<{id:number}> {
   const { data } = await api.post('/review/observations', body)
   return data
 }

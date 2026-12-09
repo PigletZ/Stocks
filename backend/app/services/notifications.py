@@ -54,7 +54,7 @@ class NotificationService:
                 'fund_batch':str(row['snapshot'].get('batch_id',''))}}
             if kind == 'value':
                 link = evidence = {'path': '/strategies', 'query': {'tab': 'value', 'value_date': row['date'],
-                                                                    'value_code': code}}
+                                                                    'value_code': code, 'value_version': '1'}}
             elif kind == 'strategy':
                 link = evidence = {'path': '/strategies', 'query': {'date': row['date'], 'archive_status': '1'}}
             items.append({'key':'event:'+str(row['id']),'source':kind,'title':row['title'],

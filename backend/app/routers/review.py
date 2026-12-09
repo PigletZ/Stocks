@@ -33,6 +33,7 @@ def workbench(target: Optional[date] = Query(None, alias="date"), session: Sessi
 class StrategyDraftIn(BaseModel):
     kind: StrategySourceKind
     fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+    version: Optional[int] = Field(default=None, ge=1)
 
 
 class ObservationIn(BaseModel):
@@ -47,10 +48,11 @@ class ObservationIn(BaseModel):
 
 @router.get("/strategy-observation-draft")
 def get_strategy_draft(kind: StrategySourceKind, code: str = Query(..., pattern=r"^\d{6}$"),
-                       target: date = Query(..., alias="date"), session: Session = Depends(get_session)):
+                       target: date = Query(..., alias="date"), session: Session = Depends(get_session),
+                       version: Optional[int] = None):
     if target > today_shanghai():
         raise HTTPException(400, "策略日期不能晚于今天")
-    source = source_payload(session, kind, target, code)
+    source = source_payload(session, kind, target, code, version)
     if source is None:
         raise HTTPException(404, "该日没有可用于复盘的策略依据")
     existing = session.exec(select(ReviewObservation.id).where(
@@ -68,7 +70,7 @@ def create_observation(body: ObservationIn, session: Session = Depends(get_sessi
         raise HTTPException(400, "请输入本地股票列表中的 A 股代码")
     source = None
     if body.strategy:
-        source = source_payload(session, body.strategy.kind, body.observation_date, body.code)
+        source = source_payload(session, body.strategy.kind, body.observation_date, body.code, body.strategy.version)
         if source is None or fingerprint(source) != body.strategy.fingerprint:
             raise HTTPException(409, "策略依据已经变化，请重新读取后再保存")
     record = ReviewObservation(stock_code=body.code, observation_date=body.observation_date,

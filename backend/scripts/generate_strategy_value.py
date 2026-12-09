@@ -15,7 +15,7 @@ from app.services.strategy_value_validation import calibrate_repair, review_stud
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--refresh', action='store_true', help='Replace the latest snapshot after a successful refresh')
+    parser.add_argument('--refresh', action='store_true', help='Append a new revision when the latest evidence changes')
     options = parser.parse_args()
     with Session(engine) as session:
         result = generate_value_snapshot(session, refresh=options.refresh, catch_up=True)

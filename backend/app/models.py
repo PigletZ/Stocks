@@ -274,6 +274,19 @@ class StrategyValueSnapshot(SQLModel, table=True):
     generated_at: datetime = Field(default_factory=datetime.utcnow)
     payload_json: str
 
+    @property
+    def version(self):
+        return 1
+
+
+class StrategyValueRevision(SQLModel, table=True):
+    __tablename__ = 'strategy_value_revision'
+
+    trade_date: date = Field(primary_key=True, foreign_key='strategy_value_snapshot.trade_date')
+    version: int = Field(primary_key=True)
+    generated_at: datetime
+    payload_json: str
+
 
 class StrategyShortSnapshot(SQLModel, table=True):
     """First complete post-close ranking published for a confirmed trading day."""

@@ -13,7 +13,7 @@ from .job_monitor import record_progress, tracked_job
 from .review_ai import AuditUnavailable, AuditBusy
 from .runtime_state import utc_now
 from .strategy_rules import next_session
-from .strategy_value_advice import advice_response, snapshot_for
+from .strategy_value_advice import advice_context, advice_response, matching_advice, snapshot_for
 from .strategy_value_repair import HORIZONS, MIN_EXCESS, collect_outcomes
 
 
@@ -38,30 +38,34 @@ def study_verdicts(session, pairs):
     if not pairs:
         return {}
     first, last = min(day for day, _ in pairs), max(day for day, _ in pairs)
-    rows = session.exec(select(StrategyValueAdvice).join(
+    rows = session.exec(select(StrategyValueAdvice, StrategyValueSnapshot.payload_json).join(
         StrategyValueSnapshot, StrategyValueSnapshot.trade_date == StrategyValueAdvice.trade_date
     ).where(
         StrategyValueAdvice.trade_date >= first, StrategyValueAdvice.trade_date <= last,
         StrategyValueAdvice.created_at >= StrategyValueSnapshot.generated_at,
     ).order_by(StrategyValueAdvice.created_at, StrategyValueAdvice.context_hash))
-    results = {}
-    for row in rows:
+    results, contexts = {}, {}
+    for row, payload in rows:
         key = row.trade_date, row.stock_code
-        if key in pairs and utc(row.created_at).astimezone(SH).date() == row.trade_date:
-            verdict = json.loads(row.result_json)['verdict']
-            results.setdefault(key, (verdict, row.model))
+        if key in pairs and key not in results and utc(row.created_at).astimezone(SH).date() == row.trade_date:
+            if key not in contexts:
+                contexts[key] = advice_context(json.loads(payload), row.stock_code)
+            context = contexts[key]
+            opinion = matching_advice(row, context) if context else None
+            if opinion:
+                results[key] = (opinion['verdict'], row.model)
     return results
 
 
 @tracked_job('strategy-value-study')
 def review_study(session, day):
-    snapshot = snapshot_for(session, day)
+    snapshot = snapshot_for(session, day, version=1)
     if snapshot is None or snapshot.get('recovered') or day != utc_now().astimezone(SH).date():
         return
     selected = {(day, code) for code in snapshot.get('repair', {}).get('study_codes', [])}
     for _, code in sorted(selected - study_verdicts(session, selected).keys()):
         try:
-            result = advice_response(session, day, code, generate=True)
+            result = advice_response(session, day, code, version=1, generate=True)
             if result and result['result']:
                 record_progress(succeeded=1, unit='样本')
         except (AuditUnavailable, AuditBusy) as error:

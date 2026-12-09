@@ -3,16 +3,16 @@ import hashlib
 import json
 from typing import Literal
 
-from ..models import StrategyShortSnapshot, StrategyValueSnapshot
+from ..models import StrategyShortSnapshot
 from .holding_scope import utc
+from .strategy_value_versions import snapshot_record
 
 
 StrategySourceKind = Literal['short', 'value', 'repair']
 
 
-def source_payload(session, kind, day, code):
-    model = StrategyShortSnapshot if kind == 'short' else StrategyValueSnapshot
-    record = session.get(model, day)
+def source_payload(session, kind, day, code, version=None):
+    record = session.get(StrategyShortSnapshot, day) if kind == 'short' else snapshot_record(session, day, version)
     if record is None:
         return None
     snapshot = json.loads(record.payload_json)
@@ -22,6 +22,8 @@ def source_payload(session, kind, day, code):
     if row is None:
         return None
     payload = {'kind': kind, 'code': code, 'name': row.get('name') or code, 'date': day.isoformat()}
+    if kind != 'short':
+        payload['snapshot_version'] = record.version
     if kind == 'short':
         payload.update(rule_version=snapshot['rule_version'], recorded_at=utc(record.captured_at).isoformat(),
                        rank=row['rank'], metrics={key: row.get(key) for key in (

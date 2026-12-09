@@ -13,7 +13,9 @@ with patch.dict(os.environ, {
     from app.models import ShortTermEvent, StrategyValueAdvice, StrategyValueSnapshot, WatchlistItem
     from app.services import strategy_value, strategy_value_validation
     from app.services.strategy_execution import next_open
+    from app.services.strategy_value_advice import advice_context, advice_key, advice_response
     from app.services.strategy_value_reminders import save_value_reminders
+    from app.services.strategy_value_versions import append_snapshot, compare_versions, snapshot_record, version_options
 
 
 class StrategyFollowupTests(unittest.TestCase):
@@ -79,13 +81,58 @@ class StrategyFollowupTests(unittest.TestCase):
         short = [row for row in events if row['horizon'] == 20]
         self.assertIsNone(module.evaluate_policy(short, sessions, .015, .02))
 
-    def test_study_keeps_model_and_ignores_next_day_opinion(self):
-        self.session.add(StrategyValueSnapshot(trade_date=self.day, generated_at=datetime(2026, 12, 4, 13, 30), payload_json='{}'))
-        for code, hour, verdict in [('600001', 15, 'support'), ('600002', 16, 'caution')]:
-            self.session.add(StrategyValueAdvice(context_hash=code, trade_date=self.day, stock_code=code,
-                                                model='sample-pro', created_at=datetime(2026, 12, 4, hour),
-                                                result_json=json.dumps({'verdict': verdict})))
+    def test_revisions_preserve_the_first_snapshot_and_compare_archived_evidence(self):
+        first = {'date': str(self.day), 'report_period': '2026-09-30', 'items': [
+            {'code': '600001', 'normalized_pe': 10}, {'code': '600002', 'normalized_pe': 11},
+        ]}
+        second = {**first, 'items': [
+            {'code': '600003', 'normalized_pe': 9}, {'code': '600001', 'normalized_pe': 12},
+        ]}
+        timestamp = datetime(2026, 12, 4, 13, 30, tzinfo=timezone.utc)
+        original, added = append_snapshot(self.session, self.day, first, timestamp)
+        self.assertTrue(added)
+        self.session.commit()
+        original_payload = original.payload_json
+        revision, added = append_snapshot(self.session, self.day, second, timestamp + timedelta(minutes=40))
+        self.assertTrue(added)
+        self.session.commit()
+        self.assertEqual(revision.version, 2)
+        self.assertEqual(snapshot_record(self.session, self.day).version, 2)
+        self.assertEqual(snapshot_record(self.session, self.day, 1).payload_json, original_payload)
+        self.assertFalse(append_snapshot(self.session, self.day, second, timestamp)[1])
+        self.assertEqual([row['version'] for row in version_options(self.session, self.day)], [2, 1])
+        diff = compare_versions(self.session, self.day, 1, 2, '600001')
+        self.assertEqual((diff['entered'], diff['left'], diff['rank_changed']), (1, 1, 1))
+        self.assertEqual((diff['company']['before']['rank'], diff['company']['after']['rank']), (1, 2))
+        self.assertEqual([(item['before'], item['after']) for item in diff['company']['fields']], [(10, 12)])
+        self.assertIsNone(compare_versions(self.session, self.day, 1, 3))
+
+    def test_study_and_advice_match_evidence_and_study_ignores_next_day_opinion(self):
+        first = {'date': str(self.day), 'report_period': '2026-09-30', 'items': [
+            {'code': '600001', 'industry': '食品', 'normalized_pe': 10},
+            {'code': '600002', 'industry': '食品', 'normalized_pe': 11},
+        ]}
+        second = {**first, 'items': [{**first['items'][0], 'normalized_pe': 12}, first['items'][1]]}
+        append_snapshot(self.session, self.day, first, datetime(2026, 12, 4, 13, 30))
+        self.session.commit()
+        append_snapshot(self.session, self.day, second, datetime(2026, 12, 4, 14))
+        for snapshot, code, hour, verdict in [(second, '600001', 14, 'caution'), (first, '600001', 15, 'support'),
+                                                (first, '600002', 16, 'caution')]:
+            self.session.add(StrategyValueAdvice(
+                context_hash=advice_key('sample-pro', advice_context(snapshot, code), prompt=1),
+                trade_date=self.day, stock_code=code, model='sample-pro',
+                created_at=datetime(2026, 12, 4, hour), result_json=json.dumps({'verdict': verdict}),
+            ))
         self.session.commit()
         pairs = {(self.day, '600001'), (self.day, '600002')}
         self.assertEqual(strategy_value_validation.study_verdicts(self.session, pairs),
                          {(self.day, '600001'): ('support', 'sample-pro')})
+        with patch('app.services.strategy_value_advice.resolve_model', return_value='upgraded-pro'), \
+                patch('app.services.strategy_value_advice.ai_status', return_value={'configured': True, 'model': 'upgraded-pro'}), \
+                patch('app.services.strategy_value_advice.request_evidence_review', return_value={'verdict': 'uncertain'}):
+            original = advice_response(self.session, self.day, '600001', version=1)
+            revised = advice_response(self.session, self.day, '600001')
+            generated = advice_response(self.session, self.day, '600001', version=2, generate=True)
+            self.assertEqual((original['version'], original['model'], original['result']), (1, 'sample-pro', {'verdict': 'support'}))
+            self.assertEqual((revised['version'], revised['result']), (2, {'verdict': 'caution'}))
+            self.assertEqual((generated['version'], generated['model'], generated['result']), (2, 'upgraded-pro', {'verdict': 'uncertain'}))

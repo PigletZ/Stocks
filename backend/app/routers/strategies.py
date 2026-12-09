@@ -14,6 +14,7 @@ from ..services.strategy_value import read_value_snapshot
 from ..services.strategy_value_diagnosis import diagnose_value
 from ..services.strategy_value_advice import advice_response, snapshot_for
 from ..services.strategy_value_repair import repair_outcomes
+from ..services.strategy_value_versions import compare_versions
 
 
 router = APIRouter()
@@ -24,17 +25,29 @@ def value_watch(
     target: Optional[date] = Query(None, alias='date'),
     page: int = Query(1, ge=1),
     mode: Literal['value', 'combined'] = 'value',
+    version: Optional[int] = Query(None, ge=1),
     session: Session = Depends(get_session),
 ):
     if mode == 'combined':
         raise HTTPException(410, '联合榜已下线，请改用价值观察或短线量价转强')
-    return read_value_snapshot(session, target, page)
+    return read_value_snapshot(session, target, page, version)
+
+
+@router.get('/value-watch/compare')
+def value_compare(day: date = Query(..., alias='date'), from_version: int = Query(..., ge=1),
+                  to_version: int = Query(..., ge=1), code: Optional[str] = Query(None, pattern=r'^\d{6}$'),
+                  session: Session = Depends(get_session)):
+    result = compare_versions(session, day, from_version, to_version, code)
+    if result is None:
+        raise HTTPException(404, '该日没有所选的价值快照版本')
+    return result
 
 
 @router.get('/value-watch/diagnose')
 def value_diagnose(code: str = Query(..., pattern=r'^\d{6}$'),
-                   target: Optional[date] = Query(None, alias='date'), session: Session = Depends(get_session)):
-    result = diagnose_value(session, code, target)
+                   target: Optional[date] = Query(None, alias='date'), version: Optional[int] = Query(None, ge=1),
+                   session: Session = Depends(get_session)):
+    result = diagnose_value(session, code, target, version)
     if result is None:
         raise HTTPException(404, '本地股票名单没有该代码')
     return result
@@ -53,10 +66,11 @@ def value_advice(
     request: Request,
     day: date = Query(..., alias='date'),
     code: str = Query(..., pattern=r'^\d{6}$'),
+    version: Optional[int] = Query(None, ge=1),
     session: Session = Depends(get_session),
 ):
     try:
-        advice = advice_response(session, day, code, generate=request.method == 'POST')
+        advice = advice_response(session, day, code, version=version, generate=request.method == 'POST')
     except AuditBusy as error:
         raise HTTPException(409, str(error)) from None
     except AuditUnavailable as error:

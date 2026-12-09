@@ -3,7 +3,7 @@
     <header class="section-header"><div><h2>我的关注清单</h2><small>先看状态与下一步，展开一条关注即可核对原判断、证据和历史意见。</small></div><button @click="toggleForm">{{ showForm?'收起录入':'新增关注' }}</button></header>
     <p v-if="notice" class="notice" role="status">{{ notice }}</p><p v-if="error" class="error" role="alert">{{ error }}</p>
     <p v-if="draftLoading" class="muted" role="status">正在读取策略依据…</p>
-    <button v-if="draftRequest && !draftLoading && error" type="button" @click="openStrategyDraft(draftRequest.kind, draftRequest.code)">重新读取策略依据</button>
+    <button v-if="draftRequest && !draftLoading && error" type="button" @click="openStrategyDraft(draftRequest.kind, draftRequest.code, draftRequest.version)">重新读取策略依据</button>
     <form v-if="showForm" ref="formSection" class="create-form" @submit.prevent="create">
       <StrategySourceEvidence v-if="strategyDraft" :source="strategyDraft.source" />
       <p v-if="strategyDraft && date < today" class="muted">关注日期取自策略快照，实际录入时间会一并保存。</p>
@@ -65,7 +65,7 @@ const showForm=ref(false),saving=ref(false),notice=ref(''),error=ref(''),preset=
 const form=reactive({code:'',reason:'',criterion:'',deadline:''})
 const formSection=ref<HTMLFormElement|null>(null)
 const strategyDraft=ref<ReviewStrategyDraft|null>(null)
-const draftRequest=ref<{kind:StrategySourceKind;code:string}|null>(null)
+const draftRequest=ref<{kind:StrategySourceKind;code:string;version?:number}|null>(null)
 const draftLoading=ref(false)
 const deadlineOptions=ref<{days:number;date:string}[]>([]),calendarLoading=ref(false),deadlineError=ref(''),duration=ref<number|string>('manual')
 const pageData=ref<ReviewObservationPage|null>(null),listLoading=ref(false),status=ref('pending'),search=ref(''),page=ref(1)
@@ -137,7 +137,8 @@ async function create(){
   if(!/^\d{6}$/.test(form.code)){error.value='请搜索并选择股票，或输入完整六位股票代码。';return}
   const current=generation,date=props.date
   const condition:ReviewConditionSpec|undefined=ruleConfirmed.value&&preset.value!=='custom'?{kind:preset.value as ReviewConditionSpec['kind'],operator:operator.value,threshold_pct:String(threshold.value),price_basis:'adjusted',note:'录入时人工确认：'+templateText.value}:undefined
-  const strategy = strategyDraft.value ? { kind: strategyDraft.value.source.kind, fingerprint: strategyDraft.value.fingerprint } : undefined
+  const strategy = strategyDraft.value ? { kind: strategyDraft.value.source.kind, fingerprint: strategyDraft.value.fingerprint,
+    version: strategyDraft.value.source.snapshot_version } : undefined
   const body={...form,observation_date:date,condition,strategy}
   saving.value=true;notice.value='';error.value=''
   try{const result=await createReviewObservation(body);if(disposed||generation!==current)return;resetStrategyDraft();showForm.value=false;form.code='';form.reason='';form.criterion=preset.value==='custom'?'':templateText.value;ruleConfirmed.value=false;notice.value=condition?'关注与已确认规则已一起保存。':'关注已保存。';selectedId.value=result.id;detail.value=null;verificationOpen.value=false;emit('saved');await nextTick();detailSection.value?.scrollIntoView({behavior:'smooth',block:'start'})}
@@ -165,15 +166,15 @@ function resetStrategyDraft() {
   strategyDraft.value = null
   draftRequest.value = null
 }
-function openStrategyDraft(kind: StrategySourceKind, code: string) {
+function openStrategyDraft(kind: StrategySourceKind, code: string, version?: number) {
   if (saving.value) return
   resetStrategyDraft()
   showForm.value = false
   closeDetail()
   notice.value = ''
   error.value = ''
-  draftRequest.value = { kind, code }
-  return draftLoader.load(signal => fetchStrategyObservationDraft(kind, code, props.date, signal))
+  draftRequest.value = { kind, code, version }
+  return draftLoader.load(signal => fetchStrategyObservationDraft(kind, code, props.date, signal, version))
 }
 function prefillStock(code:string){resetStrategyDraft();form.code=code;showForm.value=true;if(!deadlineOptions.value.length)loadDeadlines()}
 onUnmounted(()=>{disposed=true;generation++;detailGeneration++;listLoader.dispose();detailLoader.dispose();calendarLoader.dispose();draftLoader.dispose();if(searchTimer)clearTimeout(searchTimer)})
