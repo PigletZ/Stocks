@@ -68,6 +68,7 @@ class SystemPreferences(BaseModel):
     etf_daily_cache_seconds: int = Field(default=300, ge=60, le=3600)
     etf_snapshot_limit: int = Field(default=100, ge=20, le=365)
     minute_hourly_limit: int = Field(default=10, ge=1, le=6000)
+    minute_daily_limit: int = Field(default=0, ge=0, le=24000)
 
 
 def get_preferences(store=None):

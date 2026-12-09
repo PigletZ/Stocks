@@ -447,6 +447,16 @@ class ShortTermMinute(SQLModel, table=True):
     amount: str  # 元
 
 
+class ShortTermPeriod(SQLModel, table=True):
+    __tablename__ = 'short_term_period'
+
+    stock_code: str = Field(primary_key=True)
+    bar_time: datetime = Field(primary_key=True, index=True)
+    opening: str
+    close: str
+    amount: str
+
+
 class ShortTermEvent(SQLModel, table=True):
     __tablename__ = 'short_term_event'
     id: Optional[int] = Field(default=None, primary_key=True)

@@ -9,26 +9,29 @@ from sqlmodel import Session, select
 
 from ..config import settings
 from ..database import engine
-from ..models import MarketDailyStat, ShortTermMinute, Stock
+from ..models import MarketDailyStat, ShortTermMinute, ShortTermPeriod, Stock
 from .etf_service import EtfService
 from .job_monitor import record_progress, tracked_job
 from .runtime_state import RuntimeStore, redact, utc_now
-from .short_term import (SH, close_signals, iso, minute_phase, minute_signals, persist,
-                         monitoring_scope, attach_holding_scope, preferences, same_session)
+from .short_term import (SH, attach_holding_scope, close_signals, iso, minute_phase, minute_signals,
+                         monitoring_scope, period_signal, persist, preferences)
 from .tushare_client import TushareClient
 from .minute_budget import MinuteBudget, MinuteBudgetError
+from .short_term_schedule import HALF_HOUR_ENDS
 
 
-def normalize_minutes(frame, requested, now):
+def normalize_minutes(frame, requested, now, expected_period=None):
     if not isinstance(frame,pd.DataFrame) or frame.empty:
         return []
-    if not {'ts_code','time','close','amount'}.issubset(frame.columns):
+    fields = {'ts_code','time','close','amount'} | ({'open'} if expected_period is not None else set())
+    if not fields.issubset(frame.columns):
         raise ValueError('分钟行情字段不完整')
     current=now.astimezone(SH)
     result={}
     for row in frame.to_dict('records'):
         code=str(row['ts_code'])
-        if code not in requested or ('freq' in row and str(row['freq']).upper()!='1MIN'):
+        frequency = '30MIN' if expected_period is not None else '1MIN'
+        if code not in requested or ('freq' in row and str(row['freq']).upper()!=frequency):
             raise ValueError('分钟行情证券或周期不匹配')
         stamp=datetime.fromisoformat(str(row['time']))
         stamp=stamp.replace(tzinfo=SH) if stamp.tzinfo is None else stamp.astimezone(SH)
@@ -37,14 +40,25 @@ def normalize_minutes(frame, requested, now):
         if not (time(9,31)<=stamp.time().replace(tzinfo=None)<=time(11,30) or time(13,1)<=stamp.time().replace(tzinfo=None)<=time(15)):
             raise ValueError('分钟行情不在连续交易时段')
         utc=stamp.astimezone(timezone.utc).replace(tzinfo=None)
+        if expected_period is not None:
+            if stamp.time() not in (*HALF_HOUR_ENDS[0], *HALF_HOUR_ENDS[1]):
+                raise ValueError('30 分钟行情未对应完整交易时段')
+            if utc != expected_period:
+                continue
         try:
             close,amount=Decimal(str(row['close'])),Decimal(str(row['amount']))
             if not close.is_finite() or close<=0 or not amount.is_finite() or amount<0:
                 raise ValueError('分钟价格或成交额无效')
+            if expected_period is not None:
+                opening = Decimal(str(row['open']))
+                if not opening.is_finite() or opening <= 0:
+                    raise ValueError('30 分钟开盘价无效')
         except InvalidOperation:
             raise ValueError('分钟数值无效') from None
         key=(code.split('.')[0],utc)
         value={'stock_code':key[0],'bar_time':utc,'close':str(close),'amount':str(amount)}
+        if expected_period is not None:
+            value['opening'] = str(opening)
         if key in result and result[key]!=value:
             raise ValueError('分钟行情重复且冲突')
         result[key]=value
@@ -53,13 +67,13 @@ def normalize_minutes(frame, requested, now):
 
 def scan_intraday(session, client=None, etf=None, store=None, now=None):
     store,etf,now=store or RuntimeStore(),etf or EtfService(),now or utc_now()
-    phase,expected=minute_phase(etf,now)
+    phase,_=minute_phase(etf,now)
     config=preferences(store)
     if config.enabled and phase=='unknown':
         try:
             day=now.astimezone(SH).date()
             etf._fetch_trade_dates(day,day)  # 缺少年度缓存时只取官方日历，不推测工作日。
-            phase,expected=minute_phase(etf,now)
+            phase,_=minute_phase(etf,now)
         except (RuntimeError,ValueError,TypeError) as error:
             report={'status':'unknown','phase':'unknown','date':str(now.astimezone(SH).date()),
                 'checked_at':now.isoformat(),'written':0,'source_errors':1,'errors':[redact(str(error))],
@@ -79,62 +93,81 @@ def scan_intraday(session, client=None, etf=None, store=None, now=None):
         requested={code+'.'+identities[code] for code in selected[offset:offset+50] if code in identities}
         if requested:batches.append(requested)
     base={'date':str(day),'phase':phase,'checked_at':now.isoformat(),'pool':len(codes),'monitored':len(selected),
-          'fresh':0,'move_ready':0,'amount_ready':0,'latest_bar_time':None,'limited':len(codes)-len(selected),
+          'fresh':0,'move_ready':0,'amount_ready':0,'period_ready':0,'latest_bar_time':None,'limited':len(codes)-len(selected),
           'written':0,'source_errors':0,'errors':[]}
     if not batches:
         report={**base,'status':'skipped' if not selected else 'unknown',
                 'message':'当前没有待监测股票。' if not selected else '监测股票缺少本地证券身份，未调用分钟接口。'}
         store.write('short-term-intraday',report);return report
     budget=MinuteBudget(store,now)
-    try:decision=budget.reserve(len(batches))
+    try:decision=budget.reserve(len(batches),scheduled=True)
     except MinuteBudgetError as error:
         report={**base,'status':'unknown','message':str(error),'errors':[str(error)]}
         store.write('short-term-intraday',report);return report
     if not decision['allowed']:
-        report={**base,'status':'limited','quota':decision,'message':'本轮未调用上游。'+decision['message']}
+        scheduled_wait = decision['blocked'] in ('window','spacing')
+        report={**base,'status':'waiting' if scheduled_wait else 'limited','quota':decision,
+                'period_minutes':decision['period_minutes'],'message':'本轮未调用上游。'+decision['message']}
         store.write('short-term-intraday',report);return report
     client=client or TushareClient(settings.tushare_token)
-    valid_codes=set();errors=[];source_errors=0;written=0;latest=None;quota_limited=False
+    period = decision['period_minutes']
+    expected = datetime.fromisoformat(decision['period_end']).replace(tzinfo=None) if period == 30 else None
+    table = ShortTermPeriod if period == 30 else ShortTermMinute
+    fresh_rows={};errors=[];source_errors=0;written=0;quota_limited=False
     for requested in batches:
         try:
-            frame=client.query('rt_min',ts_code=','.join(sorted(requested)),freq='1MIN')
-            rows=normalize_minutes(frame,requested,now)
+            frame=client.query('rt_min',ts_code=','.join(sorted(requested)),freq=f'{period}MIN')
+            rows=normalize_minutes(frame,requested,now,expected)
             fresh=[row for row in rows if timedelta(0)<=now.astimezone(timezone.utc).replace(tzinfo=None)-row['bar_time']<=timedelta(seconds=120)]
             if fresh:
-                statement=insert(ShortTermMinute).values(fresh)
+                statement=insert(table).values(fresh)
+                fields = ('close','amount','opening') if period == 30 else ('close','amount')
                 session.exec(statement.on_conflict_do_update(index_elements=['stock_code','bar_time'],
-                    set_={'close':statement.excluded.close,'amount':statement.excluded.amount}))
+                    set_={key:getattr(statement.excluded,key) for key in fields}))
                 session.commit()
             for row in fresh:
-                valid_codes.add(row['stock_code'])
-                latest=max(latest,row['bar_time']) if latest else row['bar_time']
-            if len(fresh)<len(requested):errors.append('部分分钟样本缺失或超过两分钟，未使用旧行情触发新事件。')
+                code = row['stock_code']
+                if code not in fresh_rows or row['bar_time'] > fresh_rows[code]['bar_time']:
+                    fresh_rows[code] = row
+            if len({row['stock_code'] for row in fresh})<len(requested):
+                errors.append('部分股票未取得当期闭合行情。')
         except (RuntimeError,ValueError,TypeError) as error:
             session.rollback();errors.append(redact(str(error)))
             quota_limited=budget.failure(error)
             source_errors+=int(not quota_limited)
             break  # 权限、限流或故障时不继续压测接口。
-    if not errors:budget.success()
-    policy=budget.policy(len(batches))
-    evaluations=[];move_ready=0;amount_ready=0
+    latest = max((row['bar_time'] for row in fresh_rows.values()), default=None)
+    if latest is not None:
+        budget.success(latest,len(fresh_rows),period,complete=not errors)
+    policy=budget.policy(len(batches),scheduled=True)
+    evaluations=[];move_ready=0;amount_ready=0;period_ready=0
     start=datetime.combine(day,time.min)-timedelta(hours=8)
-    rows=session.exec(select(ShortTermMinute).where(ShortTermMinute.stock_code.in_(selected),ShortTermMinute.bar_time>=start,
-        ShortTermMinute.bar_time<=now.astimezone(timezone.utc).replace(tzinfo=None))).all()
-    grouped={}
-    for row in rows:grouped.setdefault(row.stock_code,[]).append(row)
-    for code in sorted(valid_codes) if policy['continuous_rules_available'] else []:
-        items,coverage=minute_signals(code,names.get(code,code),grouped.get(code,[]),now,config,refs.get(code))
-        evaluations.extend(items);move_ready+=int(coverage['move_ready']);amount_ready+=int(coverage['amount_ready'])
+    if period == 30:
+        for code, row in sorted(fresh_rows.items()):
+            item = period_signal(row,names.get(code,code),config,refs.get(code))
+            if item is not None:
+                evaluations.append(item)
+                period_ready += 1
+    elif policy['continuous_rules_available'] and fresh_rows:
+        rows=session.exec(select(ShortTermMinute).where(ShortTermMinute.stock_code.in_(fresh_rows),ShortTermMinute.bar_time>=start,
+            ShortTermMinute.bar_time<=now.astimezone(timezone.utc).replace(tzinfo=None))).all()
+        grouped={}
+        for row in rows:grouped.setdefault(row.stock_code,[]).append(row)
+        for code in sorted(fresh_rows):
+            items,coverage=minute_signals(code,names.get(code,code),grouped.get(code,[]),now,config,refs.get(code))
+            evaluations.extend(items);move_ready+=int(coverage['move_ready']);amount_ready+=int(coverage['amount_ready'])
     if evaluations:
         attach_holding_scope(evaluations,scope)
         written=persist(session,evaluations,now)
-    session.exec(delete(ShortTermMinute).where(ShortTermMinute.bar_time<start-timedelta(days=14)))
+    for model in (ShortTermMinute, ShortTermPeriod):
+        session.exec(delete(model).where(model.bar_time<start-timedelta(days=14)))
     session.commit()
-    state='limited' if quota_limited or (not errors and not policy['continuous_rules_available']) else 'ready' if not errors and len(valid_codes)==len(selected) else 'partial'
-    message=(errors[0] if errors else '本轮已取得新鲜分钟样本。')+' '+policy['message']
+    state='limited' if quota_limited else 'ready' if not errors and len(fresh_rows)==len(selected) else 'partial'
+    message=(errors[0] if errors else '本轮已取得闭合行情。')+' '+policy['message']
     report={'status':state, 'date':str(day),'phase':phase,
         'checked_at':now.isoformat(),'latest_bar_time':iso(latest),'pool':len(codes),'monitored':len(selected),
-        'fresh':len(valid_codes),'move_ready':move_ready,'amount_ready':amount_ready,'limited':len(codes)-len(selected),
+        'fresh':len(fresh_rows),'move_ready':move_ready,'amount_ready':amount_ready,'period_ready':period_ready,
+        'period_minutes':period,'limited':len(codes)-len(selected),
         'errors':errors[:3],'source_errors':source_errors,'written':written,'quota':policy,'message':message}
     store.write('short-term-intraday',report)
     return report
@@ -165,7 +198,7 @@ def run(mode='auto', history_days=1):
             report=scan_intraday(session)
             record_progress(succeeded=int(report.get('status')=='ready'),failed=report.get('source_errors',0),
                 deferred=int(report.get('status') in ('partial','unknown') and not report.get('source_errors')),
-                skipped=int(report.get('status') in ('skipped','limited')),confirmed_skip=report.get('status') in ('skipped','limited'),
+                skipped=int(report.get('status') in ('skipped','limited','waiting')),confirmed_skip=report.get('status') in ('skipped','limited','waiting'),
                 written_rows=report.get('written',0),message=report.get('message','分钟扫描已结束'))
         if mode in ('auto','close'):
             now=utc_now().astimezone(SH);cutoff=now.date() if now.hour>=15 else now.date()-timedelta(days=1)

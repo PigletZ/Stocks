@@ -2,7 +2,8 @@
   <article class="notification" :class="{important:item.priority===2,read:!item.unread}">
     <div class="item-heading"><div class="chips"><span>{{ sourceLabel(item.source) }}</span><span v-if="item.holding" class="holding">关联持仓 · {{ item.holding.quantity.toLocaleString() }} 股</span><span>{{ stateLabel(item.state) }}</span><span v-if="item.feedback&&item.feedback.rating!=='clear'">人工：{{ ratingLabel(item.feedback.rating) }}</span></div><time>{{ item.date }}</time></div>
     <h3><span v-if="item.review">{{ item.name||item.code }} · </span>{{ item.title }}<small v-if="item.code"> {{ item.code }}</small></h3><p>{{ item.message }}</p>
-    <p v-if="item.event" class="values">触发值 <b>{{ value(item.event.snapshot.actual) }}{{ item.event.snapshot.unit }}</b><span>比较基准 {{ value(item.event.snapshot.baseline) }}{{ item.event.snapshot.unit }}</span></p>
+    <p v-if="item.event" class="values">触发值 <b>{{ value(item.event.snapshot.actual) }}{{ item.event.snapshot.unit }}</b><span v-if="!item.event.snapshot.period">比较基准 {{ value(item.event.snapshot.baseline) }}{{ item.event.snapshot.unit }}</span></p>
+    <ShortTermPeriodEvidence v-if="item.event?.snapshot.period" :period="item.event.snapshot.period" />
     <p v-if="item.review" class="meta">原定验证期限 {{ item.review.deadline }}<span v-if="item.review.snooze_until"> · 暂缓至 {{ item.review.snooze_until }}</span></p>
     <section v-if="item.revision" class="revision-evidence"><p>{{ item.revision.source_label }} · 数据所属 {{ item.revision.business_date }} · 发现 {{ time(item.recorded_at) }}</p><p v-for="change in item.revision.changes" :key="change.field">{{ change.label }}：{{ changeValue(change.before) }} → {{ changeValue(change.after) }}</p><small>展示最近一次修订的字段；共合并 {{ item.revision.records }} 次实质修订。已读只覆盖当前所见版本，再次更正会重新提醒。</small><p v-for="observation in item.revision.observations" :key="observation.id"><router-link :to="{path:'/review',query:{date,observation:observation.id}}">{{ observation.date }} 的待验证关注</router-link> · {{ observation.reason }}</p><small v-if="item.revision.more_observations">关联关注仅显示前20条。</small><small v-if="!revisionWritable">历史修订提醒仅供查看，请切回今天处理。</small></section>
     <p v-if="item.event" class="meta">依据 {{ time(item.event.snapshot.observed_at) }} · 实际记录 {{ time(item.recorded_at) }}</p>
@@ -16,6 +17,7 @@ import {computed,onUnmounted,ref,watch} from 'vue'
 import type {NotificationItem,SignalFeedback} from '../api/client'
 import {saveSignalFeedback,fetchSignalFeedbackHistory} from '../api/client'
 import {createLatestLoader} from '../utils/latestLoader'
+import ShortTermPeriodEvidence from './ShortTermPeriodEvidence.vue'
 const props=defineProps<{item:NotificationItem;date:string;busy:boolean}>(),emit=defineEmits<{mark:[item:NotificationItem,action:'read'|'ignore'|'snooze'|'reset'];feedback:[]}>()
 const rating=ref<SignalFeedback['rating']>('useful'),comment=ref(''),saving=ref(false),feedbackError=ref('')
 const revisionWritable=computed(()=>!props.item.revision||props.date===new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Shanghai'}))

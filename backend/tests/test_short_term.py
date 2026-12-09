@@ -113,11 +113,12 @@ class ShortTermTests(unittest.TestCase):
         self.assertEqual(report['fresh'],0)
 
     def test_stale_source_is_not_used_to_resolve_an_existing_event(self):
-        self.calendar();now=datetime(2026,11,19,2,1,tzinfo=timezone.utc)
+        self.calendar();now=datetime(2026,11,19,2,31,tzinfo=timezone.utc)
         self.session.add(Stock(code='600519',name='fixture',exchange='SH'))
         self.session.add(WatchlistItem(stock_code='600519',created_at=datetime(2026,11,18)))
         self.session.commit();persist(self.session,[self.signal()],now)
-        client=Mock();client.query.return_value=pd.DataFrame([{'ts_code':'600519.SH','time':'2026-11-19 09:58:00','close':10,'amount':100}])
+        client=Mock();client.query.return_value=pd.DataFrame([
+            {'ts_code':'600519.SH','time':'2026-11-19 10:00:00','open':10,'close':10,'amount':100}])
         report=scan_intraday(self.session,client,self.etf,self.store,now)
         self.assertEqual(report['fresh'],0);self.assertEqual(report['status'],'partial')
         self.assertTrue(current_events(self.session,self.now.date(),'intraday')[0].active)

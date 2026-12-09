@@ -9,7 +9,7 @@ from unittest.mock import Mock,patch
 import pandas as pd
 from sqlmodel import select
 import test_system as fixtures
-from app.models import Stock,WatchlistItem,ShortTermMinute,ShortTermEvent
+from app.models import Stock,WatchlistItem,ShortTermMinute,ShortTermPeriod,ShortTermEvent
 from app.services.minute_budget import MinuteBudget,MinuteBudgetError,capability
 from app.services.runtime_state import SystemPreferences,save_preferences
 from app.services.tushare_client import TushareError
@@ -82,6 +82,38 @@ class ReliabilityTests(unittest.TestCase):
         changed=self.budget(self.now+timedelta(seconds=10),limit=600)
         self.assertFalse(changed.reserve(1)['allowed'])
 
+    def test_daily_quota_reserves_one_round_per_window_and_keeps_afternoon_capacity(self):
+        save_preferences(SystemPreferences(minute_hourly_limit=120,minute_daily_limit=3),self.store)
+        morning = self.now.replace(hour=3,minute=31,second=0)
+        policy = self.budget(morning-timedelta(hours=1)).policy(1,scheduled=True)
+        self.assertFalse(policy['continuous_rules_available'])
+        self.assertEqual(policy['planned_times'], ['11:30','14:00','15:00'])
+        self.assertEqual(policy['remaining_today'],3)
+        self.assertTrue(self.budget(morning).reserve(1,scheduled=True)['allowed'])
+        self.assertFalse(self.budget(morning+timedelta(seconds=10)).reserve(1,scheduled=True)['allowed'])
+        afternoon = morning.replace(hour=6,minute=1)
+        self.assertTrue(self.budget(afternoon).reserve(1,scheduled=True)['allowed'])
+        final = afternoon+timedelta(hours=1)
+        self.assertEqual(self.budget(final).reserve(1,scheduled=True)['remaining_today'],0)
+        self.assertEqual(self.budget(final).policy(1,scheduled=True)['blocked'],'daily_budget')
+        self.assertTrue(self.budget(morning+timedelta(days=1)).reserve(1,scheduled=True)['allowed'])
+
+    def test_legacy_daily_limit_does_not_block_the_following_morning(self):
+        last = self.now.replace(hour=5,minute=22,second=0)
+        self.store.write('minute-budget',{'version':1,'attempts':[], 'configured_limit':10,'observed_limit':10,
+            'last_error':'rt_min 访问频率超限(10次/天)', 'last_error_at':last.isoformat(),
+            'retry_after':(last+timedelta(seconds=86405)).isoformat()})
+        now = last+timedelta(days=1,hours=-3,minutes=-21)
+        attempt = self.budget(now).reserve(1,scheduled=True)
+        self.assertTrue(attempt['allowed'])
+        self.assertEqual(attempt['daily_limit'],10)
+        self.assertEqual(attempt['remaining_today'],9)
+        self.budget(now).failure(TushareError('rt_min 频率超限(10次/天)',kind='rate_limit'))
+        same_day = self.budget(now+timedelta(hours=4)).policy(1,scheduled=True)
+        self.assertEqual(same_day['remaining_today'],0)
+        self.assertEqual(same_day['blocked'],'daily_budget')
+        self.assertIsNone(self.store.read('minute-budget')['retry_after'])
+
     def test_continuous_mode_uses_minute_slots_despite_cron_jitter(self):
         first=self.now.replace(second=20)
         self.assertTrue(self.budget(first,limit=120).reserve(1)['allowed'])
@@ -101,16 +133,26 @@ class ReliabilityTests(unittest.TestCase):
         self.store.write('minute-budget',{'version':1,'attempts':[(self.now+timedelta(hours=1)).isoformat()]})
         with self.assertRaises(MinuteBudgetError):self.budget().reserve(1)
 
-    def test_low_frequency_samples_never_run_continuous_event_rules(self):
+    def test_low_frequency_uses_a_closed_period_without_running_continuous_event_rules(self):
         self.stock();self.calendar();now=self.now.replace(hour=2,minute=1,second=0)
-        client=Mock();client.query.return_value=pd.DataFrame([{'ts_code':'600519.SH','time':'2026-11-19 10:01:00','close':20,'amount':100}])
+        client=Mock();client.query.return_value=pd.DataFrame([
+            {'ts_code':'600519.SH','time':'2026-11-19 10:00:00','open':10,'close':10.3,'amount':100}])
         for offset in range(1,22):self.session.add(ShortTermMinute(stock_code='600519',bar_time=(now-timedelta(minutes=offset)).replace(tzinfo=None),close='10',amount='10'))
         self.session.commit()
         report=scan_intraday(self.session,client,self.etf,self.store,now)
-        self.assertEqual(report['status'],'limited');self.assertEqual(report['fresh'],1)
-        self.assertEqual(report['move_ready'],0);self.assertFalse(self.session.exec(select(ShortTermEvent)).all())
+        self.assertEqual(report['status'],'ready');self.assertEqual(report['fresh'],1)
+        client.query.assert_called_once_with('rt_min',ts_code='600519.SH',freq='30MIN')
+        self.assertEqual(report['move_ready'],0)
+        self.assertEqual(report['period_ready'],1)
+        self.assertEqual(self.session.exec(select(ShortTermPeriod)).one().opening,'10')
+        event = self.session.exec(select(ShortTermEvent)).one()
+        self.assertEqual(event.kind,'move_30m')
+        evidence = json.loads(event.snapshot_json)['period']
+        self.assertTrue(evidence['from'].endswith('01:30:00+00:00'))
+        self.assertTrue(evidence['to'].endswith('02:00:00+00:00'))
         second=Mock();later=scan_intraday(self.session,second,self.etf,self.store,now+timedelta(minutes=1))
-        second.query.assert_not_called();self.assertEqual(later['status'],'limited')
+        second.query.assert_not_called();self.assertEqual(later['status'],'waiting')
+        self.assertEqual(later['quota']['last_success']['fresh'],1)
 
     def test_verified_continuous_budget_still_requires_six_real_consecutive_bars(self):
         self.stock();self.calendar();self.budget(limit=60)

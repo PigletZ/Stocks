@@ -27,6 +27,7 @@ class ShortTermSettings(BaseModel):
     max_stocks: int = Field(default=100, ge=1, le=200, strict=True)
     move_5m_pct: Decimal = Field(default=Decimal('2'), gt=0, le=20)
     critical_5m_pct: Decimal = Field(default=Decimal('4'), gt=0, le=30)
+    period_move_pct: Decimal = Field(default=Decimal('2'), gt=0, le=20)
     minute_amount_multiple: Decimal = Field(default=Decimal('3'), gt=1, le=20)
     minute_amount_floor: Decimal = Field(default=Decimal('10000000'), ge=0, le=1000000000)
     daily_move_pct: Decimal = Field(default=Decimal('5'), gt=0, le=50)
@@ -139,6 +140,8 @@ def minute_phase(etf=None, now=None):
     clock = now.time().replace(tzinfo=None)
     if time(9, 31) <= clock < time(11, 31) or time(13, 1) <= clock < time(15, 1):
         return 'trading', now.replace(second=0, microsecond=0)
+    if time(11,31)<=clock<time(11,32):
+        return 'closing', now.replace(hour=11,minute=30,second=0,microsecond=0)
     if time(15,1)<=clock<time(15,2):
         return 'closing',now.replace(hour=15,minute=0,second=0,microsecond=0)
     return ('before_open' if clock < time(9, 31) else 'break' if clock < time(13, 1) else 'closed'), None
@@ -149,6 +152,25 @@ def same_session(values, end, count):
     local = [value.replace(tzinfo=timezone.utc).astimezone(SH).time().replace(tzinfo=None) for value in times]
     allowed = all(time(9,31) <= t <= time(11,30) for t in local) or all(time(13,1) <= t <= time(15,0) for t in local)
     return allowed and all(stamp in values for stamp in times)
+
+
+def period_signal(row, name, config, refs):
+    if not positive_decimal(row['amount']):
+        return None
+    change = price_change(row['opening'], row['close'], basis='raw')
+    if change is None:
+        return None
+    end = row['bar_time']
+    start = end - timedelta(minutes=30)
+    day = end.replace(tzinfo=timezone.utc).astimezone(SH).date()
+    threshold = config.period_move_pct
+    item = candidate(day, 'intraday', 'move_30m', row['stock_code'], f'{name} 30 分钟区间价格异动',
+                     2 if abs(change) >= 2 * threshold else 1, str(change), row['opening'],
+                     f'30 分钟收盘较该周期开盘变化绝对值 ≥ {threshold}%，明显异动 ≥ {2 * threshold}%',
+                     iso(end), triggered=abs(change) >= threshold, refs=refs, name=name)
+    item['snapshot'].update(source='Tushare rt_min / 已闭合 30 分钟行情',
+                            period={'from': iso(start), 'to': iso(end), 'open': row['opening'], 'close': row['close']})
+    return item
 
 
 def minute_signals(code, name, rows, now, config, refs=None):

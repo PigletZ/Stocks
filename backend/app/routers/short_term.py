@@ -26,7 +26,7 @@ def status(target:date=Query(...,alias='date'),mode:Literal['close','intraday']=
     if mode=='intraday' and report and report.get('date')!=str(target):report=None
     return {'date':str(target),'mode':mode,'phase':phase,'coverage':report,'settings':preferences(store).model_dump(mode='json'),
         'job':maintenance_status('short_term',store),'capability':capability(session,store,now),
-        'note':'盘中覆盖自选、待验证关注及选择纳入的持仓，回源受小时额度和跨进程退避控制。低频采样不运行连续分钟规则；市场、板块、席位及ETF收盘检测独立运行。'}
+        'note':'盘中覆盖自选、待验证关注及选择纳入的持仓。手动与定时检测共用小时及每日额度，收盘规则独立运行。'}
 
 
 @router.put('/settings')

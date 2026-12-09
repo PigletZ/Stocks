@@ -81,6 +81,7 @@ const runningJobs=computed(()=>status.value?.cron_jobs.filter(job=>job.status===
 const tabs=[{key:'overview',label:'运行概况'},{key:'data',label:'数据与任务'},{key:'revisions',label:'数据修订'},{key:'settings',label:'配置与维护'}]
 const fields:{key:keyof SystemPreferences;label:string;min:number;max:number;step?:number;unit:string;help:string}[]=[
   {key:'minute_hourly_limit',label:'已确认的分钟接口小时额度',min:1,max:6000,unit:'次 / 小时',help:'默认10；仅填写账号已确认额度，修改配置不会升级权限。检测到更低上游限制时会自动收紧；本地预算与退避跨进程保留。'},
+  {key:'minute_daily_limit',label:'已确认的分钟接口每日额度',min:0,max:24000,unit:'次 / 日',help:'填 0 时按观测到的上游限制管理。后台和手动扫描共用每天的预算。'},
   {key:'request_timeout',label:'接口请求超时',min:3,max:30,unit:'秒',help:'3–30 秒；避免请求长时间挂起'},
   {key:'retry_cooldown',label:'故障重试间隔',min:10,max:300,unit:'秒',help:'10–300 秒；连接或服务异常后暂缓同一客户端的后续请求'},
   {key:'data_ready_hour',label:'收盘数据核验起点',min:16,max:23,unit:'点 / 北京时间',help:'16–23 点；此前核验上一交易日，不代表上游承诺的发布时间'},

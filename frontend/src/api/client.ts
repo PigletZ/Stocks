@@ -1607,6 +1607,7 @@ export interface DataSourceReport {
 export interface SystemPreferences {
   request_timeout: number; retry_cooldown: number; data_ready_hour: number; calendar_cache_seconds: number
   etf_basic_cache_seconds: number; etf_daily_cache_seconds: number; etf_snapshot_limit: number; minute_hourly_limit: number
+  minute_daily_limit: number
 }
 
 export interface SystemStatus {
@@ -1662,12 +1663,15 @@ export async function fetchDataRevision(id:number,as_of:string,signal?:AbortSign
 export interface ShortTermSettings {
   enabled:boolean; include_holdings:boolean; max_stocks:number; move_5m_pct:string; critical_5m_pct:string
   minute_amount_multiple:string; minute_amount_floor:string; daily_move_pct:string; daily_amount_multiple:string
+  period_move_pct:string
 }
+export interface ShortTermPeriodEvidence { from:string; to:string; open:string; close:string }
 export interface ShortTermEvent {
   id:number; key:string; date:string; mode:'intraday'|'close'|'value'|'strategy'; category:string; subject:string; kind:string; title:string
   level:number; cycle:number; active:boolean; detected_at:string; unread:boolean; ignored:boolean; cooling:boolean; notify:boolean
   snapshot:{actual:string; baseline:string; unit:string; rule:string; observed_at:string; source:string; name:string|null;
-    scope_note:string; batch_id?:number; holding?:HoldingReference; observations:{id:number;date:string;reason:string}[]}
+    scope_note:string; batch_id?:number; holding?:HoldingReference; period?:ShortTermPeriodEvidence
+    observations:{id:number;date:string;reason:string}[]}
 }
 export interface ShortTermEvents {
   date:string; mode:string; counts:{active:number;unread:number;total:number}; items:ShortTermEvent[]; total:number;page:number;pages:number
@@ -1676,7 +1680,8 @@ export interface ShortTermStatus {
   date:string;mode:string;phase:string;settings:ShortTermSettings;job:MaintenanceJob;note:string
   capability:MinuteCapability
   coverage:null|{status:string;date?:string;checked_at:string;latest_bar_time?:string;pool?:number;monitored?:number;fresh?:number;
-    move_ready?:number;amount_ready?:number;limited?:number;market_ready?:boolean;baseline_days?:number;sector_types_ready?:number;
+    move_ready?:number;amount_ready?:number;period_ready?:number;period_minutes?:number;limited?:number;
+    market_ready?:boolean;baseline_days?:number;sector_types_ready?:number;
     stock_pool?:number;price_pairs?:number;message:string;errors?:string[]}
 }
 export async function fetchShortTermStatus(date:string,mode:string,signal?:AbortSignal):Promise<ShortTermStatus>{
@@ -1888,5 +1893,7 @@ export interface MinuteCapability {
   mode:'idle'|'continuous'|'low_frequency'|'unknown';enabled?:boolean;pool?:number;continuous_rules_available:boolean
   hourly_limit?:number;configured_hourly_limit?:number;observed_hourly_limit?:number|null;required_hourly_calls?:number
   sampling_interval_seconds?:number;reserved_last_hour?:number;next_request_at?:string|null;allowed:boolean
+  daily_limit?:number|null; reserved_today?:number; remaining_today?:number|null; planned_times?:string[]
+  last_success?:{checked_at:string;bar_time:string;fresh:number;period_minutes:number}|null
   last_error?:string;message:string
 }
