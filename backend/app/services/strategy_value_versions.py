@@ -2,10 +2,22 @@
 import json
 
 from sqlalchemy import func
+from sqlalchemy.dialects.sqlite import insert
 from sqlmodel import select
 
-from ..models import StrategyValueRevision, StrategyValueSnapshot
+from ..models import DataRevision, StrategyValueRevision, StrategyValueRevisionCheck, StrategyValueSnapshot
 from .holding_scope import utc
+
+
+def latest_source_revision(session):
+    return session.exec(select(func.max(DataRevision.id))).one() or 0
+
+
+def mark_revision_check(session, day, revision_id):
+    record = insert(StrategyValueRevisionCheck).values(trade_date=day, revision_id=revision_id)
+    session.exec(record.on_conflict_do_update(index_elements=['trade_date'],
+        set_={'revision_id': record.excluded.revision_id},
+        where=StrategyValueRevisionCheck.revision_id < record.excluded.revision_id))
 
 
 def snapshot_record(session, day, version=None):
@@ -39,7 +51,8 @@ def version_options(session, day):
 def append_snapshot(session, day, result, timestamp):
     previous = snapshot_record(session, day)
     payload = json.dumps(result, ensure_ascii=False, allow_nan=False)
-    if previous is not None and (previous.payload_json == payload or json.loads(previous.payload_json) == json.loads(payload)):
+    if previous is not None and (previous.payload_json == payload or
+            value_evidence(json.loads(previous.payload_json)) == value_evidence(json.loads(payload))):
         return previous, False
     fields = {'trade_date': day, 'generated_at': timestamp.replace(tzinfo=None),
               'payload_json': payload}
@@ -47,6 +60,13 @@ def append_snapshot(session, day, result, timestamp):
         **fields, version=previous.version + 1)
     session.add(record)
     return record, True
+
+
+def value_evidence(snapshot):
+    result = {key: value for key, value in snapshot.items() if key != 'recovered'}
+    if isinstance(result.get('repair'), dict):
+        result['repair'] = {key: value for key, value in result['repair'].items() if key != 'study_codes'}
+    return result
 
 
 COMPARE_FIELDS = (

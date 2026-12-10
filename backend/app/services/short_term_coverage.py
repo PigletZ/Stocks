@@ -29,7 +29,7 @@ REASONS = {
 def save_round(session, window, period, checked_at, status, expected, received=0, *, attempted=True):
     statement = insert(ShortTermSamplingRound).values(
         window_at=window, period_minutes=period, checked_at=checked_at.astimezone(timezone.utc).replace(tzinfo=None),
-        status=status, expected=expected, received=received,
+        status=status if attempted else f'blocked_{status}', expected=expected, received=received,
     )
     keys = ['window_at', 'period_minutes']
     if attempted:
@@ -78,7 +78,8 @@ def sampling_status(session, day, now, phase, policy, tracking):
     started = utc_naive(tracking.get('started_at'))
     checked = utc_naive(tracking.get('checked_at'))
     response = {'period_minutes': period, 'watchdog_checked_at': iso(checked), 'state': 'pending', 'reason': None,
-                'planned': 0, 'complete': 0, 'partial': 0, 'missed': 0, 'failed': 0, 'last_window_at': None, 'rounds': []}
+                'planned': 0, 'complete': 0, 'partial': 0, 'missed': 0, 'failed': 0, 'not_requested': 0,
+                'last_window_at': None, 'rounds': []}
     if phase == 'unknown' or phase == 'holiday' or not policy['enabled'] or policy['mode'] == 'idle':
         response['state'] = 'calendar_unknown' if phase == 'unknown' else 'holiday' if phase == 'holiday' else 'disabled' if not policy['enabled'] else 'idle'
         return response
@@ -92,23 +93,36 @@ def sampling_status(session, day, now, phase, policy, tracking):
     records = {row.window_at: row for row in session.exec(select(ShortTermSamplingRound).where(
         ShortTermSamplingRound.period_minutes == period, ShortTermSamplingRound.window_at >= start,
         ShortTermSamplingRound.window_at <= current))}
-    quota_at = utc_naive(policy.get('last_error_at')) if policy.get('provider_daily_exhausted') else None
+    error_at = utc_naive(policy.get('last_error_at'))
+    quota_at = error_at if policy.get('provider_daily_exhausted') else None
     rounds = []
     for window in sorted(set(windows) | records.keys()):
         row = records.get(window)
         dispatch = window + timedelta(minutes=1 if period == 30 else 0)
+        attempted = None
         if row:
             status = row.status
+            if status.startswith('blocked_'):
+                status, attempted = status.removeprefix('blocked_'), False
+            elif status in ('complete', 'partial', 'source_error', 'empty'):
+                attempted = True
+            elif status in ('local_quota', 'scope'):
+                attempted = False
+            elif status == 'provider_quota' and quota_at is not None:
+                attempted = row.checked_at == quota_at
+            elif status == 'source_limit' and row.checked_at == error_at:
+                attempted = True
         elif current < dispatch + timedelta(minutes=4 if period == 30 else 3):
             status = 'paused' if quota_at is not None and quota_at < dispatch else 'pending'
         elif quota_at is not None and quota_at < dispatch + timedelta(minutes=1):
-            status = 'provider_quota'
+            status, attempted = 'provider_quota', quota_at >= dispatch
         elif started is None or dispatch < started:
             status = 'unverified'
         else:
             status = 'missed'
         rounds.append({'window_at': iso(window), 'status': status, 'checked_at': iso(row.checked_at) if row else None,
-                       'expected': row.expected if row else None, 'received': row.received if row else None})
+                       'expected': row.expected if row else None, 'received': row.received if row else None,
+                       'attempted': attempted})
     observed = [row for row in rounds if row['status'] not in ('pending', 'paused', 'unverified')]
     if observed:
         last = observed[-1]
@@ -126,7 +140,8 @@ def sampling_status(session, day, now, phase, policy, tracking):
     response.update(planned=len(windows), complete=sum(row['status'] == 'complete' for row in rounds),
                     partial=sum(row['status'] == 'partial' for row in rounds),
                     missed=sum(row['status'] == 'missed' for row in rounds),
-                    failed=sum(row['status'] in REASONS and row['status'] != 'missed' for row in rounds),
+                    failed=sum(row['status'] in REASONS and row['attempted'] is True for row in rounds),
+                    not_requested=sum(row['attempted'] is False for row in rounds),
                     rounds=rounds if period == 30 else [])
     return response
 

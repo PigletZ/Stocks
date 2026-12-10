@@ -6,7 +6,7 @@
     </header>
     <p v-if="coverage.planned" class="counts">
       计划 <b>{{ coverage.planned }}</b> 轮 · 完整 <b>{{ coverage.complete }}</b> 轮 · 部分覆盖 {{ coverage.partial }} 轮
-      · 取数中断 {{ coverage.failed }} 轮 · 缺执行记录 {{ coverage.missed }} 轮
+      · 请求失败 {{ coverage.failed }} 轮 · 暂停未请求 {{ coverage.not_requested }} 轮 · 缺执行记录 {{ coverage.missed }} 轮
     </p>
     <p v-if="coverage.reason === 'provider_quota'">上游报告日额度耗尽。本系统今日预留 {{ reservedToday ?? '—' }} 次，上游用量仍需按账号核对。</p>
     <details v-if="coverage.rounds.length">
@@ -15,7 +15,8 @@
         <div v-for="round in coverage.rounds" :key="round.window_at" class="round" :class="{ warning: failures[round.status] }">
           <b>{{ clock(round.window_at) }}</b>
           <span>{{ failures[round.status] ?? results[round.status] ?? '待核对' }}</span>
-          <small v-if="round.received !== null">收到 {{ round.received }}/{{ round.expected }} 只</small>
+          <small v-if="round.attempted === false">未发起请求</small>
+          <small v-else-if="round.received !== null">收到 {{ round.received }}/{{ round.expected }} 只</small>
         </div>
       </div>
     </details>

@@ -10,7 +10,8 @@ from sqlmodel import SQLModel, Session, create_engine, select
 with patch.dict(os.environ, {
     'AUTH_USERNAME': 'fixture', 'AUTH_PASSWORD': 'fixture-only', 'AUTH_SECRET': 'fixture-signing-key-' * 3,
 }):
-    from app.models import ShortTermEvent, StrategyValueAdvice, StrategyValueSnapshot, WatchlistItem
+    from app.models import (DataRevision, ShortTermEvent, Stock, StrategyValueAdvice, StrategyValueRevisionCheck,
+                            StrategyValueSnapshot, WatchlistItem)
     from app.services import strategy_value, strategy_value_validation
     from app.services.strategy_execution import next_open
     from app.services.strategy_value_advice import advice_context, advice_key, advice_response
@@ -53,6 +54,68 @@ class StrategyFollowupTests(unittest.TestCase):
         self.assertEqual([call.args[1][-1] for call in save.call_args_list], days[1:3])
         self.assertTrue(all(call.kwargs['recovered'] for call in save.call_args_list))
         self.assertEqual(self.session.get(StrategyValueSnapshot, self.day).payload_json, payload)
+
+    def test_scheduled_recheck_only_consumes_relevant_sources_and_retries_failures(self):
+        service = strategy_value
+        day = self.day
+        sessions = [day - timedelta(days=offset) for offset in (3, 2, 1, 0)]
+        now = datetime(2026, 12, 4, 14, tzinfo=timezone.utc)
+        period = date(2026, 9, 30)
+        selection = {'status': 'ready', 'date': str(day), 'latest_closed': str(day)}
+        self.session.add(Stock(code='600001', name='制造样本', exchange='SH', industry='机械', list_date=date(2020, 1, 1)))
+        self.session.commit()
+
+        def audit(source, business_day, before, after):
+            row = DataRevision(source=source, subject='600001', business_date=business_day,
+                               before_json=json.dumps(before), after_json=json.dumps(after),
+                               captured_at=(now + timedelta(minutes=1)).replace(tzinfo=None))
+            self.session.add(row)
+            self.session.commit()
+            return row.id
+
+        repair = {'ready': True, 'items': [], 'closed': []}
+        rank = ([], {}, {'600001': ['机械', 100, 10]}, {}, {}, {})
+        with patch.object(service, '_selection', return_value=(selection, sessions)), \
+                patch.object(service, 'utc_now', return_value=now), \
+                patch.object(service, 'value_quotes', return_value=({'600001': {}}, 1, 1)), \
+                patch.object(service, 'fundamentals', return_value=(period, {}, {}, {}, ['600001'])), \
+                patch.object(service, 'pull_adjusted_profits', return_value={}) as pull, \
+                patch.object(service, 'rank_value', return_value=rank) as calculate, \
+                patch.object(service, 'build_repair', return_value=repair):
+            run = service.generate_value_snapshot.__wrapped__
+            run(self.session, catch_up=True)
+            original = snapshot_record(self.session, day, 1).payload_json
+            self.assertEqual(self.session.get(StrategyValueRevisionCheck, day).revision_id, 0)
+
+            audit('stock_quotes', day, {'change_pct': 1.1}, {'change_pct': 1.2})
+            future = {'cached_f_ann_date': '2026-12-05', 'report_type': '1', 'n_cashflow_act': 5}
+            ignored = audit('financial_cashflow', period, future, {**future, 'n_cashflow_act': 6})
+            run(self.session, catch_up=True)
+            self.assertEqual(pull.call_count, 1)
+            self.assertEqual(self.session.get(StrategyValueRevisionCheck, day).revision_id, ignored)
+
+            relevant = audit('stock_quotes', day, {'total_mv': 1000}, {'total_mv': 1200})
+            calculate.side_effect = ValueError('fixture reporting delay')
+            run(self.session, catch_up=True)
+            self.assertEqual(self.session.get(StrategyValueRevisionCheck, day).revision_id, ignored)
+            self.assertEqual(snapshot_record(self.session, day).version, 1)
+
+            calculate.side_effect = None
+            calculate.return_value = ([], {}, {'600001': ['机械', 100, 12]}, {}, {}, {})
+            revised = run(self.session, catch_up=True)
+            self.assertEqual(revised['valuation_basis']['600001'][2], 12)
+            self.assertEqual(snapshot_record(self.session, day).version, 2)
+            self.assertEqual(snapshot_record(self.session, day, 1).payload_json, original)
+            self.assertEqual(self.session.get(StrategyValueRevisionCheck, day).revision_id, relevant)
+            run(self.session, catch_up=True)
+            self.assertEqual(pull.call_count, 3)
+
+            prior = {'cached_f_ann_date': '2026-10-20', 'report_type': '1', 'n_cashflow_act': 5}
+            checked = audit('financial_cashflow', period, prior, {**prior, 'cached_f_ann_date': '2026-12-05'})
+            run(self.session, catch_up=True)
+            self.assertEqual(pull.call_count, 4)
+            self.assertEqual(snapshot_record(self.session, day).version, 2)
+            self.assertEqual(self.session.get(StrategyValueRevisionCheck, day).revision_id, checked)
 
     def test_value_reminders_are_scoped_and_idempotent(self):
         now = datetime(2026, 12, 4, 14, tzinfo=timezone.utc)

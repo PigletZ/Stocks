@@ -1706,8 +1706,9 @@ export interface ShortTermEvents {
 export interface SamplingCoverage {
   state:'pending'|'healthy'|'partial'|'interrupted'|'calendar_unknown'|'disabled'|'holiday'|'idle'
   reason:string|null; period_minutes:number; planned:number; complete:number; partial:number; failed:number; missed:number
+  not_requested:number
   watchdog_checked_at:string|null; last_window_at:string|null
-  rounds:{window_at:string;status:string;checked_at:string|null;expected:number|null;received:number|null}[]
+  rounds:{window_at:string;status:string;checked_at:string|null;expected:number|null;received:number|null;attempted:boolean|null}[]
 }
 export interface ShortTermStatus {
   date:string;mode:string;phase:string;settings:ShortTermSettings;job:MaintenanceJob;note:string

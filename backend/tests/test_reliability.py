@@ -213,7 +213,9 @@ class ReliabilityTests(unittest.TestCase):
         bypass = Mock()
         scan_intraday(self.session, bypass, self.etf, self.store, next_slot)
         bypass.query.assert_not_called()
-        check_sampling(self.session, self.store, next_slot, self.etf)
+        coverage = check_sampling(self.session, self.store, next_slot, self.etf)
+        self.assertEqual((coverage['failed'], coverage['not_requested']), (1, 1))
+        self.assertEqual((coverage['rounds'][0]['attempted'], coverage['rounds'][1]['attempted']), (True, False))
         assistant = Mock()
         assistant.dashboard.return_value = {'reminders': [], 'scope_count': 0}
         active = NotificationService(next_slot, assistant).get(self.session, source='monitor')['items']

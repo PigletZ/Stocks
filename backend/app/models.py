@@ -288,6 +288,13 @@ class StrategyValueRevision(SQLModel, table=True):
     payload_json: str
 
 
+class StrategyValueRevisionCheck(SQLModel, table=True):
+    __tablename__ = 'strategy_value_revision_check'
+
+    trade_date: date = Field(primary_key=True, foreign_key='strategy_value_snapshot.trade_date')
+    revision_id: int
+
+
 class StrategyShortSnapshot(SQLModel, table=True):
     """First complete post-close ranking published for a confirmed trading day."""
     __tablename__ = 'strategy_short_snapshot'

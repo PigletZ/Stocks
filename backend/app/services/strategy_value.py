@@ -9,17 +9,18 @@ from sqlalchemy import case, func
 from sqlmodel import select
 
 from ..config import settings
-from ..models import DataRevision, FinBalance, FinCashflow, FinIncome, StockDailyQuote, StrategyValueSnapshot
+from ..models import (DataRevision, FinBalance, FinCashflow, FinIncome, StockDailyQuote,
+                      StrategyValueRevisionCheck, StrategyValueSnapshot)
 from .etf_service import EtfService
 from .holding_scope import SH, cutoff_for, utc
 from .job_monitor import record_progress, tracked_job
 from .review_records import chunks
 from .runtime_state import RuntimeStore, utc_now
 from .strategy_discovery import PAGE_SIZE, _industry, _selection, _universe
-from .strategy_value_repair import build_repair
+from .strategy_value_repair import LOOKBACK, build_repair
 from .strategy_value_reminders import save_value_reminders
 from .strategy_value_validation import active_threshold, policy_status, study_plan
-from .strategy_value_versions import append_snapshot, snapshot_record, version_options
+from .strategy_value_versions import append_snapshot, latest_source_revision, mark_revision_check, snapshot_record, version_options
 from .tushare_client import TushareClient
 
 
@@ -29,6 +30,18 @@ MIN_COVERAGE = .8
 FINANCIAL_INDUSTRIES = ('银行', '证券', '保险', '金融')
 RECOVERY_SESSIONS = 4
 STATEMENT_SOURCE = {FinBalance: 'financial_balance', FinCashflow: 'financial_cashflow', FinIncome: 'financial_income'}
+QUOTE_FIELDS = ('close', 'amount', 'total_mv', 'pe_ttm')
+STATEMENT_COLUMNS = {
+    FinIncome: (FinIncome.n_income_attr_p, 'total_profit', 'invest_income', 'fv_value_chg_gain', 'asset_disp_income'),
+    FinCashflow: (FinCashflow.n_cashflow_act, 'c_pay_acq_const_fiolta'),
+    FinBalance: (FinBalance.total_assets, FinBalance.total_liab, FinBalance.total_hldr_eqy_exc_min_int),
+}
+STATEMENT_FIELDS = {
+    source: {'report_type', 'cached_f_ann_date', 'f_ann_date'} |
+            {column if isinstance(column, str) else column.key for column in STATEMENT_COLUMNS[model]}
+    for model, source in STATEMENT_SOURCE.items()
+}
+QUARTER_ENDS = {(3, 31), (6, 30), (9, 30), (12, 31)}
 
 
 def finite(value):
@@ -64,16 +77,19 @@ def later_revisions(session, source, start, end, cutoff):
     )))
 
 
-def value_quotes(session, day, *, cutoff=None):
+def value_universe(session, day):
     stocks = _universe(session, day)
     industries = {code: _industry(stock.industry) for code, stock in stocks.items()}
     pool = {code: stock for code, stock in stocks.items()
             if industries[code] and not any(term in industries[code] for term in FINANCIAL_INDUSTRIES)}
+    return pool, industries
+
+
+def value_quotes(session, day, *, cutoff=None):
+    pool, industries = value_universe(session, day)
     quotes, market_quoted = {}, 0
-    query = select(
-        StockDailyQuote.stock_code, StockDailyQuote.close, StockDailyQuote.amount,
-        StockDailyQuote.total_mv, StockDailyQuote.pe_ttm,
-    ).where(StockDailyQuote.trade_date == day)
+    columns = [getattr(StockDailyQuote, name) for name in QUOTE_FIELDS]
+    query = select(StockDailyQuote.stock_code, *columns).where(StockDailyQuote.trade_date == day)
     revised = later_revisions(session, 'stock_quotes', day, day, cutoff)
     for code, close, amount, cap, pe in session.exec(query):
         if (code, day) in revised or code not in pool or any((finite(value) or 0) <= 0 for value in (close, amount, cap)):
@@ -104,16 +120,14 @@ def statement_rows(session, model, columns, stocks, start, end, *, cutoff=None):
 
 def fundamentals(session, quotes, day, *, cutoff=None):
     start = date(day.year - 4, 12, 31)
-    income = statement_rows(session, FinIncome, (
-        FinIncome.n_income_attr_p, 'total_profit', 'invest_income', 'fv_value_chg_gain', 'asset_disp_income',
-    ), quotes, start, day, cutoff=cutoff)
-    cash = statement_rows(session, FinCashflow, (FinCashflow.n_cashflow_act, 'c_pay_acq_const_fiolta'), quotes, start, day, cutoff=cutoff)
-    balance = statement_rows(session, FinBalance, (FinBalance.total_assets, FinBalance.total_liab,
-                                                   FinBalance.total_hldr_eqy_exc_min_int), quotes, day - timedelta(days=210), day, cutoff=cutoff)
+    income = statement_rows(session, FinIncome, STATEMENT_COLUMNS[FinIncome], quotes, start, day, cutoff=cutoff)
+    cash = statement_rows(session, FinCashflow, STATEMENT_COLUMNS[FinCashflow], quotes, start, day, cutoff=cutoff)
+    balance = statement_rows(session, FinBalance, STATEMENT_COLUMNS[FinBalance], quotes,
+                             day - timedelta(days=210), day, cutoff=cutoff)
     periods = Counter(period for code, rows in income.items() for period in rows
                       if period in cash.get(code, {}) and period in balance.get(code, {}))
     period = max((period for period, count in periods.items() if count >= len(quotes) * MIN_COVERAGE
-                  and (period.month, period.day) in {(3, 31), (6, 30), (9, 30), (12, 31)}), default=None)
+                  and (period.month, period.day) in QUARTER_ENDS), default=None)
     if period is None:
         raise ValueError('利润表、现金流量表和资产负债表尚未覆盖足够的股票')
     expected = required_periods(period)
@@ -256,8 +270,10 @@ def rank_value(quotes, adjusted, period, income, cash, balance, eligible):
     return qualified, dict(rejected), valuation_basis, quality, financial_failures, diagnostic
 
 
-def save_snapshot(session, sessions, *, recovered=False):
+def save_snapshot(session, sessions, *, recovered=False, revision_id=None):
     day = sessions[-1]
+    if revision_id is None:
+        revision_id = latest_source_revision(session)
     cutoff = cutoff_for(day) if recovered else None
     quotes, universe, market_quoted = value_quotes(session, day, cutoff=cutoff)
     if not quotes or market_quoted < universe * MIN_COVERAGE:
@@ -282,15 +298,97 @@ def save_snapshot(session, sessions, *, recovered=False):
     if not recovered:
         repair['study_codes'] = study_plan(day, repair)
     record, changed = append_snapshot(session, day, result, timestamp)
+    if record.version == 1 and changed:
+        session.flush()
+    mark_revision_check(session, day, revision_id)
     if not changed:
+        session.commit()
         record_progress(skipped=1, confirmed_skip=True, message=f'{day} 估值证据相同，沿用快照 v{record.version}')
-        return result
+        return json.loads(record.payload_json)
     if record.version == 1 and not recovered and (any(row['first_signal'] for row in repair['items']) or repair.get('closed')):
         save_value_reminders(session, day, repair, timestamp)
     session.commit()
     record_progress(succeeded=1, written_rows=len(items),
                     message=f'{day} {"补齐" if recovered else "保存"}价值快照 v{record.version}，{len(items)} 只')
     return result
+
+
+def disclosed_by(statement, day):
+    published = str(statement.get('cached_f_ann_date', statement.get('f_ann_date')) or '')
+    if len(published) == 8 and published.isascii() and published.isdigit():
+        published = f'{published[:4]}-{published[4:6]}-{published[6:]}'
+    try:
+        return str(statement.get('report_type')) in ('1', '4') and date.fromisoformat(published) <= day
+    except ValueError:
+        return False
+
+
+def has_relevant_revision(session, saved, sessions, revision_id, cursor):
+    day = sessions[-1]
+    revision = DataRevision
+    review = select(revision).where(revision.id <= revision_id, revision.business_date <= day,
+        revision.business_date >= date(day.year - 4, 12, 31),
+        revision.source.in_(('stock_quotes', 'stock_factors', *STATEMENT_FIELDS)))
+    if cursor is not None:
+        review = review.where(revision.id > cursor.revision_id)
+    else:
+        review = review.where(revision.captured_at >= saved.generated_at)
+    rows = session.exec(review.order_by(revision.id)).all()
+    if not rows:
+        return False
+    payload = json.loads(saved.payload_json)
+    report = date.fromisoformat(payload['report_period'])
+    reports = set(required_periods(report))
+    repair_days = set(sessions[-(LOOKBACK + 1):])
+    repair_codes = payload.get('valuation_basis', {})
+    stocks, _ = value_universe(session, day)
+    for row in rows:
+        source, period = row.source, row.business_date
+        if row.subject not in stocks:
+            continue
+        before, after = json.loads(row.before_json), json.loads(row.after_json)
+        if source == 'stock_quotes' and period == day:
+            fields = QUOTE_FIELDS
+        elif source in ('stock_quotes', 'stock_factors'):
+            if period not in repair_days or row.subject not in repair_codes:
+                continue
+            fields = ('close', 'amount') if source == 'stock_quotes' else ('factor',)
+        else:
+            possible_report = (period >= report and period >= day - timedelta(days=210)
+                               and (period.month, period.day) in QUARTER_ENDS)
+            if not possible_report and (period not in reports or source == 'financial_balance'):
+                continue
+            if not (disclosed_by(before, day) or disclosed_by(after, day)):
+                continue
+            fields = STATEMENT_FIELDS[source]
+        if any(before.get(field) != after.get(field) for field in fields):
+            return True
+    return False
+
+
+def refresh_revised_snapshots(session, sessions, revision_id):
+    # Keep the usual scheduled run bounded even if several archived dates were corrected together.
+    for offset in range(1, min(RECOVERY_SESSIONS, len(sessions)) + 1):
+        day = sessions[-offset]
+        audited = session.get(StrategyValueRevisionCheck, day)
+        if audited is not None and audited.revision_id >= revision_id:
+            continue
+        saved = snapshot_record(session, day)
+        if saved is None:
+            continue
+        window = sessions[:len(sessions) - offset + 1]
+        if not has_relevant_revision(session, saved, window, revision_id, audited):
+            mark_revision_check(session, day, revision_id)
+            session.commit()
+            continue
+        try:
+            result = save_snapshot(session, window, revision_id=revision_id)
+        except (ValueError, RuntimeError) as error:
+            session.rollback()
+            record_progress(deferred=1, message=f'{day} 修订重算待重试：{error}', unit='交易日')
+            return None
+        return result if offset == 1 else None
+    return None
 
 
 def gap_days(session, sessions):
@@ -308,6 +406,7 @@ def generate_value_snapshot(session, *, refresh=False, catch_up=False):
     if selected['status'] != 'ready' or selected['date'] != selected['latest_closed']:
         raise ValueError('最近交易日的官方日历或收盘行情尚未齐备')
     day = sessions[-1]
+    revision_id = latest_source_revision(session)
     saved = None if refresh else snapshot_record(session, day)
     result = json.loads(saved.payload_json) if saved else None
     if catch_up:
@@ -315,16 +414,18 @@ def generate_value_snapshot(session, *, refresh=False, catch_up=False):
             if missing == day:
                 continue
             try:
-                save_snapshot(session, sessions[:sessions.index(missing) + 1], recovered=True)
+                save_snapshot(session, sessions[:sessions.index(missing) + 1], recovered=True, revision_id=revision_id)
             except ValueError as error:
                 session.rollback()
                 record_progress(deferred=1, message=f'{missing} 缺口待补齐：{error}', unit='交易日')
     if result is not None:
         record_progress(skipped=1, confirmed_skip=True, message='已存在最近交易日完整快照')
-        return result
-    recovered = bool(catch_up and day < utc_now().astimezone(SH).date()
-                     and session.get(StrategyValueSnapshot, day) is None)
-    return save_snapshot(session, sessions, recovered=recovered)
+    else:
+        recovered = bool(catch_up and day < utc_now().astimezone(SH).date()
+                         and session.get(StrategyValueSnapshot, day) is None)
+        result = save_snapshot(session, sessions, recovered=recovered, revision_id=revision_id)
+    revised = refresh_revised_snapshots(session, sessions, revision_id) if catch_up else None
+    return revised if revised is not None else result
 
 
 def recent_gaps(session):
