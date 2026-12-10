@@ -470,6 +470,17 @@ class ShortTermPeriod(SQLModel, table=True):
     amount: str
 
 
+class ShortTermSamplingRound(SQLModel, table=True):
+    __tablename__ = 'short_term_sampling_round'
+
+    window_at: datetime = Field(primary_key=True)  # UTC, expected close for 30m, dispatch minute for 1m
+    period_minutes: int = Field(primary_key=True)
+    checked_at: datetime
+    status: str
+    expected: int
+    received: int
+
+
 class ShortTermEvent(SQLModel, table=True):
     __tablename__ = 'short_term_event'
     id: Optional[int] = Field(default=None, primary_key=True)

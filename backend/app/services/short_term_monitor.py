@@ -9,7 +9,7 @@ from sqlmodel import Session, select
 
 from ..config import settings
 from ..database import engine
-from ..models import MarketDailyStat, ShortTermMinute, ShortTermPeriod, Stock
+from ..models import MarketDailyStat, ShortTermMinute, ShortTermPeriod, ShortTermSamplingRound, Stock
 from .etf_service import EtfService
 from .job_monitor import record_progress, tracked_job
 from .runtime_state import RuntimeStore, redact, utc_now
@@ -17,6 +17,7 @@ from .short_term import (SH, attach_holding_scope, close_signals, iso, minute_ph
                          monitoring_scope, period_signal, persist, preferences)
 from .tushare_client import TushareClient
 from .minute_budget import MinuteBudget, MinuteBudgetError
+from .short_term_coverage import blocked_round, save_round
 from .short_term_schedule import HALF_HOUR_ENDS
 
 
@@ -105,6 +106,7 @@ def scan_intraday(session, client=None, etf=None, store=None, now=None):
         report={**base,'status':'unknown','message':str(error),'errors':[str(error)]}
         store.write('short-term-intraday',report);return report
     if not decision['allowed']:
+        blocked_round(session, now, decision, len(selected))
         scheduled_wait = decision['blocked'] in ('window','spacing')
         report={**base,'status':'waiting' if scheduled_wait else 'limited','quota':decision,
                 'period_minutes':decision['period_minutes'],'message':'本轮未调用上游。'+decision['message']}
@@ -161,8 +163,13 @@ def scan_intraday(session, client=None, etf=None, store=None, now=None):
         written=persist(session,evaluations,now)
     for model in (ShortTermMinute, ShortTermPeriod):
         session.exec(delete(model).where(model.bar_time<start-timedelta(days=14)))
-    session.commit()
     state='limited' if quota_limited else 'ready' if not errors and len(fresh_rows)==len(selected) else 'partial'
+    outcome = ('provider_quota' if policy['provider_daily_exhausted'] else 'source_limit') if quota_limited else (
+        'source_error' if source_errors else 'complete' if state == 'ready' else 'partial' if fresh_rows else 'empty')
+    window = expected or now.astimezone(timezone.utc).replace(tzinfo=None, second=0, microsecond=0)
+    save_round(session, window, period, now, outcome, len(selected), len(fresh_rows))
+    session.exec(delete(ShortTermSamplingRound).where(ShortTermSamplingRound.window_at < start - timedelta(days=14)))
+    session.commit()
     message=(errors[0] if errors else '本轮已取得闭合行情。')+' '+policy['message']
     report={'status':state, 'date':str(day),'phase':phase,
         'checked_at':now.isoformat(),'latest_bar_time':iso(latest),'pool':len(codes),'monitored':len(selected),

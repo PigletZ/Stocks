@@ -1,6 +1,6 @@
 """统一站内提醒视图，复用源提醒状态；读取不生成事件或调用外部服务。"""
 from datetime import timedelta
-from sqlalchemy import func
+from sqlalchemy import and_, func, or_
 from sqlmodel import select
 from ..models import ShortTermEvent, ShortTermEventState
 from .holding_scope import positions, utc
@@ -11,14 +11,16 @@ from .notification_groups import groups
 from .signal_feedback import latest as latest_feedback
 from .etf_service import EtfService
 
-SOURCES = ('review', 'short_term', 'seat', 'etf', 'revision', 'value', 'strategy')
+SOURCES = ('review', 'short_term', 'monitor', 'seat', 'etf', 'revision', 'value', 'strategy')
 
 
 def event_rows(session, start, day, now):
-    ids = select(func.max(ShortTermEvent.id)).where(ShortTermEvent.business_date >= start,
+    monitor = ShortTermEvent.mode == 'monitor'
+    ids = select(func.max(ShortTermEvent.id)).where(or_(ShortTermEvent.business_date >= start, monitor),
         ShortTermEvent.business_date <= day, ShortTermEvent.detected_at <= now.replace(tzinfo=None))
     ids = ids.group_by(ShortTermEvent.event_key)
-    rows = session.exec(select(ShortTermEvent).where(ShortTermEvent.id.in_(ids), ShortTermEvent.notify.is_(True))).all()
+    rows = session.exec(select(ShortTermEvent).where(ShortTermEvent.id.in_(ids), ShortTermEvent.notify.is_(True),
+        or_(ShortTermEvent.business_date >= start, and_(monitor, ShortTermEvent.active.is_(True))))).all()
     keys = list({row.event_key for row in rows});states = {}
     for offset in range(0, len(keys), 200):
         records = session.exec(select(ShortTermEventState).where(ShortTermEventState.event_key.in_(keys[offset:offset+200]),
@@ -42,7 +44,7 @@ class NotificationService:
         events = event_rows(session, start, day, self.now)
         feedback=latest_feedback(session,[row['id'] for row in events],day)
         for row in events:
-            kind = row['mode'] if row['mode'] in ('value', 'strategy') else 'seat' if row['kind'].startswith('seat_flow_') else 'etf' if row['category']=='etf' else 'short_term'
+            kind = row['mode'] if row['mode'] in ('value', 'strategy', 'monitor') else 'seat' if row['kind'].startswith('seat_flow_') else 'etf' if row['category']=='etf' else 'short_term'
             code = row['subject'] if row['category']=='stock' else None
             status = 'resolved' if not row['active'] else 'ignored' if row['ignored'] else 'unread' if row['unread'] else 'cooling' if row['cooling'] else 'read'
             query = {'tab':'short-term','mode':row['mode'],'date':row['date'],'event':str(row['id'])}
@@ -57,6 +59,8 @@ class NotificationService:
                                                                     'value_code': code, 'value_version': '1'}}
             elif kind == 'strategy':
                 link = evidence = {'path': '/strategies', 'query': {'date': row['date'], 'archive_status': '1'}}
+            elif kind == 'monitor':
+                link = evidence = {'path': '/', 'query': {'tab': 'short-term', 'mode': 'intraday'}}
             items.append({'key':'event:'+str(row['id']),'source':kind,'title':row['title'],
                 'message':row['snapshot']['rule'],'priority':row['level'],'date':row['date'],
                 'code':code,'name':row['snapshot'].get('name'),'unread':row['unread'],'state':status,
@@ -80,7 +84,7 @@ class NotificationService:
             if calendar:
                 recent=sorted(set(value for value in calendar[0] if value<=day))[-3:]
                 calendar_known=len(recent)==3
-            if calendar_known:items=[row for row in items if row['source'] in ('review','revision','strategy') or row['date'] in {str(value) for value in recent}]
+            if calendar_known:items=[row for row in items if row['source'] in ('review','revision','strategy','monitor') or row['date'] in {str(value) for value in recent}]
         unread_groups=groups([row for row in items if row['unread']])
         counts = {'unread':sum(item['unread'] for item in items), 'total':len(items),
             'holdings_unread':sum(item['unread'] and bool(item['holding']) for item in items),
@@ -106,6 +110,6 @@ class NotificationService:
             'monitor':{'settings':config.model_dump(mode='json'),'pool':len(scope['codes']),
                 'holdings_monitored':sum(code in monitored for code in scope['holdings']),
                 'holdings_outside_limit':sum(code not in monitored for code in scope['holdings'])},
-            'coverage':{'event_dates':sorted({item['date'] for item in events}),
+            'coverage':{'event_dates':sorted({item['date'] for item in events if item['mode'] != 'monitor'}),
                 'review_scope_count':review['scope_count']},
             'note':'行情提醒按所选自然日窗口展示已保存触发，复盘待办核对截至查看日的关注；没有提醒不代表行情或数据正常。持仓关联按查看日计算。'}

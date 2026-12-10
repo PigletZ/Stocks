@@ -44,7 +44,7 @@ const source=computed(()=>typeof route.query.source==='string'?route.query.sourc
 const state=computed(()=>typeof route.query.state==='string'?route.query.state:'unread')
 const days=computed(()=>Number(route.query.days)||30),heldOnly=computed(()=>route.query.held==='1')
 const focus=computed(()=>route.query.focus==='all'?'all':'recent')
-const sources=[{value:'all',label:'全部'},{value:'review',label:'复盘待办'},{value:'short_term',label:'短线异动'},{value:'value',label:'估值修复'},{value:'strategy',label:'策略归档'},{value:'seat',label:'游资／席位'},{value:'etf',label:'宽基 ETF'},{value:'revision',label:'关联数据修订'}]
+const sources=[{value:'all',label:'全部'},{value:'review',label:'复盘待办'},{value:'short_term',label:'短线异动'},{value:'monitor',label:'监测状态'},{value:'value',label:'估值修复'},{value:'strategy',label:'策略归档'},{value:'seat',label:'游资／席位'},{value:'etf',label:'宽基 ETF'},{value:'revision',label:'关联数据修订'}]
 const outcomeView=computed(()=>route.query.view==='outcomes'),grouped=computed(()=>route.query.grouped!=='0'),outcomeRefresh=ref(0)
 const weeklyView=computed(()=>route.query.view==='weekly'),weeklyRefresh=ref(0)
 const data=ref<NotificationPage|null>(null),loading=ref(false),error=ref(''),notice=ref(''),working=ref(''),saving=ref(false),includeHoldings=ref(false)
@@ -52,7 +52,7 @@ let disposed=false,timer:ReturnType<typeof setInterval>|undefined
 const loader=createLatestLoader<NotificationPage>({pending:value=>loading.value=value,reject:()=>error.value='提醒读取失败，请刷新重试；未确认的数量不作为零条。',resolve:value=>{const dirty=data.value&&includeHoldings.value!==data.value.monitor.settings.include_holdings;data.value=value;if(!dirty)includeHoldings.value=value.monitor.settings.include_holdings}})
 function input(event:Event){return (event.target as HTMLInputElement).value}
 function change(values:Record<string,string>,reset=true){router.replace({query:{...route.query,...(reset?{page:'1'}:{}),...values}})}
-const displayedGroups=computed(()=>data.value?.grouped?data.value.groups:(data.value?.items||[]).map(item=>({key:item.key,preview:item,items:[item],records:1,unread:Number(item.unread),first_date:item.date,last_date:item.date,priority:item.priority,retriggered:!!item.event&&item.event.cycle>1})))
+const displayedGroups=computed(()=>data.value?.grouped?data.value.groups:(data.value?.items||[]).map(item=>({key:item.key,preview:item,items:[item],records:1,unread:Number(item.unread),first_date:item.date,last_date:item.date,priority:item.priority,retriggered:item.source!=='monitor'&&!!item.event&&item.event.cycle>1})))
 function refreshActive(){if(weeklyView.value)weeklyRefresh.value++;else if(outcomeView.value)outcomeRefresh.value++;else refresh()}
 function refresh(){error.value='';return loader.load(signal=>fetchNotifications({date:date.value,days:days.value,source:source.value,state:state.value,holdings_only:heldOnly.value,page:Number(route.query.page)||1,grouped:grouped.value,focus:focus.value},signal))}
 function message(e:any,fallback:string){return typeof e?.response?.data?.detail==='string'?e.response.data.detail:fallback}

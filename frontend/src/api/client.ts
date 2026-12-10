@@ -1694,7 +1694,7 @@ export interface ShortTermSettings {
 }
 export interface ShortTermPeriodEvidence { from:string; to:string; open:string; close:string }
 export interface ShortTermEvent {
-  id:number; key:string; date:string; mode:'intraday'|'close'|'value'|'strategy'; category:string; subject:string; kind:string; title:string
+  id:number; key:string; date:string; mode:'intraday'|'close'|'value'|'strategy'|'monitor'; category:string; subject:string; kind:string; title:string
   level:number; cycle:number; active:boolean; detected_at:string; unread:boolean; ignored:boolean; cooling:boolean; notify:boolean
   snapshot:{actual:string; baseline:string; unit:string; rule:string; observed_at:string; source:string; name:string|null;
     scope_note:string; batch_id?:number; holding?:HoldingReference; period?:ShortTermPeriodEvidence
@@ -1703,9 +1703,16 @@ export interface ShortTermEvent {
 export interface ShortTermEvents {
   date:string; mode:string; counts:{active:number;unread:number;total:number}; items:ShortTermEvent[]; total:number;page:number;pages:number
 }
+export interface SamplingCoverage {
+  state:'pending'|'healthy'|'partial'|'interrupted'|'calendar_unknown'|'disabled'|'holiday'|'idle'
+  reason:string|null; period_minutes:number; planned:number; complete:number; partial:number; failed:number; missed:number
+  watchdog_checked_at:string|null; last_window_at:string|null
+  rounds:{window_at:string;status:string;checked_at:string|null;expected:number|null;received:number|null}[]
+}
 export interface ShortTermStatus {
   date:string;mode:string;phase:string;settings:ShortTermSettings;job:MaintenanceJob;note:string
   capability:MinuteCapability
+  sampling:SamplingCoverage|null
   coverage:null|{status:string;date?:string;checked_at:string;latest_bar_time?:string;pool?:number;monitored?:number;fresh?:number;
     move_ready?:number;amount_ready?:number;period_ready?:number;period_minutes?:number;limited?:number;
     market_ready?:boolean;baseline_days?:number;sector_types_ready?:number;
@@ -1732,7 +1739,7 @@ export async function fetchSavedShortTermEvent(id:number,date:string,signal?:Abo
   return (await api.get(`/short-term/events/${id}`,{params:{date},signal})).data
 }
 
-export type NotificationSource = 'review'|'short_term'|'seat'|'etf'|'revision'|'value'|'strategy'
+export type NotificationSource = 'review'|'short_term'|'monitor'|'seat'|'etf'|'revision'|'value'|'strategy'
 export interface HoldingReference {quantity:number;source:'journal'|'manual';as_of:string;recorded_at:string;captured_at?:string}
 export interface NotificationItem {
   key:string;source:NotificationSource;title:string;message:string;priority:number;date:string;code:string|null;name:string|null
@@ -1921,6 +1928,7 @@ export interface MinuteCapability {
   hourly_limit?:number;configured_hourly_limit?:number;observed_hourly_limit?:number|null;required_hourly_calls?:number
   sampling_interval_seconds?:number;reserved_last_hour?:number;next_request_at?:string|null;allowed:boolean
   daily_limit?:number|null; reserved_today?:number; remaining_today?:number|null; planned_times?:string[]
+  observed_daily_limit?:number|null; provider_daily_exhausted?:boolean
   last_success?:{checked_at:string;bar_time:string;fresh:number;period_minutes:number}|null
   last_error?:string;message:string
 }

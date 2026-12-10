@@ -19,6 +19,8 @@
         <p v-else>尚未记录成功取数。</p>
         <p v-if="status.capability.last_error" class="notice">最近上游原因 {{ status.capability.last_error }}</p>
       </div>
+      <ShortTermSamplingCoverage v-if="mode==='intraday' && status.sampling" :coverage="status.sampling"
+        :reserved-today="status.capability.reserved_today" />
       <template v-if="status.coverage">
         <p v-if="mode==='intraday'">关注池 {{ status.coverage.pool }} 只 · 本轮取得行情 {{ status.coverage.fresh }} 只
           <template v-if="status.coverage.period_minutes===30"> · 30 分钟可判断 {{ status.coverage.period_ready ?? 0 }} 只</template>
@@ -45,6 +47,7 @@
 <script setup lang="ts">
 import {computed,onMounted,onUnmounted,ref,watch} from 'vue'
 import ShortTermPeriodEvidence from '../ShortTermPeriodEvidence.vue'
+import ShortTermSamplingCoverage from '../ShortTermSamplingCoverage.vue'
 import {useRoute} from 'vue-router'
 import {fetchShortTermStatus,fetchShortTermEvents,fetchShortTermHistory,fetchSavedShortTermEvent,scanShortTerm,setShortTermState,saveShortTermSettings} from '../../api/client'
 import type {ShortTermStatus,ShortTermEvents,ShortTermEvent,ShortTermSettings} from '../../api/client'

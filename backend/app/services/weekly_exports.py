@@ -8,7 +8,7 @@ from .outcome_review import LABELS
 
 RATINGS={'useful':'有帮助','noise':'重复／干扰','incorrect':'疑似误报','clear':'撤回',
     'helpful':'有帮助','misunderstood':'理解有误','insufficient':'证据不足'}
-SOURCES={'review':'复盘待办','short_term':'短线异动','seat':'游资／席位','etf':'宽基 ETF','revision':'关联数据修订'}
+SOURCES={'review':'复盘待办','short_term':'短线异动','monitor':'监测状态','seat':'游资／席位','etf':'宽基 ETF','revision':'关联数据修订'}
 SECTIONS={'new_observations':'本周新增关注','verification_updates':'本周人工验证更新',
     'overdue':'已到期仍待验证','remaining':'本周剩余待办','next_week':'下周待办'}
 METRICS={'new_observations':('新增关注','条'),'late_observations':('其中事后补录关注','条'),

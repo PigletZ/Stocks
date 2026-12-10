@@ -9,11 +9,13 @@ from unittest.mock import Mock,patch
 import pandas as pd
 from sqlmodel import select
 import test_system as fixtures
-from app.models import Stock,WatchlistItem,ShortTermMinute,ShortTermPeriod,ShortTermEvent
+from app.models import Stock,WatchlistItem,ShortTermMinute,ShortTermPeriod,ShortTermEvent,ShortTermSamplingRound
 from app.services.minute_budget import MinuteBudget,MinuteBudgetError,capability
 from app.services.runtime_state import SystemPreferences,save_preferences
 from app.services.tushare_client import TushareError
 from app.services.short_term_monitor import scan_intraday
+from app.services.short_term_coverage import check_sampling, sampling_status
+from app.services.notifications import NotificationService
 from app.services import backup_service as backups
 from scripts.install_backup_monitor import updated_crontab
 
@@ -144,6 +146,8 @@ class ReliabilityTests(unittest.TestCase):
         client.query.assert_called_once_with('rt_min',ts_code='600519.SH',freq='30MIN')
         self.assertEqual(report['move_ready'],0)
         self.assertEqual(report['period_ready'],1)
+        sampling = self.session.exec(select(ShortTermSamplingRound)).one()
+        self.assertEqual((sampling.period_minutes, sampling.status, sampling.expected, sampling.received), (30, 'complete', 1, 1))
         self.assertEqual(self.session.exec(select(ShortTermPeriod)).one().opening,'10')
         event = self.session.exec(select(ShortTermEvent)).one()
         self.assertEqual(event.kind,'move_30m')
@@ -173,6 +177,68 @@ class ReliabilityTests(unittest.TestCase):
         self.assertIn('10次/小时',report['message'])
         next_client=Mock();scan_intraday(self.session,next_client,self.etf,self.store,now+timedelta(minutes=5))
         next_client.query.assert_not_called()
+
+    def test_sampler_distinguishes_no_data_from_a_missing_window_and_waits_for_grace(self):
+        self.stock(); self.calendar()
+        before = self.now.replace(hour=1, minute=58, second=0)
+        self.assertEqual(check_sampling(self.session, self.store, before, self.etf)['state'], 'pending')
+        client = Mock()
+        client.query.return_value = pd.DataFrame()
+        first = before.replace(hour=2, minute=1)
+        scan_intraday(self.session, client, self.etf, self.store, first)
+        empty = check_sampling(self.session, self.store, first, self.etf)
+        self.assertEqual((empty['reason'], empty['failed'], empty['missed']), ('empty', 1, 0))
+        not_due = check_sampling(self.session, self.store, first.replace(minute=34), self.etf)
+        self.assertEqual(not_due['rounds'][1]['status'], 'pending')
+        missed = check_sampling(self.session, self.store, first.replace(minute=35), self.etf)
+        self.assertEqual((missed['reason'], missed['failed'], missed['missed']), ('missed', 1, 1))
+        self.assertEqual(len(self.session.exec(select(ShortTermEvent)).all()), 1)
+
+    def test_provider_quota_incident_is_readonly_on_status_deduplicated_and_recovers_next_day(self):
+        self.stock(); self.calendar()
+        save_preferences(SystemPreferences(minute_daily_limit=10), self.store)
+        now = self.now.replace(hour=2, minute=1, second=0)
+        limited = Mock()
+        limited.query.side_effect = TushareError('rt_min 频率超限(10次/天)', kind='rate_limit')
+        scan_intraday(self.session, limited, self.etf, self.store, now)
+        today = now.date()
+        budget = capability(self.session, self.store, now)
+        self.assertEqual((budget['reserved_today'], budget['provider_daily_exhausted']), (1, True))
+        report = sampling_status(self.session, today, now, 'trading', budget, {})
+        self.assertEqual((report['state'], report['reason'], report['complete']), ('interrupted', 'provider_quota', 0))
+        self.assertEqual(report['rounds'][1]['status'], 'paused')
+        self.assertFalse(self.session.exec(select(ShortTermEvent)).all())
+        check_sampling(self.session, self.store, now, self.etf)
+        next_slot = now.replace(minute=31)
+        bypass = Mock()
+        scan_intraday(self.session, bypass, self.etf, self.store, next_slot)
+        bypass.query.assert_not_called()
+        check_sampling(self.session, self.store, next_slot, self.etf)
+        assistant = Mock()
+        assistant.dashboard.return_value = {'reminders': [], 'scope_count': 0}
+        active = NotificationService(next_slot, assistant).get(self.session, source='monitor')['items']
+        self.assertEqual(len(active), 1)
+        self.assertEqual(active[0]['link']['query']['mode'], 'intraday')
+        tomorrow = now + timedelta(days=1)
+        self.etf.cached_trade_dates.return_value = ([tomorrow.date()], tomorrow)
+        recovered = Mock()
+        recovered.query.return_value = pd.DataFrame([{'ts_code': '600519.SH', 'time': '2026-11-20 10:00:00',
+                                                      'open': 10, 'close': 10, 'amount': 100}])
+        scan_intraday(self.session, recovered, self.etf, self.store, tomorrow)
+        check_sampling(self.session, self.store, tomorrow, self.etf)
+        result = NotificationService(tomorrow, assistant).get(self.session, source='monitor', state='all')['items']
+        self.assertEqual([(item['state'], item['title']) for item in result], [('resolved', '盘中异动监测已恢复')])
+
+    def test_watchdog_does_not_invent_preinstallation_or_holiday_interruptions(self):
+        self.stock(); self.calendar()
+        noon = self.now.replace(hour=4, minute=0, second=0)
+        historical = check_sampling(self.session, self.store, noon, self.etf)
+        self.assertEqual(historical['missed'], 0)
+        self.assertEqual(historical['rounds'][0]['status'], 'unverified')
+        self.etf.cached_trade_dates.return_value = ([], noon)
+        holiday = check_sampling(self.session, self.store, noon + timedelta(days=1), self.etf)
+        self.assertEqual(holiday['state'], 'holiday')
+        self.assertFalse(self.session.exec(select(ShortTermEvent)).all())
 
     def alerts(self,same=True):
         record={'run_id':'one','started_at':self.now.isoformat(),'status':'error','errors':['real quota fixture 10/hour']}

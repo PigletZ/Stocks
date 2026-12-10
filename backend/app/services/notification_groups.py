@@ -34,7 +34,7 @@ def groups(items):
         result.append({'key':key,'preview':preview,'items':records,'records':len(records),
             'unread':sum(row['unread'] for row in records),'first_date':min(row['date'] for row in records),
             'last_date':max(row['date'] for row in records),'priority':preview['priority'],
-            'retriggered':bool(event and event['cycle']>1)})
+            'retriggered':bool(event and event['cycle']>1 and event['mode'] != 'monitor')})
     result.sort(key=lambda row:(-row['priority'],not bool(row['preview']['holding']),
         -int(row['last_date'].replace('-','')),row['key']))
     return result

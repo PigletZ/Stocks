@@ -10,6 +10,7 @@ from ..services.runtime_state import RuntimeStore,utc_now
 from ..services.short_term import SH,ShortTermSettings,current_events,event_view,minute_phase,preferences
 from ..services.system_maintenance import MaintenanceBusy,start_maintenance,maintenance_status
 from ..services.minute_budget import capability
+from ..services.short_term_coverage import WATCHDOG, sampling_status
 
 router=APIRouter()
 
@@ -24,8 +25,11 @@ def status(target:date=Query(...,alias='date'),mode:Literal['close','intraday']=
     checked_day(target);store=RuntimeStore();now=utc_now();phase,_=minute_phase(now=now)
     report=store.read('short-term-intraday' if mode=='intraday' else 'short-term-close-'+target.strftime('%Y%m%d'))
     if mode=='intraday' and report and report.get('date')!=str(target):report=None
+    policy=capability(session,store,now)
+    sampling=sampling_status(session,target,now,phase,policy,store.read(WATCHDOG) or {}) \
+        if mode=='intraday' and target==now.astimezone(SH).date() else None
     return {'date':str(target),'mode':mode,'phase':phase,'coverage':report,'settings':preferences(store).model_dump(mode='json'),
-        'job':maintenance_status('short_term',store),'capability':capability(session,store,now),
+        'job':maintenance_status('short_term',store),'capability':policy,'sampling':sampling,
         'note':'盘中覆盖自选、待验证关注及选择纳入的持仓。手动与定时检测共用小时及每日额度，收盘规则独立运行。'}
 
 
