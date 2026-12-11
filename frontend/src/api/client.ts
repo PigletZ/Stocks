@@ -1535,6 +1535,39 @@ export async function deleteJournalTrade(id: number): Promise<{ message: string 
   return data
 }
 
+export interface HoldingSnapshotEntry {
+  code: string
+  quantity: number
+  quantity_source: 'estimated' | 'confirmed'
+  market_value: number | null
+  cost_price: number | null
+  quote_price: number | null
+}
+
+export interface HoldingSnapshotSummary { id: number; date: string; saved_at: string; count: number }
+export interface HoldingSnapshot {
+  id: number
+  date: string
+  saved_at: string
+  items: (HoldingSnapshotEntry & { name: string; ledger_quantity: number | null; difference: number | null })[]
+}
+
+export async function fetchHoldingStockCatalog(signal?: AbortSignal): Promise<{ code: string; name: string }[]> {
+  return (await api.get('/journal/holding-snapshots/stocks', { signal })).data
+}
+
+export async function fetchHoldingSnapshots(signal?: AbortSignal): Promise<HoldingSnapshotSummary[]> {
+  return (await api.get('/journal/holding-snapshots', { signal })).data
+}
+
+export async function fetchHoldingSnapshot(id: number, signal?: AbortSignal): Promise<HoldingSnapshot> {
+  return (await api.get(`/journal/holding-snapshots/${id}`, { signal })).data
+}
+
+export async function saveHoldingSnapshot(date: string, items: HoldingSnapshotEntry[]): Promise<HoldingSnapshot> {
+  return (await api.post('/journal/holding-snapshots', { date, items })).data
+}
+
 export interface PositionItem {
   code: string
   name: string

@@ -11,10 +11,13 @@
     "test:unit": "node --test tests/latestLoader.test.mjs"
   },
   "dependencies": {
+    "@tesseract.js-data/chi_sim": "1.0.0",
     "axios": "^1.6.2",
     "echarts": "^5.4.3",
     "lightweight-charts": "^4.1.0",
     "pinia": "^2.1.7",
+    "tesseract.js": "6.0.1",
+    "tesseract.js-core": "6.0.0",
     "vue": "^3.4.0",
     "vue-router": "^4.2.5"
   },

@@ -1,13 +1,15 @@
 from datetime import datetime, date
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel
-from sqlmodel import Session
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, StrictInt
+from sqlmodel import Session, select
 
 from ..database import get_session
+from ..models import HoldingReconciliationSnapshot, Stock
 from ..validation import parse_iso_date
 from ..services.journal_service import JournalService
+from ..services import holding_reconciliation
 
 router = APIRouter()
 
@@ -35,6 +37,22 @@ class TradeUpdate(BaseModel):
     fee: Optional[float] = None
     traded_at: Optional[datetime] = None
     note: Optional[str] = None
+
+
+class HoldingSnapshotRow(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    code: str = Field(pattern=r'^[0-9]{6}$')
+    quantity: StrictInt = Field(ge=0, le=2_000_000_000)
+    quantity_source: Literal['estimated', 'confirmed']
+    market_value: Optional[FiniteFloat] = Field(default=None, ge=0)
+    cost_price: Optional[FiniteFloat] = Field(default=None, ge=0)
+    quote_price: Optional[FiniteFloat] = Field(default=None, gt=0)
+
+
+class HoldingSnapshotIn(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    date: date
+    items: list[HoldingSnapshotRow] = Field(min_length=1, max_length=100)
 
 
 def _parse_date(d: str) -> date:
@@ -142,6 +160,32 @@ def delete_trade(trade_id: int, session: Session = Depends(get_session)):
 
 
 # ==================== 持仓与统计 ====================
+
+@router.get('/holding-snapshots')
+def holding_snapshots(session: Session = Depends(get_session)):
+    return holding_reconciliation.snapshot_summaries(session)
+
+
+@router.get('/holding-snapshots/stocks')
+def holding_stock_catalog(session: Session = Depends(get_session)):
+    return [{'code': code, 'name': name} for code, name in session.exec(select(Stock.code, Stock.name).order_by(Stock.code))]
+
+
+@router.get('/holding-snapshots/{snapshot_id}')
+def holding_snapshot(snapshot_id: int, session: Session = Depends(get_session)):
+    record = session.get(HoldingReconciliationSnapshot, snapshot_id)
+    if record is None:
+        raise HTTPException(404, '没有找到这份持仓快照')
+    return holding_reconciliation.snapshot_view(session, record)
+
+
+@router.post('/holding-snapshots')
+def create_holding_snapshot(body: HoldingSnapshotIn, session: Session = Depends(get_session)):
+    try:
+        return holding_reconciliation.save_snapshot(session, body.date, body.items)
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from None
+
 
 @router.get("/positions")
 def get_positions(session: Session = Depends(get_session)):

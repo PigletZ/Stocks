@@ -8,16 +8,16 @@ from pathlib import Path
 sys.path.append(str(Path(__file__).resolve().parent.parent))
 
 from app.config import settings
-from app.models import ReviewNote, TradeJournal
+from app.models import HoldingReconciliationSnapshot, ReviewNote, TradeJournal
 
 
 def main():
     engine = create_engine(settings.database_url)
     SQLModel.metadata.create_all(
         engine,
-        tables=[ReviewNote.__table__, TradeJournal.__table__],
+        tables=[ReviewNote.__table__, TradeJournal.__table__, HoldingReconciliationSnapshot.__table__],
     )
-    print("Journal tables (review_note, trade_journal) created.")
+    print("Journal and holding reconciliation tables ready.")
 
 
 if __name__ == "__main__":

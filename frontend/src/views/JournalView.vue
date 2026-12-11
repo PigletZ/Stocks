@@ -92,6 +92,7 @@
 
     <!-- 交易台账 -->
     <div v-show="tab === 'trades'">
+      <HoldingScreenshotPanel />
       <div class="panel">
         <div class="panel-title">录入交易</div>
         <form class="trade-form" @submit.prevent="onAddTrade">
@@ -178,6 +179,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { createLatestLoader } from '../utils/latestLoader'
+import HoldingScreenshotPanel from '../components/HoldingScreenshotPanel.vue'
 import { useRoute, onBeforeRouteLeave } from 'vue-router'
 import {
   createJournalTrade,

@@ -562,6 +562,16 @@ class TradeJournal(SQLModel, table=True):
     created_at: datetime = Field(default_factory=datetime.utcnow)
 
 
+class HoldingReconciliationSnapshot(SQLModel, table=True):
+    __tablename__ = 'holding_reconciliation_snapshot'
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    snapshot_date: date = Field(index=True)
+    fingerprint: str = Field(unique=True)
+    rows_json: str
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+
+
 class ScreenPreset(SQLModel, table=True):
     """通用选股器保存的条件组合（可作为自定义策略出现在策略选股页）"""
 

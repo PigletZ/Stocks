@@ -10,6 +10,10 @@ export default defineConfig({
     chunkSizeWarningLimit: 1000,
     rollupOptions: {
       output: {
+        assetFileNames(asset) {
+          if (asset.name === 'chi_sim.traineddata.gz') return 'assets/holding-ocr-v1/[name][extname]'
+          return 'assets/[name]-[hash][extname]'
+        },
         manualChunks(id) {
           if (id.includes('/node_modules/echarts/') || id.includes('/node_modules/zrender/')) return 'charts'
           if (id.includes('/node_modules/lightweight-charts/')) return 'lightweight-charts'

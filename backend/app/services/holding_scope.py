@@ -20,7 +20,7 @@ def cutoff_for(day, now=None):
     return utc(next_midnight).replace(tzinfo=None)
 
 
-def positions(session, day, now=None):
+def positions(session, day, now=None, *, include_manual=True):
     now = utc(now or utc_now())
     cutoff = min(now, datetime.combine(day+timedelta(days=1), time.min, tzinfo=SH).astimezone(timezone.utc))
     trades = session.exec(select(TradeJournal).where(TradeJournal.traded_at < cutoff.replace(tzinfo=None))
@@ -38,7 +38,7 @@ def positions(session, day, now=None):
         if quantities[code] < 0:invalid.add(code)
     result = {code: {'quantity': qty, 'source': 'journal', 'as_of': str(day),
         'recorded_at': recorded[code].isoformat()} for code, qty in quantities.items() if qty > 0 and code not in invalid}
-    manual = session.exec(select(Holding)).all()
+    manual = session.exec(select(Holding)).all() if include_manual else []
     excluded_manual = 0
     for row in manual:
         if row.stock_code in quantities:continue

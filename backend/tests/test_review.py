@@ -7,12 +7,13 @@ from unittest.mock import patch
 with patch.dict(os.environ, {'AUTH_USERNAME':'test-user', 'AUTH_PASSWORD':'test-password-only',
                               'AUTH_SECRET':'test-signing-key-only-'*3}):
     from sqlmodel import SQLModel, Session, create_engine, select
-    from app.models import (MarketDailyStat, LimitUpDaily, StockDailyQuote, Stock,
+    from app.models import (Holding, HoldingReconciliationSnapshot, MarketDailyStat, LimitUpDaily, StockDailyQuote, Stock,
                             ReviewObservation, ReviewStrategySource, ReviewVerification, StrategyShortSnapshot,
                             StrategyValueSnapshot, TradeJournal)
     from app.services.review_workbench import ReviewWorkbench
     from app.services.review_service import ReviewService
     from app.services.journal_service import JournalService
+    from app.routers.journal import HoldingSnapshotIn, create_holding_snapshot, holding_snapshots
     from app.routers.review import create_observation, get_strategy_draft, verify_observation, ObservationIn, VerificationIn
     from fastapi import HTTPException
 
@@ -44,6 +45,31 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(result['stats']['avg_pct'],0)
         self.assertEqual(result['stats']['quote_samples'],1)
         self.assertEqual(result['stats']['unknown'],1)
+
+    def test_holding_screenshot_saves_a_separate_dated_snapshot_and_reuses_retries(self):
+        self.session.add(Stock(code='000001', name='样本甲', exchange='SZ'))
+        self.session.add(Stock(code='000002', name='样本乙', exchange='SZ'))
+        self.session.add(Holding(stock_code='000002', quantity=300, cost_price=8))
+        self.session.add(TradeJournal(stock_code='000001', direction='buy', quantity=1200, price=10,
+                                      traded_at=datetime(2026, 1, 5, 3)))
+        self.session.add(TradeJournal(stock_code='000001', direction='sell', quantity=200, price=10,
+                                      traded_at=datetime(2026, 1, 6, 3)))
+        self.session.commit()
+        body = HoldingSnapshotIn(date=self.prev, items=[
+            {'code':'000001','quantity':1400,'quantity_source':'estimated','market_value':14910,'quote_price':10.65},
+            {'code':'000002','quantity':0,'quantity_source':'confirmed','market_value':0},
+        ])
+        result = create_holding_snapshot(body, self.session)
+        self.assertEqual([(item['ledger_quantity'], item['difference']) for item in result['items']], [(1200, 200), (0, 0)])
+        body.items.reverse()
+        self.assertEqual(create_holding_snapshot(body, self.session)['id'], result['id'])
+        self.assertEqual(len(holding_snapshots(self.session)), 1)
+        self.assertEqual(len(self.session.exec(select(TradeJournal)).all()), 2)
+        body.items[0].code = '000001'
+        with self.assertRaises(HTTPException) as duplicate:
+            create_holding_snapshot(body, self.session)
+        self.assertEqual(duplicate.exception.status_code, 400)
+        self.assertEqual(len(self.session.exec(select(HoldingReconciliationSnapshot)).all()), 1)
 
     def test_incomplete_today_cannot_report_zero_continuation(self):
         self.stat(self.prev,1);self.stat(self.day,1);self.limit(self.prev,'000001')

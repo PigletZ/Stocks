@@ -1,0 +1,136 @@
+import { createWorker, OEM, PSM, type Block } from 'tesseract.js'
+import workerPath from 'tesseract.js/dist/worker.min.js?url'
+import corePath from 'tesseract.js-core/tesseract-core-lstm.wasm.js?url'
+import chineseModel from '@tesseract.js-data/chi_sim/4.0.0_best_int/chi_sim.traineddata.gz?url'
+import { estimateHoldingQuantity } from './holdingScreenshotQuantity'
+
+export interface HoldingStock { code: string; name: string }
+export interface RecognizedHolding {
+  name: string
+  code: string
+  marketValue: number | null
+  costPrice: number | null
+  quotePrice: number | null
+  quantity: number | null
+}
+
+interface TextLine { text: string; center: number; height: number }
+
+function compact(value: string) {
+  return value.normalize('NFKC').replace(/\s/g, '')
+}
+
+function numberCell(text: string | undefined) {
+  const value = compact(text ?? '').replace(/,/g, '')
+  if (!/^\d+(?:\.\d+)?$/.test(value)) return null
+  const number = Number(value)
+  return Number.isFinite(number) ? number : null
+}
+
+function columnLines(blocks: Block[] | null): TextLine[] {
+  const words = (blocks ?? []).flatMap(block => block.paragraphs.flatMap(paragraph =>
+    paragraph.lines.flatMap(line => line.words))).filter(word => word.text.trim())
+  const y = (word: typeof words[number]) => (word.bbox.y0 + word.bbox.y1) / 2
+  words.sort((a, b) => y(a) - y(b))
+  const lines: { center: number; height: number; words: typeof words }[] = []
+  for (const word of words) {
+    const center = y(word)
+    const height = word.bbox.y1 - word.bbox.y0
+    const line = lines[lines.length - 1]
+    if (line && Math.abs(line.center - center) <= Math.max(5, Math.min(line.height, height) * .55)) {
+      line.words.push(word)
+      line.height = Math.max(line.height, height)
+    } else {
+      lines.push({ center, height, words: [word] })
+    }
+  }
+  return lines.map(({ center, height, words }) => ({ center, height,
+    text: words.sort((a, b) => a.bbox.x0 - b.bbox.x0).map(word => word.text).join('') }))
+}
+
+function readRows(left: TextLine[], right: TextLine[], stocks: HoldingStock[]) {
+  const identities = new Map<string, HoldingStock | null>()
+  for (const stock of stocks) {
+    identities.set(stock.code, stock)
+    const name = compact(stock.name)
+    if (name) identities.set(name, identities.has(name) ? null : stock)
+  }
+  const prices = right.filter(line => numberCell(line.text) !== null)
+  function alignedValue(line: TextLine | undefined) {
+    if (!line) return null
+    const nearby = prices.filter(row => Math.abs(row.center - line.center) <= Math.max(8, line.height * .75))
+    return numberCell(nearby.sort((a, b) => Math.abs(a.center - line.center) - Math.abs(b.center - line.center))[0]?.text)
+  }
+  const result: RecognizedHolding[] = []
+  for (const [index, label] of left.entries()) {
+    const text = compact(label.text)
+    const amount = left[index + 1]
+    const nearby = amount && amount.center - label.center <= Math.max(26, label.height * 2.8) ? amount : undefined
+    const marketValue = numberCell(nearby?.text)
+    const security = identities.get(text)
+    const nameLike = /^[*A-Za-z\p{Script=Han}]{2,10}$/u.test(text) && /\p{Script=Han}/u.test(text)
+    if (!security && (!nameLike || marketValue == null || /持仓|市值|清仓|盈亏|详情|管理/.test(text))) continue
+    const quote = marketValue == null ? null : alignedValue(nearby)
+    const quotePrice = quote !== null && quote > 0 ? quote : null
+    result.push({ name: security?.name ?? text, code: security?.code ?? '', marketValue,
+      costPrice: alignedValue(label), quotePrice, quantity: estimateHoldingQuantity(marketValue, quotePrice) })
+  }
+  return result
+}
+
+function captureColumn(image: HTMLImageElement, top: number, bottom: number, start: number, end: number) {
+  const width = image.naturalWidth * (end - start)
+  const height = image.naturalHeight * (bottom - top)
+  const scale = Math.min(2, 1440 / image.naturalWidth, 3000 / height)
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.max(1, Math.round(width * scale))
+  canvas.height = Math.max(1, Math.round(height * scale))
+  const context = canvas.getContext('2d', { willReadFrequently: true })
+  if (!context) throw new Error('当前浏览器无法处理截图')
+  context.fillStyle = '#fff'
+  context.fillRect(0, 0, canvas.width, canvas.height)
+  context.drawImage(image, image.naturalWidth * start, image.naturalHeight * top, width, height, 0, 0, canvas.width, canvas.height)
+  const pixels = context.getImageData(0, 0, canvas.width, canvas.height)
+  let brightness = 0
+  let samples = 0
+  for (let i = 0; i < pixels.data.length; i += 80) {
+    brightness += Math.max(pixels.data[i], pixels.data[i + 1], pixels.data[i + 2])
+    samples++
+  }
+  const dark = brightness / samples < 128
+  const clamp = (n: number) => Math.min(255, Math.max(0, n))
+  for (let i = 0; i < pixels.data.length; i += 4) {
+    const r = pixels.data[i], g = pixels.data[i + 1], b = pixels.data[i + 2]
+    const gray = dark ? 255 - clamp((Math.max(r, g, b) - 40) * 3) : clamp((Math.min(r, g, b) - 35) * 1.4)
+    pixels.data[i] = pixels.data[i + 1] = pixels.data[i + 2] = gray
+  }
+  context.putImageData(pixels, 0, 0)
+  return canvas
+}
+
+export async function recognizeHoldingScreenshot(image: HTMLImageElement, top: number, bottom: number,
+  catalog: HoldingStock[], signal: AbortSignal, progress: (fraction: number) => void) {
+  signal.throwIfAborted()
+  let column = 0
+  const langPath = new URL('.', new URL(chineseModel, window.location.href)).href.replace(/\/$/, '')
+  const worker = await createWorker('chi_sim', OEM.LSTM_ONLY, {
+    langPath,
+    workerPath, corePath, workerBlobURL: false, cacheMethod: 'none',
+    logger: message => progress(message.status === 'recognizing text' ? .2 + .4 * (column + message.progress) : .12),
+    errorHandler: () => undefined,
+  })
+  const terminate = () => { void worker.terminate() }
+  signal.addEventListener('abort', terminate, { once: true })
+  try {
+    signal.throwIfAborted()
+    await worker.setParameters({ tessedit_pageseg_mode: PSM.SPARSE_TEXT })
+    const left = await worker.recognize(captureColumn(image, top, bottom, 0, .30), {}, { blocks: true })
+    column = 1
+    await worker.setParameters({ tessedit_char_whitelist: '0123456789,.' })
+    const right = await worker.recognize(captureColumn(image, top, bottom, .77, 1), {}, { blocks: true })
+    return readRows(columnLines(left.data.blocks), columnLines(right.data.blocks), catalog)
+  } finally {
+    signal.removeEventListener('abort', terminate)
+    await worker.terminate()
+  }
+}
