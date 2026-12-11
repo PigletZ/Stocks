@@ -5,14 +5,15 @@ from datetime import date, datetime, timedelta, timezone
 from unittest.mock import patch
 
 import pandas as pd
-from sqlmodel import SQLModel, Session, create_engine
+from sqlmodel import SQLModel, Session, create_engine, select
 
 with patch.dict(os.environ, {
     'AUTH_USERNAME': 'value-fixture', 'AUTH_PASSWORD': 'fixture-only', 'AUTH_SECRET': 'fixture-signing-key-' * 3,
 }):
-    from app.models import FinBalance, FinCashflow, FinIncome, Stock, StockDailyQuote, StrategyValueSnapshot
+    from app.models import DataRevision, FinBalance, FinCashflow, FinIncome, Stock, StockDailyQuote, StrategyValueSnapshot
     from app.services import strategy_value as value
     from app.services.strategy_value_diagnosis import diagnose_value
+    from app.services.strategy_value_versions import snapshot_record
 
 
 class ValueSnapshotTests(unittest.TestCase):
@@ -53,6 +54,49 @@ class ValueSnapshotTests(unittest.TestCase):
         base = [{'ts_code': code + '.SH', 'end_date': period, 'ann_date': announced.strftime('%Y%m%d'),
                  'profit_dedt': earnings[period] * 1e6, 'update_flag': '1'} for code in self.codes]
         return pd.DataFrame([*base, {**base[0], 'ann_date': '20261204', 'profit_dedt': 999e6}])
+
+    def test_new_scheduled_snapshot_observes_profit_change_and_reuses_fetch_for_prior_close(self):
+        self.seed()
+        tomorrow = self.today + timedelta(days=1)
+        for quote in self.session.exec(select(StockDailyQuote)).all():
+            self.session.add(StockDailyQuote(**{**quote.model_dump(exclude={'id'}), 'trade_date': tomorrow}))
+        self.session.commit()
+
+        def corrected(*, period, fields):
+            frame = self.indicators(period=period, fields=fields)
+            if period == '20260930':
+                frame.loc[frame['ts_code'] == self.codes[1] + '.SH', 'profit_dedt'] = 102e6
+            return frame
+
+        generate = value.generate_value_snapshot.__wrapped__
+        current = datetime(2026, 12, 3, 13, 30, tzinfo=timezone.utc)
+        with patch.object(value, 'utc_now', return_value=current) as clock, \
+                patch.object(value, '_selection') as dates, patch.object(value, 'TushareClient') as source:
+            upstream = source.return_value.fina_indicator_vip
+            upstream.side_effect = self.indicators
+            dates.return_value = ({'status':'ready','date':str(self.today),'latest_closed':str(self.today)}, [self.today])
+            generate(self.session, catch_up=True)
+            original = snapshot_record(self.session, self.today, 1).payload_json
+            self.assertFalse(self.session.exec(select(DataRevision)).all())
+            self.assertEqual(upstream.call_count, 5)
+
+            upstream.side_effect = corrected
+            clock.return_value = current + timedelta(days=1)
+            dates.return_value = ({'status':'ready','date':str(tomorrow),'latest_closed':str(tomorrow)}, [self.today, tomorrow])
+            generate(self.session, catch_up=True)
+            self.assertEqual(upstream.call_count, 10)
+            change = self.session.exec(select(DataRevision)).one()
+            self.assertEqual((change.source, change.subject, change.business_date),
+                             ('financial_adjusted_profit', self.codes[1], self.period))
+            self.assertEqual(json.loads(change.before_json)['profit_dedt'], 103e6)
+            self.assertEqual(json.loads(change.after_json)['profit_dedt'], 102e6)
+            self.assertEqual(snapshot_record(self.session, self.today, 1).payload_json, original)
+            latest = snapshot_record(self.session, self.today)
+            self.assertEqual(latest.version, 2)
+            revised = next(row for row in json.loads(latest.payload_json)['items'] if row['code'] == self.codes[1])
+            self.assertEqual(revised['adjusted_ttm'], 129e6)
+            generate(self.session, catch_up=True)
+            self.assertEqual(upstream.call_count, 10)
 
     def test_value_snapshot_uses_one_close_and_preserves_results_if_refresh_fails(self):
         self.seed()

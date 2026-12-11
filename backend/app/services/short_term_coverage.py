@@ -9,7 +9,7 @@ from ..models import ShortTermEvent, ShortTermSamplingRound
 from .minute_budget import capability
 from .runtime_state import RuntimeStore, utc_now
 from .short_term import candidate, iso, minute_phase
-from .short_term_schedule import SH
+from .short_term_schedule import MINUTE_RUNS, SH
 
 
 WATCHDOG = 'short-term-watchdog'
@@ -45,8 +45,8 @@ def planned_windows(day, period, clocks):
 
     if period == 30:
         return [instant(time.fromisoformat(clock)) for clock in clocks]
-    return [instant(start) + timedelta(minutes=offset) for start in (time(9, 31), time(13, 1))
-            for offset in range(121)]
+    return [instant(start) + timedelta(minutes=offset) for start, end in MINUTE_RUNS
+            for offset in range((instant(end) - instant(start)) // timedelta(minutes=1))]
 
 
 def blocked_round(session, now, decision, size):

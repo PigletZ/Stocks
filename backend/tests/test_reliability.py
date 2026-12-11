@@ -25,7 +25,10 @@ class ReliabilityTests(unittest.TestCase):
 
     def budget(self,now=None,limit=None):
         if limit is not None:save_preferences(SystemPreferences(minute_hourly_limit=limit),self.store)
-        return MinuteBudget(self.store,now or self.now)
+        def calendar(start, end):
+            days = [start + timedelta(days=offset) for offset in range((end - start).days + 1)]
+            return [day for day in days if day.weekday() < 5], self.now
+        return MinuteBudget(self.store,now or self.now,calendar)
 
     def stock(self):
         self.session.add(Stock(code='600519',name='fixture',exchange='SH'))
@@ -99,6 +102,33 @@ class ReliabilityTests(unittest.TestCase):
         self.assertEqual(self.budget(final).reserve(1,scheduled=True)['remaining_today'],0)
         self.assertEqual(self.budget(final).policy(1,scheduled=True)['blocked'],'daily_budget')
         self.assertTrue(self.budget(morning+timedelta(days=1)).reserve(1,scheduled=True)['allowed'])
+
+    def test_next_request_uses_confirmed_holidays_for_both_sampling_modes(self):
+        closing = self.now.replace(hour=8, minute=5, second=0)
+        next_session = closing.date() + timedelta(days=4)
+        calendar = Mock(side_effect=lambda start, end: (
+            [day for day in (closing.date(), next_session) if start <= day <= end], self.now))
+        policy = MinuteBudget(self.store, closing, calendar).policy(1, scheduled=True)
+        self.assertEqual(policy['next_request_at'], f'{next_session}T02:01:00+00:00')
+        save_preferences(SystemPreferences(minute_hourly_limit=80), self.store)
+        continuous = MinuteBudget(self.store, closing, calendar).policy(1, scheduled=True)
+        self.assertEqual(continuous['next_request_at'], f'{next_session}T01:31:00+00:00')
+        self.assertFalse(continuous['allowed'])
+        pending = MinuteBudget(self.store, closing, Mock(return_value=None)).policy(1, scheduled=True)
+        self.assertTrue(pending['calendar_pending'])
+        self.assertIsNone(pending['next_request_at'])
+        self.assertFalse(pending['allowed'])
+
+    def test_next_request_today_does_not_depend_on_next_year_cache(self):
+        closing_day = self.now.date().replace(month=12, day=31)
+        morning = datetime.combine(closing_day, datetime.min.time(), tzinfo=timezone.utc).replace(hour=1)
+        def calendar(start, end):
+            return ([closing_day], self.now) if start == end == closing_day else None
+        pending = MinuteBudget(self.store, morning, calendar).policy(1, scheduled=True)
+        self.assertEqual(pending['next_request_at'], f'{closing_day}T02:01:00+00:00')
+        evening = MinuteBudget(self.store, morning.replace(hour=8, minute=5), calendar).policy(1, scheduled=True)
+        self.assertTrue(evening['calendar_pending'])
+        self.assertIsNone(evening['next_request_at'])
 
     def test_legacy_daily_limit_does_not_block_the_following_morning(self):
         last = self.now.replace(hour=5,minute=22,second=0)

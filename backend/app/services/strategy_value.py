@@ -18,6 +18,8 @@ from .review_records import chunks
 from .runtime_state import RuntimeStore, utc_now
 from .strategy_discovery import PAGE_SIZE, _industry, _selection, _universe
 from .strategy_value_repair import LOOKBACK, build_repair
+from .strategy_value_profits import (PROFIT_SOURCE, excluded_profits, normalize_profit_period, profit_on,
+                                     published_profit_by, save_profit_inputs)
 from .strategy_value_reminders import save_value_reminders
 from .strategy_value_validation import active_threshold, policy_status, study_plan
 from .strategy_value_versions import append_snapshot, latest_source_revision, mark_revision_check, snapshot_record, version_options
@@ -138,34 +140,33 @@ def fundamentals(session, quotes, day, *, cutoff=None):
     return period, income, cash, balance, eligible
 
 
-def pull_adjusted_profits(source, dates, as_at, quotes):
+def pull_adjusted_profits(source, dates, as_at, quotes, *, session, frames, cutoff=None):
     wanted = {f"{code}.{row['exchange']}": code for code, row in quotes.items()}
-    cutoff = as_at.strftime('%Y%m%d')
+    as_of = as_at.isoformat()
     results = {}
     for period in dates:
-        compact = period.strftime('%Y%m%d')
-        frame = source.fina_indicator_vip(period=compact, fields='ts_code,ann_date,end_date,profit_dedt,update_flag')
-        selected = {}
-        for row in frame.to_dict(orient='records'):
-            code, published = wanted.get(row.get('ts_code')), str(row.get('ann_date'))
-            profit = finite(row.get('profit_dedt'))
-            if (code is None or str(row.get('end_date')) != compact or profit is None
-                    or len(published) != 8 or not published.isascii() or not published.isdigit() or published > cutoff):
-                continue
-            try:
-                announced = date(int(published[:4]), int(published[4:6]), int(published[6:]))
-            except ValueError:
-                continue
-            priority = (announced, str(row.get('update_flag')) == '1')
-            previous = selected.get(code)
-            if previous is None or priority > previous[0]:
-                selected[code] = (priority, profit)
-            elif priority == previous[0] and previous[1] != profit:
-                selected[code] = (priority, None)
-        results[period] = {code: (profit, day) for code, ((day, _), profit) in selected.items() if profit is not None}
+        if period not in frames:
+            frames[period] = normalize_profit_period(source, period)
+        available = frames[period]
+        results[period] = {
+            code: (selected['profit_dedt'], date.fromisoformat(selected['announced_on']))
+            for symbol, code in wanted.items() if symbol in available
+            and (selected := profit_on(available[symbol], as_of)).get('profit_dedt') is not None
+        }
+    verify_profit_coverage(results, dates, quotes)
+    for period in dates:
+        save_profit_inputs(session, period, frames[period])
+    if cutoff is not None:
+        session.flush()
+        for code, period in excluded_profits(session, dates, as_at, cutoff):
+            results[period].pop(code, None)
+        verify_profit_coverage(results, dates, quotes)
+    return results
+
+
+def verify_profit_coverage(results, dates, quotes):
     if sum(all(code in results[period] for period in dates) for code in quotes) < len(quotes) * MIN_COVERAGE:
         raise ValueError('扣非利润覆盖不足，已保留最近完整榜单')
-    return results
 
 
 def rank_value(quotes, adjusted, period, income, cash, balance, eligible):
@@ -270,7 +271,7 @@ def rank_value(quotes, adjusted, period, income, cash, balance, eligible):
     return qualified, dict(rejected), valuation_basis, quality, financial_failures, diagnostic
 
 
-def save_snapshot(session, sessions, *, recovered=False, revision_id=None):
+def save_snapshot(session, sessions, *, recovered=False, revision_id=None, profit_frames=None):
     day = sessions[-1]
     if revision_id is None:
         revision_id = latest_source_revision(session)
@@ -280,7 +281,8 @@ def save_snapshot(session, sessions, *, recovered=False, revision_id=None):
         raise ValueError('最近交易日的估值行情覆盖不足')
     period, income, cash, balance, eligible = fundamentals(session, quotes, day, cutoff=cutoff)
     source = TushareClient(settings.tushare_token)
-    adjusted = pull_adjusted_profits(source, required_periods(period), day, quotes)
+    adjusted = pull_adjusted_profits(source, required_periods(period), day, quotes, session=session,
+                                     frames=profit_frames if profit_frames is not None else {}, cutoff=cutoff)
     items, rejected, basis, quality, financial_failures, diagnostic = rank_value(
         quotes, adjusted, period, income, cash, balance, set(eligible))
     result = {'date': str(day), 'report_period': str(period), 'annual_periods': [str(p) for p in annual_periods(period)],
@@ -298,9 +300,13 @@ def save_snapshot(session, sessions, *, recovered=False, revision_id=None):
     if not recovered:
         repair['study_codes'] = study_plan(day, repair)
     record, changed = append_snapshot(session, day, result, timestamp)
-    if record.version == 1 and changed:
-        session.flush()
-    mark_revision_check(session, day, revision_id)
+    session.flush()
+    # The snapshot used the adjusted-profit inputs just ingested. Other source updates that
+    # arrived after the input reads still need a separate check.
+    latest, first_unread = session.exec(select(func.max(DataRevision.id), func.min(case(
+        (DataRevision.source != PROFIT_SOURCE, DataRevision.id)))).where(DataRevision.id > revision_id)).one()
+    checked_revision = first_unread - 1 if first_unread is not None else (latest or revision_id)
+    mark_revision_check(session, day, checked_revision)
     if not changed:
         session.commit()
         record_progress(skipped=1, confirmed_skip=True, message=f'{day} 估值证据相同，沿用快照 v{record.version}')
@@ -328,7 +334,7 @@ def has_relevant_revision(session, saved, sessions, revision_id, cursor):
     revision = DataRevision
     review = select(revision).where(revision.id <= revision_id, revision.business_date <= day,
         revision.business_date >= date(day.year - 4, 12, 31),
-        revision.source.in_(('stock_quotes', 'stock_factors', *STATEMENT_FIELDS)))
+        revision.source.in_(('stock_quotes', 'stock_factors', PROFIT_SOURCE, *STATEMENT_FIELDS)))
     if cursor is not None:
         review = review.where(revision.id > cursor.revision_id)
     else:
@@ -353,6 +359,10 @@ def has_relevant_revision(session, saved, sessions, revision_id, cursor):
             if period not in repair_days or row.subject not in repair_codes:
                 continue
             fields = ('close', 'amount') if source == 'stock_quotes' else ('factor',)
+        elif source == PROFIT_SOURCE:
+            if period not in reports or not published_profit_by(after, day.isoformat()):
+                continue
+            fields = ('profit_dedt', 'announced_on')
         else:
             possible_report = (period >= report and period >= day - timedelta(days=210)
                                and (period.month, period.day) in QUARTER_ENDS)
@@ -366,7 +376,7 @@ def has_relevant_revision(session, saved, sessions, revision_id, cursor):
     return False
 
 
-def refresh_revised_snapshots(session, sessions, revision_id):
+def refresh_revised_snapshots(session, sessions, revision_id, profit_frames):
     # Keep the usual scheduled run bounded even if several archived dates were corrected together.
     for offset in range(1, min(RECOVERY_SESSIONS, len(sessions)) + 1):
         day = sessions[-offset]
@@ -382,7 +392,7 @@ def refresh_revised_snapshots(session, sessions, revision_id):
             session.commit()
             continue
         try:
-            result = save_snapshot(session, window, revision_id=revision_id)
+            result = save_snapshot(session, window, revision_id=revision_id, profit_frames=profit_frames)
         except (ValueError, RuntimeError) as error:
             session.rollback()
             record_progress(deferred=1, message=f'{day} 修订重算待重试：{error}', unit='交易日')
@@ -407,6 +417,7 @@ def generate_value_snapshot(session, *, refresh=False, catch_up=False):
         raise ValueError('最近交易日的官方日历或收盘行情尚未齐备')
     day = sessions[-1]
     revision_id = latest_source_revision(session)
+    profit_frames = {}
     saved = None if refresh else snapshot_record(session, day)
     result = json.loads(saved.payload_json) if saved else None
     if catch_up:
@@ -414,7 +425,8 @@ def generate_value_snapshot(session, *, refresh=False, catch_up=False):
             if missing == day:
                 continue
             try:
-                save_snapshot(session, sessions[:sessions.index(missing) + 1], recovered=True, revision_id=revision_id)
+                save_snapshot(session, sessions[:sessions.index(missing) + 1], recovered=True, revision_id=revision_id,
+                              profit_frames=profit_frames)
             except ValueError as error:
                 session.rollback()
                 record_progress(deferred=1, message=f'{missing} 缺口待补齐：{error}', unit='交易日')
@@ -423,8 +435,8 @@ def generate_value_snapshot(session, *, refresh=False, catch_up=False):
     else:
         recovered = bool(catch_up and day < utc_now().astimezone(SH).date()
                          and session.get(StrategyValueSnapshot, day) is None)
-        result = save_snapshot(session, sessions, recovered=recovered, revision_id=revision_id)
-    revised = refresh_revised_snapshots(session, sessions, revision_id) if catch_up else None
+        result = save_snapshot(session, sessions, recovered=recovered, revision_id=revision_id, profit_frames=profit_frames)
+    revised = refresh_revised_snapshots(session, sessions, latest_source_revision(session), profit_frames) if catch_up else None
     return revised if revised is not None else result
 
 

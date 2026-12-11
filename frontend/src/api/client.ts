@@ -1930,6 +1930,7 @@ export interface MinuteCapability {
   sampling_interval_seconds?:number;reserved_last_hour?:number;next_request_at?:string|null;allowed:boolean
   daily_limit?:number|null; reserved_today?:number; remaining_today?:number|null; planned_times?:string[]
   observed_daily_limit?:number|null; provider_daily_exhausted?:boolean
+  calendar_pending?:boolean
   last_success?:{checked_at:string;bar_time:string;fresh:number;period_minutes:number}|null
   last_error?:string;message:string
 }

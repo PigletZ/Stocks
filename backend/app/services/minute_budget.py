@@ -48,11 +48,12 @@ def budget_lock(store):
 
 
 class MinuteBudget:
-    def __init__(self, store=None, now=None):
+    def __init__(self, store=None, now=None, calendar=None):
         self.store, self.now = store or RuntimeStore(), (now or utc_now()).astimezone(timezone.utc)
         preferences = get_preferences(self.store)
         self.configured = preferences.minute_hourly_limit
         self.configured_daily = preferences.minute_daily_limit or None
+        self.calendar = calendar
 
     @property
     def day(self):
@@ -143,15 +144,20 @@ class MinuteBudget:
         if batches>limit or (daily is not None and batches > daily):
             next_at=max(next_at,self.now+timedelta(hours=1));blocked='scope'
         bar_end = None
+        calendar_pending = False
         slots = period_slots(batches, limit, daily) if not continuous else ()
-        if scheduled and batches and not continuous and slots:
-            previous_end = stamp(state['last_period_end']) if state.get('last_period_end') else None
-            bar_end, planned = next_slot(next_at, slots, previous_end)
-            if planned > next_at and not blocked:
-                blocked = 'window'
-            next_at = planned
-        elif scheduled and batches and not continuous:
-            next_at=max(next_at,self.now+timedelta(hours=1));blocked='scope'
+        if scheduled and batches:
+            if blocked == 'scope' or (not continuous and not slots):
+                next_at, blocked = None, 'scope'
+            else:
+                from .etf_service import EtfService
+                calendar = self.calendar or EtfService().cached_trade_dates
+                previous_end = stamp(state['last_period_end']) if not continuous and state.get('last_period_end') else None
+                bar_end, planned = next_slot(next_at, slots, previous_end, calendar, continuous=continuous)
+                calendar_pending = planned is None
+                if not blocked and (planned is None or planned > next_at):
+                    blocked = 'calendar' if calendar_pending else 'window'
+                next_at = planned
         reason = ('当前池内无待监测股票。' if not batches else
             f'本轮最多 {batches} 次请求；当前按 {limit} 次/小时控制。'+
             ('可逐分钟积累连续样本。' if continuous else '按计划读取已收完的 30 分钟行情，比较区间开盘与收盘。'))
@@ -166,8 +172,9 @@ class MinuteBudget:
             'reserved_today':today_calls,'remaining_today':daily_left,
             'period_minutes':1 if continuous else 30, 'period_end':bar_end.isoformat() if bar_end else None,
             'planned_times':[slot.strftime('%H:%M') for slot in slots],'last_success':state.get('last_success'),
-            'next_request_at':next_at.isoformat() if next_at>self.now else None,
-            'blocked':blocked,'allowed':batches>0 and next_at<=self.now and batches<=limit
+            'next_request_at':next_at.isoformat() if next_at is not None and next_at>self.now else None,
+            'calendar_pending':calendar_pending,
+            'blocked':blocked,'allowed':batches>0 and next_at is not None and next_at<=self.now and batches<=limit
             and (not scheduled or continuous or bar_end is not None),
             'last_error':state.get('last_error',''),'last_error_at':state.get('last_error_at'), 'message':reason}
 

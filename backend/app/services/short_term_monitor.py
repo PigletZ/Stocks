@@ -100,14 +100,14 @@ def scan_intraday(session, client=None, etf=None, store=None, now=None):
         report={**base,'status':'skipped' if not selected else 'unknown',
                 'message':'当前没有待监测股票。' if not selected else '监测股票缺少本地证券身份，未调用分钟接口。'}
         store.write('short-term-intraday',report);return report
-    budget=MinuteBudget(store,now)
+    budget=MinuteBudget(store,now,etf.cached_trade_dates)
     try:decision=budget.reserve(len(batches),scheduled=True)
     except MinuteBudgetError as error:
         report={**base,'status':'unknown','message':str(error),'errors':[str(error)]}
         store.write('short-term-intraday',report);return report
     if not decision['allowed']:
         blocked_round(session, now, decision, len(selected))
-        scheduled_wait = decision['blocked'] in ('window','spacing')
+        scheduled_wait = decision['blocked'] in ('window','spacing','calendar')
         report={**base,'status':'waiting' if scheduled_wait else 'limited','quota':decision,
                 'period_minutes':decision['period_minutes'],'message':'本轮未调用上游。'+decision['message']}
         store.write('short-term-intraday',report);return report

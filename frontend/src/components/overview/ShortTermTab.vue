@@ -12,6 +12,7 @@
         </p>
         <p v-if="status.capability.planned_times?.length">周期收盘点 {{ status.capability.planned_times.join('、') }}，收完后一分钟采样。</p>
         <p v-if="status.capability.next_request_at && status.settings.enabled">下次计划取数 {{ time(status.capability.next_request_at) }}</p>
+        <p v-else-if="status.capability.calendar_pending && status.settings.enabled">下次取数待交易日历确认。</p>
         <p v-if="status.capability.last_success" class="last-success">上次成功取数 {{ time(status.capability.last_success.checked_at) }}
           · 行情截至 {{ time(status.capability.last_success.bar_time) }} · {{ status.capability.last_success.fresh }} 只
           · {{ status.capability.last_success.period_minutes }} 分钟

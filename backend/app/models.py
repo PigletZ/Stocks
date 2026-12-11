@@ -295,6 +295,13 @@ class StrategyValueRevisionCheck(SQLModel, table=True):
     revision_id: int
 
 
+class StrategyValueProfitInputs(SQLModel, table=True):
+    __tablename__ = 'strategy_value_profit_inputs'
+
+    report_period: date = Field(primary_key=True)
+    payload_json: str
+
+
 class StrategyShortSnapshot(SQLModel, table=True):
     """First complete post-close ranking published for a confirmed trading day."""
     __tablename__ = 'strategy_short_snapshot'

@@ -13,6 +13,7 @@ from .financial_fields import FIELD_MAPS
 SH = timezone(timedelta(hours=8))
 SOURCES = {'stock_quotes':'股票日线', 'stock_factors':'股票复权因子', 'etf_quotes':'ETF 日线',
     'financial_income':'利润表', 'financial_balance':'资产负债表', 'financial_cashflow':'现金流量表',
+    'financial_adjusted_profit':'扣非净利润',
     'market':'市场统计', 'index':'主要指数', 'stock_daily_bars':'股票未复权日线',
     'strategy_limits':'股票涨跌停价'}
 LABELS = {'close':'收盘价（元）','change_pct':'涨跌幅（%）','pct_chg':'涨跌幅（%）',
@@ -20,7 +21,8 @@ LABELS = {'close':'收盘价（元）','change_pct':'涨跌幅（%）','pct_chg'
     'total_revenue':'营业总收入（元）','revenue':'营业收入（元）','n_income_attr_p':'归母净利润（元）',
     'n_cashflow_act':'经营现金流净额（元）','f_ann_date':'实际公告日','report_type':'报表类型',
     'total_assets':'总资产（元）','total_liab':'总负债（元）','oper_cost':'营业成本（元）',
-    'cached_f_ann_date':'已入库实际公告日','up':'上涨家数','down':'下跌家数','flat':'平盘家数','total_turnover':'市场成交额（元）',
+    'cached_f_ann_date':'已入库实际公告日','profit_dedt':'扣非净利润（元）','announced_on':'公告日',
+    'up':'上涨家数','down':'下跌家数','flat':'平盘家数','total_turnover':'市场成交额（元）',
     'upper_price':'涨停价（元）','lower_price':'跌停价（元）'}
 
 
@@ -132,7 +134,8 @@ def detail(session, row, as_of):
         'events':[{'id':r.id,'date':str(r.business_date),'title':r.title,'mode':r.mode} for r in events[:20]],
         'truncated':len(observations)>20 or len(events)>20,
         'note':'列出该股有效期内的关注及该数据日触发，属于可能相关的记录，不表示结论已被推翻；其他区间引用仍需核对。原始触发和人工验证均未修改。'}
-    result['impact'] = ('财报指标、累计与单季拆分、同比及标签可能变化，需核对当前报表版本。' if row.source.startswith('financial') else
+    result['impact'] = ('价值快照的盈利基准和正常化估值可能变化，可核对当日版本。' if row.source == 'financial_adjusted_profit' else
+        '财报指标、累计与单季拆分、同比及标签可能变化，需核对当前报表版本。' if row.source.startswith('financial') else
         'ETF 区间表现及方向汇总可能变化；宽基资金批次为独立快照，需另行核对。' if row.source=='etf_quotes' else
         '区间价格比较、自动条件核对或市场背景可能变化，建议重新核对相关依据。')
     return result
