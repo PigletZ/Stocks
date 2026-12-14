@@ -1,6 +1,18 @@
 <template>
   <section class="analysis">
     <header><h2>我的交易分析</h2><button :disabled="loading" @click="load">重新计算</button></header>
+    <section v-if="report?.audits?.length">
+      <h3>Kimi 复核跟踪 · 最近 20 次</h3>
+      <p>复核当日收盘至第 5 个交易日的复权涨跌。非交易日从下一交易日收盘起算。价格变化仅供复查，不能单独证明判断对错。</p>
+      <details v-for="a in report.audits" :key="a.id">
+        <summary>{{ a.name || a.code }} · {{ time(a.created_at) }} · {{ a.after==null ? '等待完整行情' : fmt(a.after) }}</summary>
+        <p>复核时填写的理由 · {{ a.reason }}</p>
+        <p>{{ a.model }} · {{ a.base || '待定' }} → {{ a.target || '待定' }}</p>
+        <div v-for="(label,k) in auditLabels" :key="k">
+          <p v-for="(point,i) in a.result[k]" :key="i">{{ label }} · {{ point.text }}</p>
+        </div>
+      </details>
+    </section>
     <p v-if="loading">正在核对逐笔成交与收盘行情…</p>
     <p v-else-if="error" role="alert">{{ error }}</p>
     <p v-else-if="!report?.items.length">暂无成交记录。请先在交易台账导入历史成交或手工录入。</p>
@@ -41,12 +53,23 @@
       <section>
         <h3>哪类买入，后续表现更好？</h3>
         <p>买入后第 5 个交易日收盘相对成交价的涨跌，不扣费用。追高暂按买价较前收盘复权上涨至少 5% 分组。策略仅用买入前已发布的上一交易日首次正式榜，两套榜单分别比较。</p>
-        <div class="scroll"><table>
-          <thead><tr><th>买入分组</th><th>有效 / 总笔数</th><th>上涨占比</th><th>平均涨跌</th><th>样本</th></tr></thead>
-          <tbody><tr v-for="g in report.groups.filter(g=>g.flag != null || g.total)" :key="g.key + String(g.flag)">
+        <p>另列已全部卖出的买入批次，按先进先出分摊两端费用，统计净胜率和等权平均净收益。待补费用的批次暂不纳入，预估费用按预估值计算。</p>
+        <p class="warning" v-if="!report.groups.some(g=>g.count>=10)">每组有效样本均不足 10 笔，暂不判断哪类行为表现更好。</p>
+        <details><summary>行为分组与回撤口径</summary>
+          <p>早盘指北京时间 10 点前。补仓按买价低于该股原有含费成本识别。重仓按成交后股数 × 买价占买入时已保存的上一交易日完整快照总资产至少 40% 估算。弱市按前一交易日上涨家数占涨跌家数不足 40% 识别。</p>
+          <p>亏损后买入只看当天最近一笔已卖出的净盈亏，不能据此判断情绪。最大回撤按买入价和截至第 5 个交易日的收盘价逐日计算，取组内最大值。分组可以重叠。</p>
+        </details>
+        <div class="scroll"><table class="groups">
+          <thead><tr><th>买入分组</th><th>有效 / 总笔数</th><th>上涨占比</th><th>平均涨跌</th><th>最大回撤</th><th>已结批次 · 净胜率 · 平均净收益</th><th>样本</th></tr></thead>
+          <tbody><tr v-for="g in report.groups.filter(g=>g.total)" :key="g.key + String(g.flag)">
             <td>{{ labels[g.key] }} · {{ groupName(g.key, g.flag) }}</td>
-            <td>{{ g.count }} / {{ g.total }}</td><td>{{ g.count ? fmt(100*g.positive/g.count) : '—' }}</td>
-            <td :class="tone(g.mean)">{{ fmt(g.mean) }}</td>
+            <td data-label="有效 / 总数">{{ g.count }} / {{ g.total }}</td><td data-label="上涨占比">{{ g.count ? fmt(100*g.positive/g.count) : '—' }}</td>
+            <td data-label="平均涨跌" :class="tone(g.mean)">{{ fmt(g.mean) }}</td>
+            <td data-label="最大回撤">{{ fmt(g.max_drawdown) }}</td>
+            <td class="net" data-label="已结批次 · 净胜率 · 平均净收益">
+              <template v-if="g.net?.count">{{ g.net.count }} 笔 · {{ fmt(g.net.positive * 100/g.net.count) }} · {{ fmt(g.net.mean) }} <small v-if="g.net.count<10">样本少</small></template>
+              <template v-else>暂无可核对的已结批次</template>
+            </td>
             <td><button v-if="g.total" @click="filter = g; details?.scrollIntoView({block:'start'})">看明细</button><span v-if="g.count < 10"> 样本少</span></td>
           </tr></tbody>
         </table></div>
@@ -58,12 +81,18 @@
         <p>未到观察日、缺少交易日历、报价、复权因子或归档时显示 —。卖出明细的持有天数按匹配股数加权。</p>
         <div class="scroll"><table>
           <thead><tr><th>成交</th><th>价格 × 股数</th><th>相对昨收</th><th>前日短线 / 价值</th>
+            <th>买入环境与行为</th><th>5 日最大浮盈 / 浮亏</th><th>已结批次净收益</th>
             <th v-for="n in [1,3,5,10]" :key="n">+{{ n }} 日</th><th>持有</th><th>盈亏</th><th>回吐</th></tr></thead>
           <tbody><tr v-for="r in visible" :key="r.id">
             <td>{{ r.name || r.code }} · {{ r.direction==='buy'?'买入':'卖出' }}<small>{{ time(r.traded_at) }}</small></td>
             <td>{{ r.price }} × {{ r.quantity }}</td>
             <td>{{ fmt(r.entry_move) }}</td>
             <td>{{ status(r.short) }} / {{ status(r.value) }}<small v-if="r.direction==='buy'">{{ r.signal_day }}</small></td>
+            <td v-if="r.direction==='buy'">
+              {{ tags(r) }}<small>前日上涨占比 {{ fmt(r.breadth) }} · 估算仓位 {{ fmt(r.weight) }}</small>
+              <small v-if="r.repair">{{ repairs[r.repair] || '价值修复待核实' }}</small>
+            </td><td v-else>—</td>
+            <td>{{ fmt(r.peak) }} / {{ fmt(r.trough) }}</td><td>{{ fmt(r.net_return) }}</td>
             <td v-for="(change,i) in r.after" :key="i" :class="tone(change)">{{ fmt(change) }}</td>
             <td>{{ fmt(r.days,' 天') }}</td><td :class="tone(r.pnl)">{{ fmt(r.pnl,' 元') }}</td>
             <td>{{ fmt(r.giveback,' 个百分点') }}</td>
@@ -80,7 +109,12 @@ import { createLatestLoader } from '../utils/latestLoader'
 const props = defineProps<{journalVersion:number}>()
 type Group = TradeAnalysis['groups'][number]
 const details = ref<HTMLElement>(), filter = ref<Group | null>(null)
-const labels = { entry_move:'买入位置', short:'短线', value:'价值' }
+const auditLabels={counter_evidence:'反证',supporting_evidence:'支持',uncertainties:'疑点',next_checks:'待查'}
+const labels = { entry_move:'买入位置', short:'短线', value:'价值', early:'早盘', average_down:'下跌补仓', heavy:'重仓', after_loss:'亏损后买入', weak:'弱市买入' }
+const repairs:Record<string,string>={started:'价值修复启动',confirmed:'价值修复确认',tracking:'修复跟踪中',risk:'修复依据转弱',insufficient:'资料不足'}
+function tags(r:TradeAnalysis['items'][number]){
+  return [(r.entry_move??0)>=5 && '追高', r.early && '早盘', r.average_down && '下跌补仓', r.heavy && '重仓', r.weak && '弱市', r.after_loss && '亏损后'].filter(Boolean).join(' · ') || '—'
+}
 const buckets = { short:'0–3 天', medium:'4–10 天', long:'11 天以上' }
 const report = ref<TradeAnalysis | null>(null), error = ref(''), loading = ref(false)
 const loader = createLatestLoader<TradeAnalysis>({
@@ -93,7 +127,7 @@ watch(() => props.journalVersion, load, {immediate:true})
 onUnmounted(() => loader.dispose())
 function status(v: boolean | null) { return v == null ? '—' : v ? '在榜' : '未在榜' }
 function groupName(key: Group['key'], flag: boolean | null) {
-  return flag == null ? '待核实' : key === 'entry_move' ? (flag ? '追高' : '低于 5%') : status(flag)
+  return flag == null ? '待核实' : key === 'entry_move' ? (flag ? '追高' : '低于 5%') : key==='short'||key==='value' ? status(flag) : flag ? '是' : '否'
 }
 const visible = computed(() => report.value?.items.filter(row => {
   const g = filter.value
@@ -101,13 +135,14 @@ const visible = computed(() => report.value?.items.filter(row => {
   const value = row[g.key]
   return row.direction === 'buy' && (typeof value === 'number' ? value >= 5 : value) === g.flag
 }) || [])
-function fmt(n: number | null, unit = '%') {
+function fmt(n: number | null | undefined, unit = '%') {
   return n == null ? '—' : n.toLocaleString('zh-CN',{maximumFractionDigits:2}) + unit
 }
 function tone(n: number | null) { return n ? n>0?'pos':'neg':'' }
 function time(iso: string) { return new Date(iso).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}) }
 </script>
 <style scoped>
+summary{cursor:pointer;color:#8cc5ff;font-size:13px;line-height:2.4} details{margin:6px 0;overflow-wrap:anywhere}
 .analysis { background: #111b2b; color: #dbe9fd; border: 1px solid #30435b; border-radius: 10px; padding: 18px; font-size: 13px; font-variant-numeric: tabular-nums; }
 header { display: flex; align-items: center; justify-content: space-between; }
 h2,h3 { margin: 0; font-size: 16px; }
@@ -135,6 +170,17 @@ table { border-collapse: collapse; font-size: 13px; width: 100%; text-align: rig
 th, td { padding: 9px 6px; border-bottom: 1px solid #2b3b50; }
 th { color: #a0b5ce; }
 th:first-child,td:first-child { text-align: left; }
+@media(max-width:680px){
+  .groups,.groups tbody{display:block}
+  .groups thead{display:none}
+  .groups tr{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));align-items:center;border-bottom:1px solid #31445f;padding:8px 0}
+  .groups td{border:0;text-align:left;padding:6px 1px;font-variant-numeric:tabular-nums}
+  .groups td:first-child,.groups td:last-child{grid-column:span 2}
+  .groups td:first-child{font-weight:600}
+  .groups td:last-child{grid-area:1/3/2/5;text-align:right}
+  .groups td.net{grid-column:1/-1;color:#c1dcf7}
+  .groups td::before{content:attr(data-label);display:block;color:#99afcc;font-size:11px;margin-bottom:3px}
+}
 .pos { color: #ff918a; } .neg { color: #66d7ae; } .warning { color: #ffcd89; }
 button { background: #192b44; border: 1px solid #38597d; border-radius: 6px; padding: 6px 11px; color: #aad1ff; cursor: pointer; }
 </style>

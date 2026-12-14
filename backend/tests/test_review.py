@@ -187,6 +187,8 @@ class ReviewTests(unittest.TestCase):
         self.assertIsNone(buy['value'])
         self.assertEqual(result['horizons'][2]['buy']['count'],0)
         self.assertEqual([first['pnl'], last['pnl']], [97,-103])
+        group=next(g for g in result['groups'] if g['key']=='short' and g['flag'])
+        self.assertEqual(group['net'], {'count':1, 'total':1, 'mean':-0.3, 'positive':0})
         self.assertEqual(result['max_drawdown'],103)
         self.assertEqual(result['max_giveback'],30)
         self.assertEqual(result['holding_groups'][0]['pnl'],-6)
@@ -194,6 +196,84 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(missing['items'][0]['after'],[None]*4)
         self.assertEqual(missing['wins'],1)
         self.assertIsNone(missing['max_giveback'])
+
+    def test_unrounded_inventory_and_broker_gap_are_distinct(self):
+        from app.services.trade_fees import valuation
+        code = '000001'
+        self.session.add(Stock(code=code, name='样本甲', exchange='SZ'))
+        self.session.add(StockDailyQuote(stock_code=code, trade_date=self.day, close=10))
+        service = JournalService()
+        service.create_trade(code, 'buy', 10.01, 300, 5, datetime(2026,1,5,3), None, self.session)
+        pos = service.get_positions(self.session)[0]
+        self.assertEqual((pos['cost_price'], pos['unrealized_pnl']), (10.027, -8))
+        self.assertEqual(valuation(service.get_position_map(self.session)[code], 10)['unrealized_pnl'], -8)
+        body = HoldingSnapshotIn(date=self.day, complete=True, account={'total_assets':4000,'market_value':3000},
+            items=[dict(code=code, quantity=300, quantity_source='confirmed', quote_price=10,
+                        market_value=3000, cost_price=10.027, broker_pnl=-8.03)])
+        row = create_holding_snapshot(body, self.session)['items'][0]
+        self.assertEqual((row['cost_gap'],row['market_gap'],row['pnl_gap'],row['possible_fee_gap']), (0,0,-.03,.03))
+        self.assertEqual(row['scenarios'][0], {'shock':-10,'pnl':-300,'impact':-7.5})
+        service.create_trade(code,'sell',11,100,5,datetime(2026,1,6,3),None,self.session)
+        row = create_holding_snapshot(body, self.session)['items'][0]
+        self.assertEqual(row['market_gap'], 1000)
+        self.assertNotIn('possible_fee_gap', row)
+        self.assertNotIn('pnl_gap', row)
+
+    def test_fee_states_survive_notes_and_do_not_reprice_history(self):
+        from app.services.trade_fees import estimate, Rates
+        from app.models import TradeFeeRecord
+        rates = Rates()
+        self.assertEqual(estimate(10, 1001, 'buy', rates)['commission'],5.01)
+        self.assertEqual(estimate(10, 300, 'sell', rates)['total'],6.53)
+        journal = JournalService()
+        with patch('app.services.trade_fees.profile', return_value=rates):
+            trade = journal.create_trade('000001','buy',10,300,5.03,datetime(2026,1,5),None,self.session,'estimated')
+        self.assertEqual(journal.get_stats(self.session)['estimated_fees'],1)
+        with patch('app.services.trade_fees.profile', return_value=Rates(minimum=6)):
+            kept = journal.update_trade(trade['id'],self.session,note='理由')
+            self.assertEqual(kept['fee_details']['total'],5.03)
+            with self.assertRaises(ValueError):
+                journal.update_trade(trade['id'],self.session,fee_mode='estimated',fee=5.03)
+            self.session.rollback()
+        journal.update_trade(trade['id'],self.session,fee_mode='pending',fee=0)
+        journal.update_trade(trade['id'],self.session,note='新理由')
+        self.assertEqual(journal.get_stats(self.session)['pending_fees'],1)
+        fixed = journal.update_trade(trade['id'],self.session,fee_mode='confirmed',fee=0)
+        self.assertEqual((fixed['note'],fixed['fee_mode']),('新理由','confirmed'))
+        journal.delete_trade(trade['id'], self.session)
+        self.assertEqual(self.session.exec(select(TradeFeeRecord)).all(), [])
+
+    def test_behaviour_uses_only_prior_evidence_and_complete_windows(self):
+        from app.services.trade_behaviour import repeat_patterns
+        from app.models import HoldingAuditHistory, HoldingSnapshotContext
+        days = [date(2026,1,d) for d in [5,6,7,8,9,12,13,14]]
+        self.session.add(MarketDailyStat(stat_date=days[0],up=20,down=80))
+        self.session.add(HoldingAuditHistory(code='000001', created_at=datetime(2026,1,6,8),reason='当时理由',
+            report_json=json.dumps({'model':'test','result':{},'labels':{}})))
+        self.session.add(StrategyValueSnapshot(trade_date=days[0],generated_at=datetime(2026,1,5,12),
+            payload_json=json.dumps({'items':[], 'repair':{'ready':True,'items':[{'code':'000001','status':'started'}]}})))
+        for i, d in enumerate(days):
+            self.session.add(StockDailyQuote(stock_code='000001',trade_date=d,close=[10,11,12,9,9,10,11,14][i]))
+            self.session.add(StockAdjustmentFactor(stock_code='000001',trade_date=d,factor='1'))
+        snap = HoldingReconciliationSnapshot(snapshot_date=days[0],rows_json='[]',fingerprint='test',
+                                              created_at=datetime(2026,1,5,10))
+        self.session.add(snap)
+        self.session.flush()
+        self.session.add(HoldingSnapshotContext(snapshot_id=snap.id,complete=True,total_assets=4000))
+        for day,hour,side,price,qty in [(5,5,'buy',12,200),(6,1,'sell',10,100),(6,2,'buy',10,100)]:
+            self.session.add(TradeJournal(stock_code='000001',direction=side,price=price,quantity=qty,
+                                          traded_at=datetime(2026,1,day,hour)))
+        self.session.commit()
+        now = datetime(2026,1,16,12,tzinfo=timezone.utc)
+        result = analyze(self.session,now,lambda a,b: (days,now))
+        item = result['items'][0]
+        self.assertEqual(item['repair'],'started')
+        self.assertEqual([item[k] for k in ('weight','peak','trough','drawdown')],[50,20,-10,25])
+        self.assertTrue(all(item[k] for k in ('after_loss','average_down','heavy','weak')))
+        self.assertFalse(item['early'])
+        self.assertEqual(result['audits'][0]['after'],0)
+        self.assertEqual(repeat_patterns(result),[])
+        self.assertIsNone(analyze(self.session,now,lambda a,b: None)['items'][0]['peak'])
 
     def test_incomplete_today_cannot_report_zero_continuation(self):
         self.stat(self.prev,1);self.stat(self.day,1);self.limit(self.prev,'000001')

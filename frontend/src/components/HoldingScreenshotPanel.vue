@@ -49,7 +49,7 @@
         <small>净转入手填，转出填负数。未填的金额将保留为空。请核对盈亏正负号和小数点。</small>
         <label v-if="accountPrefilled" class="opt"><input v-model="accountChecked" type="checkbox" required /> 已核对识别的账户金额</label>
       </fieldset>
-      <p>核对股票代码和股数。市值 ÷ 现价可推算股数。两次识别不一致的价格会留空。零市值行默认跳过，如需确认已清仓，请填 0 股并勾选。</p>
+      <p>核对股票代码和股数。市值 ÷ 现价可推算股数。两次识别不一致的价格会留空。请核对持仓盈亏的正负号，勿填当日盈亏。零市值行默认跳过，如需确认已清仓，请填 0 股并勾选。</p>
       <fieldset v-for="(row, index) in draft" :key="row.id" :disabled="busy" class="draft-row">
         <legend>{{ label(row) || `第 ${index + 1} 行` }}</legend>
         <div class="row-fields">
@@ -57,6 +57,7 @@
           <label>市值（元） <input v-model="row.market" inputmode="decimal" @input="updateEstimate(row)" /></label>
           <label>成本（元） <input v-model="row.cost" inputmode="decimal" /></label>
           <label>现价（元） <input v-model="row.quote" inputmode="decimal" @input="updateEstimate(row)" /></label>
+          <label>持仓盈亏（含正负号）<input v-model="row.pnl" inputmode="text" placeholder="可留空" /></label>
           <label>股数 <input v-model="row.quantity" inputmode="numeric" @input="row.source = 'confirmed'" /></label>
         </div>
         <div class="actions row-actions">
@@ -136,6 +137,7 @@ interface DraftRow {
   code: string
   market: string
   quote: string
+  pnl: string
   cost: string
   quantity: string
   source: HoldingSnapshotEntry['quantity_source']
@@ -272,7 +274,7 @@ function toggleAccount() { discard(); readAccount.value = !readAccount.value }
 
 function addRow() {
   editing.value = true
-  draft.value.push({ id: ++sequence, name: '', code: '', market: '', quote: '', cost: '', quantity: '', source: 'confirmed', include: true })
+  draft.value.push({ id: ++sequence, name: '', code: '', market: '', quote: '', cost: '', pnl:'', quantity: '', source: 'confirmed', include: true })
 }
 
 async function recognize() {
@@ -306,7 +308,7 @@ async function recognize() {
     }
     accountPrefilled.value = Object.keys(account).length > 0
     draft.value = rows.map(row => ({ id: ++sequence, name: row.name, code: row.code,
-      market: String(row.marketValue ?? ''), cost: String(row.costPrice ?? ''), quote: String(row.quotePrice ?? ''),
+      pnl:String(row.brokerPnl ?? ''), market: String(row.marketValue ?? ''), cost: String(row.costPrice ?? ''), quote: String(row.quotePrice ?? ''),
       quantity: String(row.quantity ?? ''), source: row.quantity === null ? 'confirmed' : 'estimated', include: row.marketValue !== 0 }))
     notice.value = `已预填 ${rows.length} 行持仓。` + (readAccount.value
       ? `账户金额识别 ${Object.keys(account).length}/4 项，未识别项请手填。` : '') + '请核对后保存。'
@@ -359,18 +361,20 @@ async function save() {
   const items: HoldingSnapshotEntry[] = []
   for (const row of draft.value.filter(row => row.include)) {
     const quantity = parseAmount(row.quantity)
+    const broker_pnl = parseAmount(row.pnl,true)
     const market_value = parseAmount(row.market), cost_price = parseAmount(row.cost), quote_price = parseAmount(row.quote)
     if (mismatch(row)) {
       error.value = `${label(row)}的股数和市值不一致，请核对原图，或清空不确定的金额。`
       return
     }
     if (!/^[0-9]{6}$/.test(row.code) || quantity === null || !Number.isSafeInteger(quantity) || quantity > 2_000_000_000
+        || (row.pnl.trim() && broker_pnl === null)
         || (row.market.trim() && market_value === null) || (row.cost.trim() && cost_price === null)
         || (row.quote.trim() && (quote_price === null || quote_price <= 0))) {
       error.value = `请核对${label(row) || '待保存行'}的股票代码、股数及金额。`
       return
     }
-    items.push({ code: row.code, quantity, quantity_source: row.source, market_value, cost_price, quote_price })
+    items.push({ code: row.code, quantity, quantity_source: row.source, market_value, cost_price, quote_price, broker_pnl })
   }
   if (!canSubmit.value || !snapshotDate.value) return
   saving.value = true

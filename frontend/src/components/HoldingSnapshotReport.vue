@@ -49,26 +49,36 @@
     <div v-if="snapshot.items.length" class="scroll">
       <table aria-label="券商与台账股数对比">
         <thead><tr><th>股票</th><th>持仓变化</th><th>券商股数</th><th>台账股数</th>
-          <th>股数差</th><th>资产占比</th><th>券商成本</th><th>截图现价</th></tr></thead>
+          <th>股数差</th><th>资产占比</th><th>成本 · 券商 / 台账</th><th>截图现价</th><th>市值差</th><th>盈亏 · 券商 / 台账</th><th>待核对</th></tr></thead>
         <tbody><tr v-for="item in onlyIssues && differences.length ? differences : snapshot.items" :key="item.code">
           <th scope="row">{{ item.name }}<small>{{ item.code }}</small>
-            <button v-if="item.quantity != null && item.difference !== 0" type="button"
+            <button v-if="needsCheck(item)" type="button"
               @click="$emit('correct', item.code, snapshot.date, item.difference)">查账 / 补录</button>
           </th>
-          <td>{{ change(item) }}<small v-if="item.previous_quantity != null">前次 {{ shares(item.previous_quantity) }} 股</small></td>
-          <td>{{ item.quantity === null ? '未覆盖' : shares(item.quantity) }}
+          <td data-label="持仓变化">{{ change(item) }}<small v-if="item.previous_quantity != null">前次 {{ shares(item.previous_quantity) }} 股</small></td>
+          <td data-label="券商股数">{{ item.quantity === null ? '未覆盖' : shares(item.quantity) }}
             <small v-if="item.quantity_source === 'estimated'">推算</small>
             <small v-else-if="item.quantity_source == null && item.quantity === 0">全仓未列</small>
           </td>
-          <td>{{ shares(item.ledger_quantity) }}</td>
-          <td :class="{ warning: item.quantity != null && item.difference !== 0 }">{{ difference(item) }}</td>
-          <td>{{ percent(item.weight_pct) }}</td>
-          <td>{{ item.cost_price ?? '—' }}</td><td>{{ item.quote_price ?? '—' }}</td>
+          <td data-label="台账股数">{{ shares(item.ledger_quantity) }}</td>
+          <td data-label="股数差" :class="{ warning: item.quantity != null && item.difference !== 0 }">{{ difference(item) }}</td>
+          <td data-label="资产占比">{{ percent(item.weight_pct) }}</td>
+          <td data-label="券商 / 台账成本">{{ item.cost_price ?? '—' }} / {{ item.ledger_cost ?? '—' }}<small v-if="item.cost_gap">差 {{ item.cost_gap.toFixed(3) }} 元</small></td>
+          <td data-label="截图现价">{{ item.quote_price ?? '—' }}</td>
+          <td data-label="市值差（元）">{{ amount(item.market_gap) }}</td>
+          <td data-label="券商 / 台账盈亏">{{ amount(item.broker_pnl) }} / {{ amount(item.ledger_pnl) }}<small v-if="item.pnl_gap!=null">差 {{ amount(item.pnl_gap) }} 元</small></td>
+          <td data-label="待核对"><span v-if="item.difference">核对漏记或重复成交</span>
+            <small class="warning" v-for="issue in item.issues" :key="issue">{{ issue }}</small>
+            <small v-if="item.possible_fee_gap">可能的费用差 {{ amount(item.possible_fee_gap) }} 元</small>
+            <span v-if="!needsCheck(item)">—</span>
+          </td>
         </tr></tbody>
       </table>
     </div>
     <p v-else>已确认空仓，台账无剩余持仓。</p>
-    <p>股数差按券商减台账计算。台账按截图日期回算已录入成交。部分截图缺行标为未覆盖，持仓变化不写入成交。</p>
+    <p>差额按券商减台账计算，市值与盈亏统一按截图价。仅股数相符且没有卖出时推算可能的费用差。分红、成本口径和盘中成交也会影响结果，缺数据留空。</p>
+    <HoldingScenarios v-for="item in held" :key="item.code" :name="item.name" :items="item.scenarios" />
+    <p>台账按截图日期回算已录入成交。部分截图缺行标为未覆盖，持仓变化不写入成交。</p>
     <template v-if="held.length">
       <header><h4>当日策略对照</h4><small>按截图日期分别查榜</small></header>
       <div class="comparisons">
@@ -103,9 +113,12 @@ type Row = HoldingSnapshot['items'][number]
 const repairLabel: Record<string, string> = {
   started: '估值修复启动', confirmed: '估值修复确认', risk: '修复依据转弱', tracking: '修复跟踪中', insufficient: '修复资料不足',
 }
+import HoldingScenarios from './HoldingScenarios.vue'
+const amount=(n?:number|null)=>n==null?'—':n.toFixed(2)
+const needsCheck=(row:Row)=>row.quantity!==null && (row.difference!==0 || !!row.issues?.length)
 const onlyIssues = ref(false)
 const held = computed(() => props.snapshot.items.filter(item => item.quantity && item.quantity > 0))
-const differences = computed(() => props.snapshot.items.filter(item => item.quantity !== null && item.difference !== 0))
+const differences = computed(() => props.snapshot.items.filter(needsCheck))
 function position(account: HoldingAccount) {
   return account.total_assets && account.market_value != null ? account.market_value / account.total_assets * 100 : undefined
 }
@@ -139,7 +152,7 @@ const alerts = computed(() => {
       messages.push(row.name + ' 占总资产 ' + percent(row.weight_pct) + '，达到单股 50% 提醒线。')
     }
   }
-  if (differences.value.length) messages.push('有 ' + differences.value.length + ' 只股票的台账股数需核对。')
+  if (differences.value.length) messages.push('有 ' + differences.value.length + ' 只股票的股数、费用或盈亏需核对。')
   return messages
 })
 
@@ -212,6 +225,14 @@ a:hover { text-decoration: underline; }
 .trend svg { height: 90px; }
 select, button { font: inherit; background: #17263a; color: #e6eefb; border: 1px solid #496383; border-radius: 5px; padding: 5px; cursor: pointer; }
 @media (max-width: 680px) {
+  table, tbody { display:block; width:100%; min-width:0; }
+  thead { display:none; }
+  tr { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); background:#142338; border-radius:10px; overflow:hidden; margin-top:10px; }
+  th:first-child { grid-column:1/-1; position:static; display:flex; gap:10px; align-items:center; background:#1a3050; }
+  th button { margin-left:auto; }
+  td { padding:9px 12px; text-align:left; white-space:normal; overflow-wrap:anywhere; font-size:13px; }
+  td::before { content:attr(data-label); display:block; color:#97afcb; font-size:12px; margin-bottom:5px; }
+  td:nth-last-child(-n+2) { grid-column:1/-1; }
   .metrics, article { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   article strong { grid-column: 1 / -1; }
   .metrics div { padding: 9px; }

@@ -12,7 +12,8 @@
     </div>
 
     <!-- 统计卡 -->
-    <p v-if="statsReady && stats.pending_fees" class="check">有 {{ stats.pending_fees }} 笔截图成交费用待补，盈亏和费用暂按 0 元手续费计算。请在交易台账中修改对应记录。</p>
+    <p v-if="statsReady && stats.estimated_fees" class="check">有 {{ stats.estimated_fees }} 笔费用为预估，盈亏暂按估算值计算。可在修改交易时用交割单核对。</p>
+    <p v-if="statsReady && stats.pending_fees" class="check">有 {{ stats.pending_fees }} 笔成交费用待补，盈亏和费用暂按 0 元手续费计算。请在交易台账中修改对应记录。</p>
     <p v-if="stats.incomplete_sell_count" class="error-message">有 {{ stats.incomplete_sell_count }} 笔卖出缺少买入成本，相关盈亏留空，不计入胜率。请先补齐记录。</p>
     <p v-if="noteError" class="error-message" role="alert">{{ noteError }}</p>
     <div class="stats-row">
@@ -95,7 +96,7 @@
     <!-- 交易台账 -->
     <div v-show="tab === 'trades'">
       <HoldingScreenshotPanel ref="snapshots" :journal-version="journalVersion" @correct="correctTrade" />
-      <TradeScreenshotPanel @imported="afterImport" />
+      <TradeScreenshotPanel :rates="rates" @imported="afterImport" />
       <div ref="editor" class="panel">
         <div v-if="correction" class="check">
           {{ correction }}
@@ -112,12 +113,26 @@
           </select>
           <input inputmode="decimal" aria-label="成交价格" v-model.number="form.price" type="number" step="0.001" min="0.001" placeholder="价格" required />
           <input inputmode="numeric" aria-label="成交数量（股）" v-model.number="form.quantity" type="number" step="1" min="1" placeholder="数量(股)" required />
-          <label class="fee-field"><span>费用（元）</span><input inputmode="decimal" v-model.number="form.fee" type="number" step="0.01" min="0" placeholder="费用(元)" /></label>
+          <select aria-label="费用来源" v-model="mode">
+            <option v-if="editingId" value="keep">保留原费用</option>
+            <option value="estimated" :disabled="!rates">自动预估</option>
+            <option value="confirmed">手填确认</option>
+            <option value="pending">费用待补</option>
+          </select>
+          <span v-if="mode==='estimated'" class="fee-preview">{{ estimate ? estimate.total.toFixed(2)+' 元' : '等待输入' }}</span>
+          <label v-if="mode==='confirmed'" class="fee-field"><span>费用（元）</span><input inputmode="decimal" v-model.number="form.fee" type="number" step="0.01" min="0" required placeholder="费用(元)" /></label>
           <input aria-label="北京时间" v-model="form.traded_at" type="datetime-local" step="any" required />
           <input v-model="form.note" placeholder="备注（可选）" class="note-field" />
           <button type="submit" class="btn-primary" :disabled="adding || !form.direction">{{ adding ? '提交中...' : editingId ? '保存修改' : '添加' }}</button>
           <button v-if="editingId" type="button" class="btn-link" :disabled="adding" @click="resetForm">取消修改</button>
         </form>
+        <div class="fee-hint">
+          <span v-if="mode==='estimated'">{{ estimate ? feeText(estimate) : rates ? '填写成交价和股数后预估费用' : '费率未加载，请手填或选择待补' }}</span>
+          <span v-else-if="mode==='keep'">原费用 {{ form.fee }} 元 · {{ original && feeLabels[original.fee_mode] }}</span>
+          <span v-else-if="mode==='pending'">暂计 0 元，留待核对</span>
+          <router-link to="/system?tab=settings">交易费率</router-link>
+        </div>
+        <FeeReceipt v-if="original" :key="original.id" :trade="original" @apply="applyReceipt" />
         <div v-if="formError" class="error-message">{{ formError }}</div>
       </div>
 
@@ -147,7 +162,7 @@
               <td data-label="成交价">{{ t.price }}</td>
               <td data-label="数量（股）">{{ t.quantity }}</td>
               <td data-label="金额（元）">{{ fmtMoney(t.amount) }}</td>
-              <td data-label="费用（元）">{{ t.fee }}</td>
+              <td data-label="费用（元）"><span :title="t.fee_details ? feeText(t.fee_details) : ''">{{ t.fee.toFixed(2) }} · {{ feeLabels[t.fee_mode] }}</span></td>
               <td class="note-cell">{{ t.note || '-' }}</td>
               <td><button class="btn-link" :disabled="adding" @click="edit(t)">修改</button>
                 <button class="btn-link danger" :disabled="adding" @click="onDeleteTrade(t.id)">删除</button></td>
@@ -192,6 +207,9 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { createLatestLoader } from '../utils/latestLoader'
+import FeeReceipt from '../components/FeeReceipt.vue'
+import { feeText, feeLabels, quoteFee } from '../utils/tradeFees'
+import { fetchRates, type Rates, type FeeMode } from '../api/client'
 import HoldingRiskPanel from '../components/HoldingRiskPanel.vue'
 import HoldingScreenshotPanel from '../components/HoldingScreenshotPanel.vue'
 import TradeScreenshotPanel from '../components/TradeScreenshotPanel.vue'
@@ -361,6 +379,14 @@ const tradesLoader = createLatestLoader<JournalTrade[]>({
   resolve: result => { trades.value = result },
   reject: () => { dataError.value = '交易列表刷新失败，请刷新核对；此提示不表示刚提交的交易失败。' },
 })
+const rates = ref<Rates|null>(null)
+const original = ref<JournalTrade|null>(null)
+const mode = ref<Exclude<FeeMode,'legacy'>|'keep'>('estimated')
+const estimate = computed(() => quoteFee(rates.value,form.price,form.quantity,form.direction))
+onMounted(async () => {
+  try { rates.value = await fetchRates() } catch { if (mode.value==='estimated') mode.value='pending' }
+})
+function applyReceipt(fee:number) { form.fee=fee; mode.value='confirmed' }
 const form = reactive({
   code: '',
   direction: 'buy' as 'buy' | 'sell' | '',
@@ -381,12 +407,16 @@ function beijingInput(date: Date) {
   return new Date(date.getTime() + 8 * 3600000).toISOString().slice(0, 23)
 }
 function resetForm() {
+  original.value = null
+  mode.value = 'estimated'
   editingId.value = null
   formError.value = ''
   Object.assign(form, {code: '', direction: 'buy', price: null, quantity: null, fee: 0,
     traded_at: beijingInput(new Date()).slice(0, 16), note: ''})
 }
 function edit(trade: JournalTrade) {
+  original.value = trade
+  mode.value = 'keep'
   editingId.value = trade.id
   formError.value = ''
   Object.assign(form, {code: trade.code, direction: trade.direction, price: trade.price, quantity: trade.quantity,
@@ -397,7 +427,7 @@ function correctTrade(code: string, day: string, diff: number | null) {
   if (adding.value) return
   resetForm()
   filterCode.value = code
-  const hint = diff == null ? '交易顺序异常，请核对历史成交' :
+  const hint = diff === 0 ? '股数一致，请核对成本、费用和截图盈亏口径' : diff == null ? '交易顺序异常，请核对历史成交' :
     `原股数差 ${diff > 0 ? '+' : ''}${diff} 股。请检查是否漏记${diff > 0 ? '买入或重复卖出' : '卖出或重复买入'}，也请核对截图和送转股`
   correction.value = `${code} · ${day} 对账时${hint}。下方显示该股全部成交，请按真实凭证修改或补录。`
   Object.assign(form, {code, direction: '', traded_at: ''})
@@ -420,6 +450,13 @@ async function afterImport() {
 
 async function onAddTrade() {
   if (adding.value || !form.direction) return
+  if (mode.value==='estimated' && !estimate.value) { formError.value='无法预估，请检查输入或改为手填。'; return }
+  const old = original.value
+  if (mode.value==='keep' && old && (old.code!==form.code.trim() || old.price!==form.price ||
+      old.direction!==form.direction || old.quantity!==form.quantity)) {
+    formError.value='成交信息已变更，请重新选择费用来源。'
+    return
+  }
   adding.value = true
   formError.value = ''
   dataError.value = ''
@@ -430,7 +467,8 @@ async function onAddTrade() {
       direction: form.direction,
       price: form.price!,
       quantity: form.quantity!,
-      fee: form.fee || 0,
+      fee: mode.value==='estimated' ? estimate.value!.total : mode.value==='pending' ? 0 : form.fee,
+      fee_mode: mode.value==='keep' ? undefined : mode.value,
       traded_at: new Date(form.traded_at + '+08:00').toISOString(),
       note: form.note || null,
     }
@@ -869,6 +907,9 @@ onUnmounted(() => { noteRequest++; statsRequest++; monthLoader.dispose(); trades
   .note-layout { grid-template-columns: minmax(0,1fr); }
 }
 
+.fee-preview{align-self:center;color:#a5c9ed;font-size:14px}
+.fee-hint{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:12px 0 0;font-size:13px;color:#b3c4d8;line-height:1.7}
+.fee-hint a{color:#8cc5ff}
 .fee-field { display:contents; }
 .fee-field span { display:none; }
 @media (max-width:680px) {

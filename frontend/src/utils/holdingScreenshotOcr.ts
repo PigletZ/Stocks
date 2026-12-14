@@ -13,6 +13,7 @@ export interface HoldingStock { code: string; name: string }
 export interface RecognizedHolding {
   name: string
   code: string
+  brokerPnl: number | null
   marketValue: number | null
   costPrice: number | null
   quotePrice: number | null
@@ -50,7 +51,7 @@ function columnLines(blocks: Block[] | null): TextLine[] {
     text: words.sort((a, b) => a.bbox.x0 - b.bbox.x0).map(word => word.text).join('') }))
 }
 
-function readRows(left: TextLine[], right: TextLine[], stocks: HoldingStock[]) {
+function readRows(left: TextLine[], right: TextLine[], stocks: HoldingStock[], pnl:TextLine[]) {
   const identities = new Map<string, HoldingStock | null>()
   for (const stock of stocks) {
     identities.set(stock.code, stock)
@@ -74,7 +75,9 @@ function readRows(left: TextLine[], right: TextLine[], stocks: HoldingStock[]) {
     if (!security && (!nameLike || marketValue == null || /持仓|市值|清仓|盈亏|详情|管理/.test(text))) continue
     const quote = marketValue == null ? null : alignedValue(nearby)
     const quotePrice = quote !== null && quote > 0 ? quote : null
-    result.push({ name: security?.name ?? text, code: security?.code ?? '', marketValue,
+    const aligned = pnl.filter(r => Math.abs(r.center - label.center) < Math.max(7, label.height * .65))
+    const brokerPnl = aligned.length===1 && !aligned[0].text.includes('%') ? parseAccountCell(aligned[0].text,true) : null
+    result.push({ brokerPnl, name: security?.name ?? text, code: security?.code ?? '', marketValue,
       costPrice: alignedValue(label), quotePrice, quantity: estimateHoldingQuantity(marketValue, quotePrice) })
   }
   return result
@@ -222,7 +225,7 @@ export async function recognizeHoldingScreenshot(image: HTMLImageElement, top: n
     langPath,
     workerPath, corePath, workerBlobURL: false, cacheMethod: 'none',
     logger: message => {
-      if (message.status === 'recognizing text') progress(.2 + .8 * (column + step * message.progress) / (readAccount ? 7 : 3))
+      if (message.status === 'recognizing text') progress(.2 + .8 * (column + step * message.progress) / (readAccount ? 8 : 4))
     },
     errorHandler: () => undefined,
   })
@@ -256,11 +259,15 @@ export async function recognizeHoldingScreenshot(image: HTMLImageElement, top: n
       const cell = await worker.recognize(region)
       if (first !== numberCell(cell.data.text)) line.text = ''
     }
-    const rows = readRows(columnLines(left.data.blocks), prices, catalog)
+    column=3
+    step=1
+    await worker.setParameters({ tessedit_pageseg_mode: PSM.SPARSE_TEXT, tessedit_char_whitelist: '0123456789,.+-%' })
+    const pnl = await worker.recognize(captureColumn(image, top, bottom, .51, .75), {}, {blocks:true})
+    const rows = readRows(columnLines(left.data.blocks), prices, catalog, columnLines(pnl.data.blocks))
     const account: HoldingAccount = {}
     if (readAccount) {
       step = 1
-      column = 2
+      column = 3
       await worker.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_LINE, tessedit_char_whitelist: '0123456789,.+-%' })
       for (const band of accountBands) {
         signal.throwIfAborted()
@@ -279,4 +286,19 @@ export async function recognizeHoldingScreenshot(image: HTMLImageElement, top: n
     signal.removeEventListener('abort', terminate)
     await worker.terminate()
   }
+}
+
+export async function receiptText(img:HTMLImageElement,signal:AbortSignal) {
+  signal.throwIfAborted()
+  const langPath = new URL('.', new URL(chineseModel,window.location.href)).href.slice(0,-1)
+  const worker=await createWorker('chi_sim',OEM.LSTM_ONLY,{langPath,workerPath,corePath,
+    workerBlobURL:false,cacheMethod:'none',errorHandler:()=>undefined})
+  const stop=()=>{void worker.terminate()}
+  signal.addEventListener('abort',stop,{once:true})
+  try {
+    signal.throwIfAborted()
+    await worker.setParameters({tessedit_pageseg_mode:PSM.SPARSE_TEXT})
+    const result=await worker.recognize(captureColumn(img,0,1,0,1),{},{blocks:true})
+    return columnLines(result.data.blocks).map(l=>l.text).join('\n')
+  } finally { signal.removeEventListener('abort',stop);await worker.terminate() }
 }

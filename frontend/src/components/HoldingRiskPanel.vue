@@ -32,6 +32,7 @@
           <div><small>{{ item.closed?.slice(5) }} 收盘</small><strong>{{ item.close?.toFixed(2) ?? '待同步' }}</strong></div>
         </div>
         <p v-if="item.broker_price != null || item.broker_cost != null">今日券商快照 · 现价 {{ item.broker_price?.toFixed(3) ?? '—' }} 元 · 成本 {{ item.broker_cost?.toFixed(3) ?? '—' }} 元</p>
+        <HoldingScenarios :name="item.name" :items="item.scenarios" />
         <p v-if="item.prior_low != null">
           前日低点 {{ item.prior_low.toFixed(2) }} 元（{{ item.prior_date }}）
           <template v-if="item.broker_price != null">
@@ -63,7 +64,8 @@
           <p>核对原始理由，避免把后来的判断当作当时的依据。</p>
           <textarea :aria-label="item.name+'买入理由'" v-model="drafts[item.code]" rows="3" maxlength="500"
             placeholder="写下当时的买入依据，以及什么情况会证明它不成立" />
-          <p>点按后发送上方文字、证券代码与名称、行情及规则证据。不会附加余额、股数、成本和仓位。请先移除文字中的隐私信息。</p>
+          <label><input type="checkbox" v-model="includePatterns[item.code]" /> 附加历史行为汇总（至少 10 笔有效样本的行为类别、笔数、5 日平均涨跌和上涨笔数）</label>
+          <p>复核记录保存在服务器，可在台账的交易分析中查看。点按后发送上方文字、证券代码与名称、行情及规则证据。不会附加余额、股数、成本和仓位。请先移除文字中的隐私信息。</p>
           <button :disabled="!!running || !drafts[item.code]?.trim()" @click="review(item)">
             {{ running === item.code ? '核对中…' : '发送并复核' }}
           </button>
@@ -88,6 +90,7 @@
 
 <script setup lang="ts">
 import { onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import HoldingScenarios from './HoldingScenarios.vue'
 import { fetchHoldingRisk, reviewHoldingRisk } from '../api/client'
 import type { HoldingRiskBoard, HoldingRiskRow, HoldingRiskReview } from '../api/client'
 import { createLatestLoader } from '../utils/latestLoader'
@@ -96,6 +99,7 @@ const props = defineProps<{ refreshKey?: string }>()
 const board = ref<HoldingRiskBoard>()
 const loading = ref(false)
 const error = ref('')
+const includePatterns=reactive<Record<string,boolean>>({})
 const drafts = reactive<Record<string,string>>({})
 const running = ref('')
 const failures = reactive<Record<string,string>>({})
@@ -126,7 +130,7 @@ function refresh() {
   return loader.load(fetchHoldingRisk)
 }
 function signature(item:HoldingRiskRow) {
-  return JSON.stringify([drafts[item.code],item.sample_time,item.closed,item.checks])
+  return JSON.stringify([drafts[item.code],includePatterns[item.code],item.sample_time,item.closed,item.checks])
 }
 async function review(item:HoldingRiskRow) {
   const code = item.code
@@ -135,7 +139,7 @@ async function review(item:HoldingRiskRow) {
   failures[code] = ''
   const source = signature(item)
   try {
-    reviews[code] = { ...await reviewHoldingRisk(code,drafts[code].trim()), source }
+    reviews[code] = { ...await reviewHoldingRisk(code,drafts[code].trim(),!!includePatterns[code]), source }
   } catch (e:any) {
     const message = e.response?.data?.detail
     failures[code] = typeof message === 'string' ? message : '复核未完成，规则提醒仍可使用。'

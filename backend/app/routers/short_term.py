@@ -31,12 +31,13 @@ class HoldingAuditInput(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
     code: str = Field(pattern=r'^[0-9]{6}$')
     reason: str = Field(min_length=1, max_length=500)
+    include_patterns: bool = False
 
 
 @router.post('/holding-risk/audit')
 def holding_audit(body: HoldingAuditInput, session: Session = Depends(get_session)):
     try:
-        return holding_dashboard.audit(session, body.code, body.reason)
+        return holding_dashboard.audit(session, body.code, body.reason, body.include_patterns)
     except ValueError as error:
         raise HTTPException(400, str(error)) from None
     except AuditBusy as error:

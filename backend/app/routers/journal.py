@@ -9,7 +9,7 @@ from ..database import get_session
 from ..models import HoldingReconciliationSnapshot, Stock
 from ..validation import parse_iso_date
 from ..services.journal_service import JournalService
-from ..services import holding_reconciliation
+from ..services import holding_reconciliation, trade_fees as fees
 
 router = APIRouter()
 
@@ -19,7 +19,19 @@ class NoteIn(BaseModel):
     codes: List[str] = []
 
 
+@router.get('/fee-rates')
+def get_rates():
+    return fees.profile()
+
+
+@router.put('/fee-rates')
+def set_rates(body: fees.Rates):
+    fees.RuntimeStore().write(fees.PROFILE, body.model_dump())
+    return body
+
+
 class TradeIn(BaseModel):
+    fee_mode: Optional[fees.FeeMode] = None
     stock_code: str
     direction: str  # buy / sell
     price: float
@@ -30,6 +42,7 @@ class TradeIn(BaseModel):
 
 
 class ImportedFill(BaseModel):
+    fee_mode: Optional[fees.FeeMode] = None
     model_config = ConfigDict(extra='forbid')
     stock_code: str = Field(pattern=r'^[0-9]{6}$')
     direction: Literal['buy', 'sell']
@@ -47,6 +60,7 @@ class FillBatch(BaseModel):
 
 
 class TradeUpdate(BaseModel):
+    fee_mode: Optional[fees.FeeMode] = None
     stock_code: Optional[str] = None
     direction: Optional[str] = None
     price: Optional[float] = None
@@ -63,6 +77,7 @@ class HoldingSnapshotRow(BaseModel):
     quantity_source: Literal['estimated', 'confirmed']
     market_value: Optional[FiniteFloat] = Field(default=None, ge=0, lt=1e13)
     cost_price: Optional[FiniteFloat] = Field(default=None, ge=0, lt=1e9)
+    broker_pnl: Optional[FiniteFloat] = Field(default=None, gt=-1e13, lt=1e13)
     quote_price: Optional[FiniteFloat] = Field(default=None, gt=0, lt=1e9)
 
 
@@ -155,6 +170,7 @@ def create_trade(body: TradeIn, session: Session = Depends(get_session)):
             price=body.price,
             quantity=body.quantity,
             fee=body.fee,
+            fee_mode=body.fee_mode,
             traded_at=body.traded_at,
             note=body.note,
             session=session,

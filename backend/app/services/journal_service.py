@@ -5,16 +5,18 @@ import logging
 from collections import defaultdict, deque
 from datetime import date, datetime, timedelta, timezone
 from math import isfinite
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Dict, List, Optional
 
 from sqlmodel import Session, select, delete
 
-from ..models import ReviewNote, Stock, StockDailyQuote, TradeJournal
+from . import trade_fees as fees
+from .trade_fees import PENDING_FEE, dec, money
+from ..models import TradeFeeRecord, ReviewNote, Stock, StockDailyQuote, TradeJournal
 
 
 logger = logging.getLogger(__name__)
-PENDING_FEE = '成交截图导入 · 费用待补'
+
 
 
 class JournalService:
@@ -64,7 +66,8 @@ class JournalService:
         for trade in session.exec(select(TradeJournal).where(TradeJournal.stock_code.in_(codes))):
             existing[trade.stock_code].append(trade)
             seen.add(key(trade))
-        pending, skipped = [], []
+        pending, skipped, meta = [], [], []
+        rates = fees.profile()
         now = self._utc(utc_now())
         for index, item in enumerate(items, 1):
             if item.traded_at.tzinfo is None or self._utc(item.traded_at) > now:
@@ -81,6 +84,10 @@ class JournalService:
                 skipped.append(index)
                 continue
             seen.add(signature)
+            mode = item.fee_mode or ('pending' if item.fee is None else 'confirmed')
+            if (item.fee is None) != (mode == 'pending'):
+                raise ValueError('请核对费用和费用状态')
+            meta.append((trade, mode, fees.prepare(trade, mode, rates)))
             pending.append(trade)
             existing[trade.stock_code].append(trade)
         for code in {trade.stock_code for trade in pending}:
@@ -89,6 +96,9 @@ class JournalService:
             except ValueError as error:
                 raise ValueError(f'{code} {error}，本批未写入') from None
         session.add_all(sorted(pending, key=lambda row: row.traded_at))
+        session.flush()
+        for trade, mode, parts in meta:
+            self._save_fee(session, trade, mode, parts)
         session.commit()
         return {'inserted': len(pending), 'skipped': skipped}
 
@@ -166,7 +176,15 @@ class JournalService:
             stmt = stmt.where(TradeJournal.traded_at <= datetime.combine(end, datetime.max.time()) - timedelta(hours=8))
         trades = session.exec(stmt).all()
         names = self._stock_names(session, {t.stock_code for t in trades})
-        return [self._trade_item(t, names.get(t.stock_code, "")) for t in trades]
+        records = fees.records(session)
+        return [self._trade_item(t, names.get(t.stock_code, ""), records.get(t.id)) for t in trades]
+
+    @staticmethod
+    def _save_fee(session, trade, mode, parts):
+        record = session.get(TradeFeeRecord, trade.id) or TradeFeeRecord(trade_id=trade.id, mode=mode)
+        record.mode = mode
+        record.breakdown = json.dumps(parts) if parts else None
+        session.add(record)
 
     def create_trade(
         self,
@@ -178,6 +196,7 @@ class JournalService:
         traded_at: datetime,
         note: Optional[str],
         session: Session,
+        fee_mode=None,
     ) -> dict:
         if direction not in ("buy", "sell"):
             raise ValueError("direction 必须是 buy 或 sell")
@@ -194,7 +213,11 @@ class JournalService:
             note=note,
         )
         self._validate_history(session, stock_code, candidate=trade)
+        mode = fee_mode or 'confirmed'
+        parts = fees.prepare(trade, mode)
         session.add(trade)
+        session.flush()
+        self._save_fee(session, trade, mode, parts)
         session.commit()
         session.refresh(trade)
         names = self._stock_names(session, {stock_code})
@@ -210,17 +233,25 @@ class JournalService:
             if k in fields and (fields[k] is not None or k == "note"):
                 setattr(candidate, k, fields[k])
         candidate.traded_at = self._utc(candidate.traded_at)
-        if candidate.note == PENDING_FEE and candidate.fee > 0:
+        record = session.get(TradeFeeRecord, trade_id)
+        current = fees.state(trade, record)
+        mode = fields.get('fee_mode') or ('confirmed' if candidate.fee != trade.fee else current)
+        changed = any(getattr(candidate, k) != getattr(trade, k) for k in ('price','quantity','direction','stock_code'))
+        if changed and current == 'estimated' and not fields.get('fee_mode'):
+            raise ValueError('成交信息已修改，请重新估算或确认费用')
+        if candidate.note == PENDING_FEE and mode != 'pending':
             candidate.note = '成交截图核对导入'
         for code in {trade.stock_code, candidate.stock_code}:
             self._validate_history(session, code, trade_id, candidate)
+        if mode != 'legacy' and (mode != current or changed or fields.get('fee_mode') or not record):
+            self._save_fee(session, trade, mode, fees.prepare(candidate, mode))
         for k in ("stock_code", "direction", "price", "quantity", "fee", "traded_at", "note"):
             setattr(trade, k, getattr(candidate, k))
         session.add(trade)
         session.commit()
         session.refresh(trade)
         names = self._stock_names(session, {trade.stock_code})
-        return self._trade_item(trade, names.get(trade.stock_code, ""))
+        return self._trade_item(trade, names.get(trade.stock_code, ""), session.get(TradeFeeRecord, trade.id))
 
     def delete_trade(self, trade_id: int, session: Session) -> bool:
         self._lock_history(session)
@@ -228,6 +259,10 @@ class JournalService:
         if not trade:
             return False
         self._validate_history(session, trade.stock_code, trade_id)
+        record = session.get(TradeFeeRecord, trade_id)
+        if record:
+            session.delete(record)
+            session.flush()
         session.delete(trade)
         session.commit()
         return True
@@ -252,21 +287,21 @@ class JournalService:
         剩余持仓成本含买入费用摊薄；卖出盈亏 = 卖价-成本 乘数量 - 卖出费用。
         """
         lots: Dict[str, deque] = defaultdict(deque)
-        realized: Dict[str, float] = defaultdict(float)
-        sell_pnls: List[float] = []
+        realized = defaultdict(Decimal)
+        sell_pnls = []
 
         for t in sorted(trades, key=lambda x: (x.traded_at, x.id)):
             if t.direction == "buy":
                 # 每手成本 = 价格 + 费用摊薄到每股
-                per_share_cost = t.price + (t.fee / t.quantity if t.quantity else 0)
+                per_share_cost = dec(t.price) + (dec(t.fee) / t.quantity if t.quantity else 0)
                 lots[t.stock_code].append([t.quantity, per_share_cost])
             else:
                 remain = t.quantity
-                pnl = -t.fee
+                pnl = -dec(t.fee)
                 while remain > 0 and lots[t.stock_code]:
                     lot = lots[t.stock_code][0]
                     take = min(remain, lot[0])
-                    pnl += (t.price - lot[1]) * take
+                    pnl += (dec(t.price) - lot[1]) * take
                     lot[0] -= take
                     remain -= take
                     if lot[0] == 0:
@@ -278,7 +313,7 @@ class JournalService:
                     logger.warning("交易台账 %s 卖出超出已记录持仓 %d 股", t.stock_code, remain)
                 if realized[t.stock_code] is not None and pnl is not None:
                     realized[t.stock_code] += pnl
-                sell_pnls.append(pnl)
+                sell_pnls.append(money(pnl) if pnl is not None else None)
         return lots, realized, sell_pnls
 
     def _position_before(self, session: Session, code: str, before: datetime) -> int:
@@ -303,11 +338,12 @@ class JournalService:
         for code, q in lots.items():
             qty = sum(l[0] for l in q)
             if qty > 0:
-                cost = sum(l[0] * l[1] for l in q) / qty
+                basis = sum(l[0] * l[1] for l in q)
                 result[code] = {
                     "quantity": qty,
-                    "cost_price": round(cost, 3),
-                    "realized_pnl": round(realized.get(code, 0.0), 2) if realized.get(code, 0.0) is not None else None,
+                    "basis": basis,
+                    "cost_price": float((basis / qty).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)),
+                    "realized_pnl": money(realized.get(code, 0.0)) if realized.get(code, 0.0) is not None else None,
                 }
         return result
 
@@ -323,15 +359,13 @@ class JournalService:
             qty = pos["quantity"]
             cost = pos["cost_price"]
             close = closes.get(code)
-            unrealized = (close - cost) * qty if close is not None else None
             result.append({
                 "code": code,
                 "name": names.get(code, ""),
                 "quantity": qty,
                 "cost_price": cost,
                 "close": close,
-                "unrealized_pnl": round(unrealized, 2) if unrealized is not None else None,
-                "unrealized_pct": round((close / cost - 1) * 100, 2) if close is not None and cost > 0 else None,
+                **fees.valuation(pos, close),
                 "realized_pnl": pos["realized_pnl"],
             })
         result.sort(key=lambda x: -(x["unrealized_pnl"] or 0))
@@ -345,17 +379,20 @@ class JournalService:
         valid = [p for p in sell_pnls if p is not None]
         wins = sum(1 for p in valid if p > 0)
         losses = sum(1 for p in valid if p <= 0)
-        total_fee = sum(t.fee for t in trades)
+        total_fee = sum(dec(t.fee) for t in trades)
+        records = fees.records(session)
+        states = [fees.state(t, records.get(t.id)) for t in trades]
         return {
-            "total_realized": round(total_realized, 2) if total_realized is not None else None,
-            "pending_fees": sum(t.note == PENDING_FEE for t in trades),
+            "total_realized": money(total_realized) if total_realized is not None else None,
+            "pending_fees": states.count("pending"),
+            "estimated_fees": states.count("estimated"),
             "incomplete_sell_count": len(sell_pnls) - len(valid),
             "win_count": wins,
             "loss_count": losses,
             "win_rate": round(wins / len(valid) * 100, 1) if valid else None,
             "sell_count": len(sell_pnls),
             "buy_count": sum(1 for t in trades if t.direction == "buy"),
-            "total_fee": round(total_fee, 2),
+            "total_fee": money(total_fee),
         }
 
     # ==================== 内部工具 ====================
@@ -382,7 +419,7 @@ class JournalService:
         return result
 
     @staticmethod
-    def _trade_item(t: TradeJournal, name: str) -> dict:
+    def _trade_item(t: TradeJournal, name: str, record=None) -> dict:
         return {
             "id": t.id,
             "code": t.stock_code,
@@ -392,6 +429,8 @@ class JournalService:
             "quantity": t.quantity,
             "amount": round(t.price * t.quantity, 2),
             "fee": t.fee,
+            "fee_mode": fees.state(t, record),
+            "fee_details": json.loads(record.breakdown) if record and record.breakdown else None,
             "traded_at": t.traded_at.replace(tzinfo=timezone.utc).isoformat(),
             "note": t.note,
         }

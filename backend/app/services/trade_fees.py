@@ -1,0 +1,74 @@
+"""A-share fee estimates. Preserve the rate snapshot used when a fill was saved."""
+from decimal import Decimal, ROUND_HALF_UP
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
+from sqlmodel import select
+
+from ..models import TradeFeeRecord
+from .runtime_state import RuntimeStore
+
+PROFILE = 'journal-fee-profile'
+PENDING_FEE = '成交截图导入 · 费用待补'
+FeeMode = Literal['estimated', 'confirmed', 'pending']
+CENT = Decimal('0.01')
+
+
+class Rates(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    buy: FiniteFloat = Field(default=5, ge=0, le=30)
+    sell: FiniteFloat = Field(default=5, ge=0, le=30)
+    minimum: FiniteFloat = Field(default=5, ge=0, le=100)
+    transfer: FiniteFloat = Field(default=0.1, ge=0, le=30)
+    stamp: FiniteFloat = Field(default=5, ge=0, le=100)
+
+
+def profile():
+    return Rates.model_validate(RuntimeStore().read(PROFILE) or {})
+
+
+def dec(value):
+    return Decimal(str(value))
+
+
+def money(value):
+    return float(dec(value).quantize(CENT, rounding=ROUND_HALF_UP))
+
+
+def estimate(price, quantity, direction, rates):
+    base = dec(price) * quantity / 10000
+    commission = max(dec(rates.minimum), base * dec(rates.buy if direction == 'buy' else rates.sell))
+    parts = dict(commission=money(commission), transfer=money(base * dec(rates.transfer)),
+                 stamp=money(base * dec(rates.stamp)) if direction == 'sell' else 0)
+    return {**parts, 'total': money(sum(map(dec, parts.values()))), 'rates': rates.model_dump()}
+
+
+def prepare(row, mode, rates=None):
+    if mode == 'estimated':
+        parts = estimate(row.price, row.quantity, row.direction, rates or profile())
+        if dec(row.fee) != dec(parts['total']):
+            raise ValueError('费用预估已变更，请刷新并核对交易费率')
+        return parts
+    if mode == 'pending' and row.fee != 0:
+        raise ValueError('费用待补时请留空或填写 0')
+    if dec(row.fee) != dec(money(row.fee)):
+        raise ValueError('费用最多保留两位小数')
+
+
+def records(session):
+    return {r.trade_id: r for r in session.exec(select(TradeFeeRecord))}
+
+
+def state(row, record):
+    if record:
+        return record.mode
+    return 'pending' if row.note == PENDING_FEE else 'legacy'
+
+
+def valuation(position, price):
+    if price is None:
+        return {'unrealized_pnl': None, 'unrealized_pct': None}
+    qty = position['quantity']
+    total = dec(position['basis']) if 'basis' in position else dec(position['cost_price']) * qty
+    gain = dec(price) * qty - total
+    return {'unrealized_pnl': money(gain), 'unrealized_pct': money(gain * 100 / total) if total else None}

@@ -22,11 +22,13 @@
           <label>成交价<input v-model.trim="row.price" inputmode="decimal" required /></label>
           <label>股数<input v-model.trim="row.quantity" inputmode="numeric" required /></label>
           <label>成交额<input v-model.trim="row.amount" inputmode="decimal" required /></label>
-          <label>费用<input v-model.trim="row.fee" inputmode="decimal" placeholder="待补" :required="!pendingFees" /></label>
+          <label>费用<input v-model.trim="row.fee" inputmode="decimal" :placeholder="preview(row)?.total.toFixed(2) || '待补'" :required="!pendingFees && !rates" /></label>
         </div>
+        <small v-if="row.include && !row.fee && preview(row)">预估 · {{ feeText(preview(row)!) }}</small>
         <p v-if="row.include && !valid(row)" class="warn">核对代码、时间和方向，成交价 × 股数须与成交额相符。</p>
       </fieldset>
-      <label class="opt"><input v-model="pendingFees" type="checkbox" /> 截图无手续费，允许空白费用暂按 0 元入账并标为待补</label>
+      <label class="opt"><input v-model="pendingFees" type="checkbox" /> 空白费用留待补录（暂计 0 元）</label>
+      <p>{{ rates ? "默认按费率逐笔预估。手填金额视为已确认。拆单收费请核对交割单。" : "费率未加载，请手填或勾选待补。" }}</p>
       <small>同一秒、同股、同方向、同价同量的成交会跳过。若确有相同的多笔成交，请核对后手工补录。</small>
       <label class="opt"><input v-model="verified" type="checkbox" @input.stop required /> 已核对勾选的 {{ selected.length }} 笔真实成交</label>
       <button type="submit" class="primary" :disabled="busy || !selected.length || !verified">{{ saving ? '正在导入…' : '确认导入台账' }}</button>
@@ -40,6 +42,12 @@ import { fetchHoldingStockCatalog, importJournalFills, type ImportedFill } from 
 import { amountMatches, type FillDraft } from '../utils/tradeScreenshot'
 import { parseAmount } from '../utils/holdingScreenshotQuantity'
 
+import { quoteFee, feeText } from '../utils/tradeFees'
+import type { Rates } from '../api/client'
+const props=defineProps<{rates:Rates|null}>()
+function preview(row:FillDraft) {
+  return pendingFees.value ? null : quoteFee(props.rates, parseAmount(row.price), parseAmount(row.quantity), row.direction)
+}
 const emit = defineEmits<{ imported: [] }>()
 const src = ref(''), error = ref(''), notice = ref('')
 const rows = ref<FillDraft[]>([]), names = ref(new Map<string, string>())
@@ -95,7 +103,7 @@ async function submit() {
   const indices: number[] = []
   for (const [index, row] of rows.value.entries()) {
     if (!row.include) continue
-    const fee = parseAmount(row.fee)
+    const fee = row.fee ? parseAmount(row.fee) : preview(row)?.total ?? null
     if (!valid(row) || !row.direction || (fee == null && (row.fee || !pendingFees.value))) {
       error.value = `请核对第 ${index+1} 行及费用，或取消勾选该行。`
       return
@@ -103,6 +111,7 @@ async function submit() {
     indices.push(index + 1)
     items.push({stock_code:row.code, direction:row.direction, price:parseAmount(row.price)!,
       quantity:parseAmount(row.quantity)!, amount:parseAmount(row.amount)!, fee,
+      fee_mode: row.fee ? 'confirmed' : pendingFees.value ? 'pending' : 'estimated',
       traded_at:new Date(row.time + '+08:00').toISOString()})
   }
   saving.value = true

@@ -1497,7 +1497,16 @@ export async function fetchNoteDates(year: number, month: number): Promise<{ not
   return data
 }
 
+export type FeeMode = 'estimated' | 'confirmed' | 'pending' | 'legacy'
+export interface Rates { buy:number; sell:number; minimum:number; transfer:number; stamp:number }
+export interface FeeDetails { commission:number; transfer:number; stamp:number; total:number; rates:Rates }
+export async function fetchRates():Promise<Rates> { return (await api.get('/journal/fee-rates')).data }
+export async function saveRates(rates:Rates):Promise<Rates> { return (await api.put('/journal/fee-rates',rates)).data }
+export interface Scenario {shock:number; pnl:number; impact:number}
+
 export interface JournalTrade {
+  fee_mode: FeeMode
+  fee_details: FeeDetails|null
   id: number
   code: string
   name: string
@@ -1516,6 +1525,7 @@ export async function fetchJournalTrades(code?: string, start?: string, end?: st
 }
 
 export interface JournalTradeInput {
+  fee_mode?: Exclude<FeeMode,'legacy'>
   stock_code: string
   direction: 'buy' | 'sell'
   price: number
@@ -1543,16 +1553,19 @@ export interface TradeSample {
   total: number; count: number; positive: number; mean: number | null
 }
 export interface TradeAnalysis {
+  audits?: {id:number;code:string;name:string|null;model:string;reason:string;created_at:string;result:ReviewAudit['result'];base:string|null;target:string|null;after:number|null}[]
   total: number
   missing_years: number[]
   wins: number; losses: number; closed: number
   payoff: number | null; max_drawdown: number | null; max_giveback: number | null
   horizons: { days: number; buy: TradeSample; sell: TradeSample }[]
   holding_groups: { key: 'short' | 'medium' | 'long'; count: number; pnl: number; return_pct: number | null }[]
-  groups: (TradeSample & { key: 'entry_move' | 'short' | 'value'; flag: boolean | null })[]
+  groups: (TradeSample & { key: 'entry_move' | 'short' | 'value' | 'after_loss' | 'average_down' | 'early' | 'heavy' | 'weak'; flag: boolean | null; max_drawdown:number|null; net:TradeSample })[]
   items: {
     id: number; code: string; name: string; day: string; direction: 'buy' | 'sell'; traded_at: string
     price: number; quantity: number; after: (number | null)[]; days: number | null; pnl: number | null
+    net_return?:number|null; breadth?:number|null; weight?:number|null; peak?:number|null; trough?:number|null; drawdown?:number|null
+    average_down?:boolean|null; after_loss?:boolean|null; early?:boolean; weak?:boolean|null; heavy?:boolean|null; repair?:string|null
     giveback: number | null; entry_move: number | null; short: boolean | null; value: boolean | null; signal_day: string | null
   }[]
 }
@@ -1567,6 +1580,7 @@ export async function deleteJournalTrade(id: number): Promise<{ message: string 
 }
 
 export interface HoldingSnapshotEntry {
+  broker_pnl?:number|null
   code: string
   quantity: number
   quantity_source: 'estimated' | 'confirmed'
@@ -1593,6 +1607,8 @@ export interface HoldingSnapshot extends HoldingSnapshotSummary {
   previous_date: string | null
   value_version: number | null
   items: (Omit<HoldingSnapshotEntry, 'quantity' | 'quantity_source'> & {
+    issues?:string[]; scenarios?:Scenario[]; market_gap?:number; cost_gap?:number; ledger_cost?:number
+    ledger_pnl?:number; pnl_gap?:number; possible_fee_gap?:number
     name: string; quantity: number | null; quantity_source: HoldingSnapshotEntry['quantity_source'] | null
     ledger_quantity: number | null; difference: number | null; previous_quantity: number | null
     change: number | null; weight_pct: number | null; signals: HoldingSignals | null; previous_signals: HoldingSignals | null
@@ -1632,6 +1648,7 @@ export async function fetchPositions(): Promise<PositionItem[]> {
 }
 
 export interface JournalStats {
+  estimated_fees?: number
   pending_fees?: number
   total_realized: number | null
   incomplete_sell_count?: number
@@ -1774,6 +1791,7 @@ export interface ShortTermSettings {
   period_move_pct:string
 }
 export interface HoldingRiskRow {
+  scenarios?:Scenario[]
   code:string; name:string; source:'manual'|'journal'; quantity:number; weight:number|null
   broker_price:number|null; broker_cost:number|null; prior_low:number|null; prior_date:string|null
   sample_time:string|null; price:number|null; state:string; selected:boolean
@@ -1790,8 +1808,8 @@ export interface HoldingRiskReview {
 export async function fetchHoldingRisk(signal:AbortSignal):Promise<HoldingRiskBoard> {
   return (await api.get('/short-term/holding-risk',{signal})).data
 }
-export async function reviewHoldingRisk(code:string, reason:string):Promise<HoldingRiskReview> {
-  return (await api.post('/short-term/holding-risk/audit',{code,reason},{timeout:150000})).data
+export async function reviewHoldingRisk(code:string, reason:string, include_patterns=false):Promise<HoldingRiskReview> {
+  return (await api.post('/short-term/holding-risk/audit',{code,reason,include_patterns},{timeout:150000})).data
 }
 
 export interface ShortTermPeriodEvidence { from:string; to:string; open:string; close:string }

@@ -143,6 +143,23 @@ class HoldingRiskTests(unittest.TestCase):
             for field in ('quantity', 'weight', 'cost_price', '买入假设', 'total_assets'):
                 self.assertNotIn(field, data)
 
+    def test_only_opted_in_aggregate_patterns_and_one_review_archived(self):
+        from app.models import HoldingAuditHistory
+        self.daily()
+        view = board.dashboard(self.session, self.now, self.etf, self.policy)
+        group = dict(key='early', flag=True, count=10, mean=-1.2, positive=3, note='secret')
+        report = {'groups':[group,dict(group,key='heavy'),dict(group,key='weak',count=9)]}
+        with patch.object(board,'dashboard',return_value=view), patch.object(board,'resolve_model',return_value='test'), \
+                patch('app.services.trade_analysis.analyze',return_value=report), \
+                patch.object(board,'request_audit',return_value={'next_checks':[]}) as api:
+            board.audit(self.session,self.code,'假设',True)
+            board.audit(self.session,self.code,'假设',True)
+            data = api.call_args.args[0]['facts'][-1]
+            self.assertEqual(data['id'],'patterns')
+            self.assertEqual(len(data['groups']),1)
+            self.assertNotIn('secret',json.dumps(data))
+            self.assertEqual(self.session.exec(select(HoldingAuditHistory)).one().reason,'假设')
+
     def test_period_scan_triggers_notifies_and_resolves_without_a_watchlist(self):
         self.daily()
         now = self.now.replace(hour=2, minute=1)

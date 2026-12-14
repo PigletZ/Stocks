@@ -8,6 +8,7 @@ from datetime import date, datetime
 from ..database import get_session
 from ..models import Holding, WatchlistGroup, WatchlistItem, Stock, StockDailyQuote
 from ..services.journal_service import JournalService
+from ..services.trade_fees import valuation
 from ..services.holding_scope import positions, SH
 from ..services.runtime_state import utc_now
 
@@ -89,8 +90,7 @@ def list_watchlist_groups(session: Session = Depends(get_session)) -> List[dict]
             "quantity": p["quantity"],
             "cost_price": cost,
             "source": source,
-            "unrealized_pnl": round((close - cost) * p["quantity"], 2) if close is not None else None,
-            "unrealized_pct": round((close / cost - 1) * 100, 2) if close is not None and cost > 0 else None,
+            **valuation(p, close),
             "realized_pnl": p.get("realized_pnl"),
         }
 

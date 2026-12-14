@@ -12,6 +12,23 @@ const fillJs = ts.transpileModule(fillSource, {compilerOptions:{target:ts.Script
 const {parseTradeTime,amountMatches,tradeCenters} = await import(
   'data:text/javascript;base64,' + Buffer.from(fillJs.outputText).toString('base64'))
 
+const feeSource = await readFile(new URL('../src/utils/tradeFees.ts', import.meta.url), 'utf8')
+const feeJs = ts.transpileModule(feeSource, {compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.ESNext}})
+const {quoteFee,receiptFields}=await import('data:text/javascript;base64,'+Buffer.from(feeJs.outputText).toString('base64'))
+test('per-fill fee floors, half cents, sell tax and statement totals',()=>{
+  const rates={buy:5,sell:5,minimum:5,transfer:0.1,stamp:5}
+  assert.equal(quoteFee(rates,10,300,'buy').total,5.03)
+  assert.equal(quoteFee(rates,10,300,'sell').total,6.53)
+  assert.equal(quoteFee(rates,10,1001,'buy').commission,5.01)
+  assert.equal(quoteFee(rates,10,1001,'sell').stamp,5.01)
+  assert.equal(quoteFee(null,10,1001,'sell'),null)
+  assert.deepEqual(receiptFields('佣 金 5.00 过户费：0.03 印花税 1.50 费用合计 6.53'),
+    {commission:'5.00',transfer:'0.03',stamp:'1.50',total:'6.53'})
+  assert.equal(receiptFields('费用合计 5.00 费用合计 6.00').total,'')
+  assert.equal(receiptFields('手续费合计4.008').total,'')
+  assert.equal(receiptFields('费用合计“5.03').total,'5.03')
+})
+
 test('fill timestamps retain seconds and require a complete date', () => {
   assert.equal(parseTradeTime('20260105 09:43:07'), '2026-01-05T09:43:07')
   assert.equal(parseTradeTime('20260105094307'), '2026-01-05T09:43:07')

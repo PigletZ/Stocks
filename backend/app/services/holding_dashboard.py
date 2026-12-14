@@ -8,6 +8,8 @@ from sqlmodel import select
 
 from ..models import Holding, TradeJournal, StockDailyQuote
 from . import holding_risk as rules
+from .holding_reconciliation import scenarios, row_value
+from ..models import HoldingSnapshotContext, HoldingAuditHistory
 from .etf_service import EtfService
 from .holding_scope import SH, positions, utc
 from .journal_service import PENDING_FEE
@@ -64,6 +66,7 @@ def dashboard(session, now=None, etf=None, policy=None):
     policy = policy or capability(session, now=now)
     period = policy.get('period_minutes')
     latest, weights = rules.account_snapshot(session, day)
+    account = session.get(HoldingSnapshotContext, latest.id) if latest else None
     broker_rows = {r['code']: r for r in json.loads(latest.rows_json)} if latest else {}
     result = {'date': str(day), 'enabled': config.enabled, 'include_holdings': config.include_holdings,
               'invalid': booked['invalid_codes'], 'count': booked['count'], 'period': period,
@@ -124,6 +127,8 @@ def dashboard(session, now=None, etf=None, policy=None):
             'code': code, 'name': scope['names'].get(code, code), 'source': holding['source'],
             'quantity': holding['quantity'], 'weight': round(float(weight), 2) if quantity == holding['quantity'] else None,
             'prior_low': float(low) if low else None, 'prior_date': str(prior) if low else None,
+            'scenarios': scenarios(row_value(broker), account.total_assets)
+            if broker and account and account.complete and weight is not None else [],
             'broker_price': broker.get('quote_price'), 'broker_cost': broker.get('cost_price'),
             'sample_time': iso(sample.bar_time) if sample else None, 'price': float(sample.close) if sample else None,
             'state': state, 'selected': code in selected, 'closed': str(last_day) if last_day else None,
@@ -138,7 +143,7 @@ def dashboard(session, now=None, etf=None, policy=None):
 _lock = threading.Lock()
 
 
-def audit(session, code, reason):
+def audit(session, code, reason, include_patterns=False):
     if not reason.strip():
         raise ValueError('请填写原买入依据，不根据价格倒推理由。')
     if not _lock.acquire(blocking=False):
@@ -156,6 +161,14 @@ def audit(session, code, reason):
             raise ValueError('没有可核对的行情，请等待收盘资料或下一次采样。')
         context = {'as_of': board['date'], 'facts': facts,
                    'task': '复核原买入理由，分清哪些前提受到反证、哪些仍需验证。active 表示风险触发，未提供的检查均未知。'}
+        if include_patterns:
+            from .trade_analysis import analyze
+            from .trade_behaviour import repeat_patterns
+            patterns = repeat_patterns(analyze(session))
+            if patterns:
+                facts.append({'id': 'patterns', 'name': '买入行为汇总', 'groups': patterns})
+                context['task'] += ('关联历史重复行为和本次依据，样本可能重叠。五日涨跌为未扣费复权观察，'
+                                    '不等于实际盈亏。不可据此断言本次存在相同行为或情绪问题。')
         model = resolve_model(refresh=True)
         fingerprint = hashlib.sha256(json.dumps([context, model, 1], sort_keys=True).encode()).hexdigest()
         store = RuntimeStore()
@@ -168,9 +181,16 @@ def audit(session, code, reason):
         result = request_audit(context, model=model)
         labels = {'thesis': '买入理由', 'quotes': '行情覆盖'}
         labels.update({f['id']: ('盘中' if f['id'].startswith('intraday-') else '收盘') + ' · ' + f['name']
-                       for f in facts[2:]})
+                       for f in facts[2:] if f['id'] != 'patterns'})
+        if facts[-1]['id'] == 'patterns':
+            labels['patterns'] = '历史行为汇总'
         record = {'model': model, 'fingerprint': fingerprint, 'result': result, 'created_at': utc_now().isoformat(),
                   'labels': labels}
+        archive = {**record, 'facts': facts}
+        session.add(HoldingAuditHistory(code=code, reason=reason.strip(),
+            created_at=datetime.fromisoformat(record['created_at']).replace(tzinfo=None),
+            report_json=json.dumps(archive, ensure_ascii=False)))
+        session.commit()
         store.write(key, record)
         return {**record, 'cached': False}
     finally:

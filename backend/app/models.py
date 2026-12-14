@@ -562,6 +562,25 @@ class TradeJournal(SQLModel, table=True):
     created_at: datetime = Field(default_factory=datetime.utcnow)
 
 
+class HoldingAuditHistory(SQLModel, table=True):
+    __tablename__ = 'holding_audit_history'
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    code: str
+    created_at: datetime
+    reason: str
+    report_json: str
+
+
+class TradeFeeRecord(SQLModel, table=True):
+    """Metadata for new or explicitly reconciled fees. Legacy trades stay untouched."""
+    __tablename__ = 'trade_fee_record'
+
+    trade_id: int = Field(primary_key=True, foreign_key='tradejournal.id')
+    mode: str
+    breakdown: Optional[str] = None
+
+
 class HoldingReconciliationSnapshot(SQLModel, table=True):
     __tablename__ = 'holding_reconciliation_snapshot'
 

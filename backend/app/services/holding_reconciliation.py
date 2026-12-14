@@ -8,7 +8,10 @@ from sqlalchemy.dialects.sqlite import insert
 from sqlmodel import select
 
 from ..models import (HoldingReconciliationSnapshot as Snapshot, HoldingSnapshotContext as Context,
-                      Stock, StrategyShortSnapshot)
+                      Stock, StrategyShortSnapshot, TradeJournal)
+from .journal_service import JournalService
+from .holding_scope import cutoff_for
+from . import trade_fees as fees
 from .holding_scope import SH, positions, utc
 from .runtime_state import utc_now
 from .strategy_value_versions import snapshot_record
@@ -23,9 +26,9 @@ def money(value):
 def row_value(row):
     if row['quantity'] == 0:
         return Decimal(0)
-    if row['market_value'] is not None:
+    if row.get('market_value') is not None:
         return money(row['market_value'])
-    if row['quote_price'] is not None:
+    if row.get('quote_price') is not None:
         return money(Decimal(str(row['quote_price'])) * row['quantity'])
     return None
 
@@ -36,6 +39,8 @@ def validate_amounts(rows, complete, account):
     if any(money(value) != Decimal(str(value)) for value in account.values()):
         raise ValueError('账户金额最多保留两位小数')
     for row in rows:
+        if row.get('broker_pnl') is not None and money(row['broker_pnl']) != Decimal(str(row['broker_pnl'])):
+            raise ValueError('持仓盈亏最多保留两位小数')
         amount, quote, shares = row['market_value'], row['quote_price'], row['quantity']
         if row['quantity_source'] == 'estimated' and (not amount or not quote or not shares):
             raise ValueError(f"{row['code']} 推算股数需要正市值和现价")
@@ -94,6 +99,42 @@ def strategy_lists(session, day, codes):
     return result, value.version if value else None
 
 
+def reconcile(entry, qty, position, traded):
+    """Value both sides at the screenshot price. A fee gap is only a hypothesis."""
+    result = {'issues': []}
+    if not entry or qty is None:
+        return result
+    quote, shares = entry.get('quote_price'), entry['quantity']
+    if quote and entry.get('market_value') is not None:
+        result['market_gap'] = fees.money(fees.dec(entry['market_value']) - fees.dec(quote) * qty)
+    if shares != qty or not position:
+        return result
+    result['ledger_cost'] = position['cost_price']
+    if entry.get('cost_price') is not None:
+        gap = fees.dec(entry['cost_price']) - fees.dec(position['cost_price'])
+        result['cost_gap'] = float(gap)
+        if gap:
+            result['issues'].append('成本口径或费用')
+    if quote:
+        result['ledger_pnl'] = fees.valuation(position, quote)['unrealized_pnl']
+        if entry.get('broker_pnl') is not None:
+            gap = money(entry['broker_pnl']) - money(result['ledger_pnl'])
+            result['pnl_gap'] = float(gap)
+            if gap:
+                result['issues'].append('盈亏差异')
+            if all(t.direction == 'buy' for t in traded):
+                result['possible_fee_gap'] = float(-gap)
+    return result
+
+
+def scenarios(market, assets):
+    if not market or not assets:
+        return []
+    return [{'shock': shock, 'pnl': fees.money(fees.dec(market) * shock / 100),
+             'impact': fees.money(fees.dec(market) * shock / fees.dec(assets))}
+            for shock in (-10, -5, -3, 5, 10)]
+
+
 def snapshot_view(session, snapshot):
     day = snapshot.snapshot_date
     context = session.get(Context, snapshot.id)
@@ -106,6 +147,12 @@ def snapshot_view(session, snapshot):
     prior_context = session.get(Context, previous.id) if previous else None
     prior_complete = bool(prior_context and prior_context.complete)
     ledger = positions(session, day, include_manual=False)
+    cutoff = cutoff_for(day)
+    basis = JournalService().get_position_map(session, cutoff)
+    trades = {}
+    for trade in session.exec(select(TradeJournal).where(TradeJournal.traded_at < cutoff)):
+        trades.setdefault(trade.stock_code, []).append(trade)
+    records = fees.records(session)
     invalid = set(ledger['invalid_codes'])
     codes = set(saved) | {code for code, row in prior.items() if row['quantity']}
     if complete:
@@ -126,7 +173,14 @@ def snapshot_view(session, snapshot):
         details = entry or {'code': code, 'name': prior.get(code, {}).get('name') or names.get(code, code),
                             'quantity': broker, 'quantity_source': None, 'market_value': None,
                             'cost_price': None, 'quote_price': None}
-        rows.append({**details, 'ledger_quantity': quantity, 'previous_quantity': before,
+        history = trades.get(code, [])
+        check = reconcile(entry, quantity, basis.get(code), history)
+        if entry and any(fees.state(t, records.get(t.id)) == 'pending' for t in history):
+            check['issues'].append('有待补费用')
+        if entry and any(fees.state(t, records.get(t.id)) == 'estimated' for t in history):
+            check['issues'].append('含预估费用')
+        rows.append({**details, **check, 'scenarios': scenarios(market, account.get('total_assets')),
+                     'ledger_quantity': quantity, 'previous_quantity': before,
                      'difference': broker - quantity if broker is not None and quantity is not None else None,
                      'change': broker - before if broker is not None and before is not None else None,
                      'weight_pct': float(market) * 100 / account['total_assets']
@@ -147,6 +201,9 @@ def save_snapshot(session, day, items, complete=False, account=None):
     if unknown := codes - names.keys():
         raise ValueError('请核对未匹配的股票代码 ' + '、'.join(sorted(unknown)))
     payload = [item.model_dump(mode='json') for item in sorted(items, key=lambda row: row.code)]
+    for row in payload:
+        if row.get('broker_pnl') is None:
+            row.pop('broker_pnl', None)
     amounts = account.model_dump(exclude_none=True) if account else {}
     validate_amounts(payload, complete, amounts)
     # Preserve the original fingerprint for old clients and partial snapshots without account data.

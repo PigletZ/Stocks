@@ -48,6 +48,7 @@
 
       <DataRevisions v-if="tab === 'revisions'" />
       <div v-if="tab === 'settings'" class="section-stack">
+        <FeeSettings />
         <SystemMaintenance @completed="load" />
         <section class="panel"><div class="section-heading"><div><h2>配置状态</h2><p>{{ status.configuration.note }}</p></div><small>版本 {{ status.runtime.version || '未知' }} · 服务启动 {{ formatTime(status.runtime.started_at) }}</small></div><div class="configuration-grid"><div><span>Tushare 凭据</span><strong>{{ status.configuration.tushare_configured ? '已配置，权限见诊断' : '未配置' }}</strong></div><div><span>登录验证</span><strong>{{ status.configuration.authentication_configured ? '已配置' : '未配置' }}</strong></div><div><span>公网访问白名单</span><strong>{{ status.configuration.public_host_configured ? '已配置' : '使用本地开发默认值' }}</strong></div></div></section>
         <section class="panel"><div class="section-heading"><div><h2>常用配置</h2><p>保存后对后续数据请求、缓存清理和状态判断生效。已有缓存不会因接口失败而被空数据覆盖。</p></div><small>最近保存 {{ formatTime(status.configuration.preferences_saved_at) }}</small></div>
@@ -60,6 +61,7 @@
 </template>
 
 <script setup lang="ts">
+import FeeSettings from "../components/system/FeeSettings.vue"
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute,useRouter } from 'vue-router'
 import { checkSystemDataSource, fetchSystemStatus, saveSystemPreferences } from '../api/client'
