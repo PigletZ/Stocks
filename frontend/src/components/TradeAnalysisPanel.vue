@@ -118,6 +118,17 @@ small { display: block; }
 .panels { grid-template-columns: repeat(auto-fit,minmax(min(100%,355px),1fr)); gap: 20px; }
 .metrics div { padding: 14px; background: #1a2b42; border-radius: 7px; }
 .metrics b { display: block; font-size: 19px; margin-top: 5px; }
+.metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.analysis p { margin: 9px 0; }
+@media (max-width: 1100px) {
+  .metrics { grid-template-columns: repeat(2, minmax(0,1fr)); }
+}
+@media (max-width: 760px) {
+  .analysis { padding: 12px; }
+  .metrics div { padding: 9px; }
+  .metrics b { font-size: 16px; }
+  .panels section { overflow-x: auto; }
+}
 .scroll { overflow-x: auto; }
 table { border-collapse: collapse; font-size: 13px; width: 100%; text-align: right; }
 .scroll table { white-space: nowrap; }

@@ -850,4 +850,16 @@ onUnmounted(() => { noteRequest++; statsRequest++; monthLoader.dispose(); trades
   padding: 10px 14px;
   margin-top: 12px;
 }
+@media (max-width: 760px) {
+  .page { padding: 12px; }
+  .page-header { gap: 12px; }
+  .tab-nav { display: grid; width: 100%; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 4px; }
+  .tab-btn { padding: 9px 0; font-size: 12px; }
+  .panel { min-width: 0; padding: 12px; overflow-x: auto; }
+  .panel-title { flex-wrap: wrap; }
+  .stats-row { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; }
+  .stat-card { padding: 10px; overflow-wrap: anywhere; }
+  .stat-value { font-size: 17px; }
+  .note-layout { grid-template-columns: minmax(0,1fr); }
+}
 </style>
