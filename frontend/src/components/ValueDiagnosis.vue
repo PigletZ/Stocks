@@ -97,4 +97,10 @@ small { display: block; }
 table { border-collapse: collapse; width: 100%; font-size: 13px; }
 th, td { border-bottom: 1px solid #2d405a; padding: 7px; text-align: left; }
 .pass { color: #93d8ab; } .fail { color: #f7aaaa; }
+@media (max-width:600px) {
+  .diagnosis { padding:12px; }
+  .controls { display:grid; grid-template-columns:auto minmax(0,1fr) auto; gap:6px; }
+  .controls input { width:100%; padding-inline:6px; }
+  .controls button { padding-inline:8px; }
+}
 </style>

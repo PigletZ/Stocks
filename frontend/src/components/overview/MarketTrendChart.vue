@@ -14,7 +14,7 @@ let observer: ResizeObserver | null = null
 function update() {
   if (!chart) return
   const compact = (container.value?.clientWidth || 0) < 900
-  if (container.value) container.value.style.height = compact ? '590px' : '245px'
+  if (container.value) container.value.style.height = compact ? '630px' : '245px'
   chart.resize()
   const rows = props.history.slice(-props.range)
   const dates = rows.map(r => r.date)
@@ -30,7 +30,7 @@ function update() {
     grid: compact
       ? [{ left: 58, right: 24, top: 42, height: 120 }, { left: 58, right: 24, top: 232, height: 120 }, { left: 58, right: 24, top: 422, height: 120 }]
       : [{ left: '4%', width: '25%', top: 42, height: 150 }, { left: '39%', width: '25%', top: 42, height: 150 }, { left: '73%', width: '25%', top: 42, height: 150 }],
-    tooltip: { trigger: 'axis', valueFormatter: (v: unknown) => typeof v === 'number' ? v.toFixed(1) : '—' },
+    tooltip: { confine: true, trigger: 'axis', valueFormatter: (v: unknown) => typeof v === 'number' ? v.toFixed(1) : '—' },
     axisPointer: { link: [{ xAxisIndex: 'all' }] },
     legend: { bottom: 0, textStyle: { color: '#9ca3af' }, data: ['上涨占比(%)', '成交额(亿)', '涨停(家)', '跌停(家)'] },
     xAxis: [axis(0), axis(1), axis(2)],

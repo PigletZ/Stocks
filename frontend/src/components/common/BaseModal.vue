@@ -1,10 +1,10 @@
 <template>
   <Teleport to="body">
     <div v-if="visible" class="modal-overlay" @click.self="$emit('close')">
-      <div class="modal-card" :style="{ width }">
+      <div class="modal-card" role="dialog" aria-modal="true" :aria-label="title" :style="{ width }">
         <div class="modal-header">
           <span>{{ title }}</span>
-          <button class="modal-close" @click="$emit('close')">✕</button>
+          <button class="modal-close" aria-label="关闭" @click="$emit('close')">✕</button>
         </div>
         <div class="modal-body">
           <slot />
@@ -81,5 +81,13 @@ defineEmits<{
   justify-content: flex-end;
   gap: 10px;
   padding: 0 18px 18px;
+}
+@media (max-width:820px), (max-width:960px) and (max-height:500px) {
+  .modal-overlay { padding:calc(10px + var(--safe-top)) calc(10px + var(--safe-right)) calc(10px + var(--safe-bottom)) calc(10px + var(--safe-left)); }
+  .modal-card { max-width:100%; max-height:100%; display:flex; flex-direction:column; }
+  .modal-header { padding:4px 6px 4px 14px; }
+  .modal-close { min-width:44px; font-size:18px; }
+  .modal-body { padding:12px; overflow:auto; overscroll-behavior:contain; }
+  .modal-footer { flex-wrap:wrap; padding:6px 12px 12px; }
 }
 </style>

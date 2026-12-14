@@ -248,4 +248,13 @@ watch(() => [props.visible, props.code, props.asOf], ([visible]) => {
   color: #6b7280;
   font-size: 14px;
 }
+@media (max-width:820px), (max-width:960px) and (max-height:500px) {
+  .modal-overlay { padding:calc(8px + var(--safe-top)) calc(8px + var(--safe-right)) calc(8px + var(--safe-bottom)) calc(8px + var(--safe-left)); }
+  .stock-detail-popup { max-width:100%; max-height:100%; }
+  .popup-header { padding:6px 10px; }
+  .popup-title { flex-wrap:wrap; gap:6px; }
+  .popup-body { padding:6px; overflow:auto; }
+  .chart-section { height:clamp(220px,52vh,480px); min-height:210px; }
+  .close-btn { min-width:44px; }
+}
 </style>

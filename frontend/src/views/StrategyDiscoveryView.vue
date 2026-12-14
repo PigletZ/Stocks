@@ -73,7 +73,7 @@
         <p v-if="watchMessage" class="notice" role="status">{{ watchMessage }}</p>
         <p v-if="data.total === 0" class="state">所选交易日暂无符合条件的股票。</p>
         <div v-if="data.items.length" class="table-wrap">
-          <table>
+          <table class="candidate-list">
             <thead>
               <tr><th scope="col">股票</th><th scope="col">收盘与涨幅</th><th scope="col">成交额</th><th scope="col">突破与位置</th><th scope="col">操作</th></tr>
             </thead>
@@ -97,11 +97,11 @@
                     </div>
                     <small v-if="!item.peer_evidence?.some(board => board.pool)">{{ item.peer_evidence ? '三板暂无同业样本' : '缺行业分类，暂无佐证' }}</small>
                   </td>
-                  <td>
+                  <td data-label="收盘与涨幅">
                     <strong>{{ item.close.toFixed(2) }} 元</strong>
                     <small class="up">+{{ item.daily_change_pct.toFixed(2) }}% · 复权</small>
                   </td>
-                  <td>
+                  <td data-label="成交额">
                     <strong class="signal">{{ item.amount_multiple.toFixed(2) }} 倍</strong>
                     <small>{{ yuan(item.amount) }} · 基准 {{ yuan(item.typical_amount) }}</small>
                   </td>
@@ -378,5 +378,22 @@ a, .signal { color: #9ac9fc; text-decoration: none; }
 @media (max-width: 870px) {
   .discovery { padding: 18px; }
   .overview { grid-template-columns: 1fr; }
+}
+@media (max-width:680px) {
+  .discovery { padding:12px; }
+  .module-tabs { margin-bottom:14px; }
+  .module-tabs button { flex:1; font-size:14px; }
+  h1 { font-size:22px; }
+  .date-tools { display:grid; width:100%; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; text-align:center; }
+  .date-tools input { grid-column:span 2; width:100%; }
+  .overview,.results,.rules { padding:12px; margin:12px 0; }
+  .headline { grid-template-columns:auto 1fr; align-items:center; gap:4px 10px; }
+  .headline strong { font-size:23px; }
+  .headline span:last-child { grid-column:1/-1; }
+  .strategy-views { gap:4px; }
+  .strategy-views button { padding:6px; flex:1; }
+  .evidence-actions { max-width:none; }
+  .index-metrics { grid-template-columns:1fr; }
+  .index-metrics div { display:flex; flex-wrap:wrap; gap:6px; justify-content:space-between; }
 }
 </style>

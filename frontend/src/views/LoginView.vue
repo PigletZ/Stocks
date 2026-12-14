@@ -164,4 +164,11 @@ async function onSubmit() {
   opacity: 0.6;
   cursor: not-allowed;
 }
+@media (max-width:820px), (max-width:960px) and (max-height:500px) {
+  .login-page {
+    width:100%; height:auto; min-height:var(--screen-height, 100vh); min-height:100dvh;
+    padding:calc(18px + var(--safe-top)) calc(16px + var(--safe-right)) calc(18px + var(--safe-bottom)) calc(16px + var(--safe-left));
+  }
+  .login-card { max-width:100%; padding:24px; }
+}
 </style>

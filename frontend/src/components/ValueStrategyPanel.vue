@@ -51,7 +51,7 @@
       <section class="panel results">
         <p v-if="!current.items.length" role="status">这期暂无通过财务和估值筛选的股票。</p>
         <div v-else class="table-wrap">
-          <table>
+          <table class="candidate-list">
             <thead>
               <tr><th scope="col">股票</th><th scope="col">正常化市盈率</th><th scope="col">现金流与风险</th><th scope="col">依据</th></tr>
             </thead>
@@ -60,9 +60,9 @@
                 <tr>
                   <td><router-link :to="{ name: 'stock-detail', params: { code: item.code } }">{{ item.name }}</router-link>
                     <small>{{ item.code }} · {{ item.industry }} · {{ item.close.toFixed(2) }} 元</small></td>
-                  <td><strong>{{ item.normalized_pe.toFixed(2) }} 倍</strong>
+                  <td data-label="正常化市盈率"><strong>{{ item.normalized_pe.toFixed(2) }} 倍</strong>
                     <small>同行 {{ item.peer_pe.toFixed(2) }} 倍 · 低 {{ percentage(item.discount) }}</small></td>
-                  <td><strong>覆盖 {{ item.cash_coverage.toFixed(2) }} 倍</strong><small>{{ riskText(item) }}</small></td>
+                  <td data-label="现金流与风险"><strong>覆盖 {{ item.cash_coverage.toFixed(2) }} 倍</strong><small>{{ riskText(item) }}</small></td>
                   <td><button :aria-expanded="expanded === item.code" @click="expanded = expanded === item.code ? '' : item.code">
                     {{ expanded === item.code ? '收起' : '展开' }}</button>
                     <router-link v-if="current.date" class="review-link"
@@ -213,4 +213,10 @@ td strong { color: #e8f0fa; }
 .paging { justify-content: center; margin-top: 14px; }
 .error { color: #fecaca; }
 summary { cursor: pointer; }
+@media (max-width:680px) {
+  .panel { padding:12px; margin:12px 0; }
+  h1 { font-size:22px; }
+  .controls { min-width:0; gap:8px; }
+  .controls select { max-width:70%; }
+}
 </style>

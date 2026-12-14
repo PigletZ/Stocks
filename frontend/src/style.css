@@ -1,3 +1,12 @@
+:root {
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+}
+
+html { -webkit-text-size-adjust: 100%; }
+
 * {
   margin: 0;
   padding: 0;
@@ -44,4 +53,71 @@ a {
 
 a:hover {
   color: #93c5fd;
+}
+
+@media (max-width:820px), (max-width:960px) and (max-height:500px) {
+  body { color-scheme: dark; }
+  :is(#app, .modal-overlay) select:not([multiple]) {
+    appearance: none;
+    -webkit-appearance: none;
+    padding-right: 30px !important;
+    background-image: linear-gradient(45deg, transparent 50%, #a6bddc 50%), linear-gradient(135deg, #a6bddc 50%, transparent 50%);
+    background-position: right 15px center, right 10px center;
+    background-size: 5px 5px;
+    background-repeat: no-repeat;
+  }
+  /* Prevent iOS focus zoom without restricting pinch gestures. */
+  body :is(input, textarea, select) {
+    font-size: 16px !important;
+    min-width: 0;
+    max-width: 100%;
+  }
+  body input[type=date] { display: block; text-align: center; }
+  body input::-webkit-date-and-time-value { text-align: center; }
+  body :is(button, select, textarea, input:not([type=checkbox],[type=radio],[type=range],[type=hidden])) {
+    min-height: 42px;
+  }
+  body :is(button, a, summary) { touch-action: manipulation; }
+  body :is(input[type=checkbox], input[type=radio]) { width: 19px; height: 19px; flex-shrink: 0; }
+  .main-content :is(.table-wrap, .table-container, .table-scroll) { max-width: 100%; overflow-x: auto; }
+  .main-content > * { min-width: 0; overflow-wrap: anywhere; }
+}
+
+@media (max-width:680px) {
+  #app :is(.fills, .snapshot-panel)[open] {
+    padding: calc(12px + var(--safe-top)) 12px calc(16px + var(--safe-bottom));
+  }
+}
+
+@media (max-width:600px) {
+  #app :is(.limit-tab, .top-gainers-tab, .ranking-panel) { padding:10px; }
+  #app :is(.limit-tab, .top-gainers-tab) :is(.header-controls, .pagination, .sort-toggle) { gap:6px; flex-wrap:wrap; }
+  #app :is(.limit-tab, .top-gainers-tab) :is(td, th) { padding:8px; }
+}
+
+/* Keep the figure, evidence and actions for each candidate together on phones. */
+@media (max-width:680px) {
+  .discovery .candidate-list,
+  .discovery .candidate-list > tbody { display:block; }
+  .discovery .candidate-list > thead {
+    position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%);
+  }
+  .discovery .candidate-list > tbody > tr {
+    display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px 12px;
+    margin-top:10px; padding:12px; border:1px solid #2b415e; border-radius:9px; background:#122238;
+  }
+  .discovery .candidate-list > tbody > tr > td {
+    display:block; min-width:0; grid-column:1/-1; padding:0; border:0; white-space:normal; line-height:1.6;
+  }
+  .discovery .candidate-list td[data-label]::before {
+    display:block; content:attr(data-label); color:#afbed1; font-size:12px; margin-bottom:2px;
+  }
+  .discovery .candidate-list > tbody > tr > td[data-label] { grid-column:auto; }
+  .discovery .candidate-list > tbody > tr > td:first-child > a:first-child { font-size:17px; font-weight:600; }
+  .discovery .candidate-list > tbody > tr > td:last-child:not([colspan]) {
+    display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px;
+    border-top:1px solid #304561; padding-top:8px;
+  }
+  .discovery .candidate-list td:last-child > a { margin:0; display:flex; align-items:center; min-height:42px; }
+  .discovery .candidate-list button { min-width:72px; font-size:13px; }
 }

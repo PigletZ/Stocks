@@ -9,7 +9,7 @@
         <input
           v-model="keyword"
           class="picker-input"
-          :placeholder="modelValue.length ? '' : '搜索股票代码/名称，最多 10 只（不支持银行股）'"
+          :placeholder="modelValue.length ? '' : '代码或名称，最多 10 只（不含银行股）'"
           @input="onInput"
           @focus="onInput"
           @blur="onBlur"
@@ -22,7 +22,7 @@
           v-for="item in candidates"
           :key="item.code"
           class="dropdown-item"
-          @mousedown.prevent="pick(item)"
+          @mousedown.prevent @click="pick(item)"
         >
           <span class="di-name">{{ item.name }}</span>
           <span class="di-code">{{ item.code }}</span>
@@ -81,7 +81,7 @@ function onInput() {
 }
 
 function onBlur() {
-  // 延迟关闭，让 mousedown 先触发
+  // 等待触屏点按完成后再关闭候选列表
   if (blurTimer) clearTimeout(blurTimer)
   blurTimer = setTimeout(() => (dropdownVisible.value = false), 150)
 }
@@ -93,6 +93,7 @@ function pick(item: StockListItem) {
   emit('update:modelValue', [...props.modelValue, { code: item.code, name: item.name }])
   keyword.value = ''
   candidates.value = []
+  dropdownVisible.value = false
 }
 
 function remove(code: string) {
@@ -233,5 +234,13 @@ onUnmounted(() => { loader.dispose(); if (searchTimer) clearTimeout(searchTimer)
 
 .picker-count.full {
   color: #f59e0b;
+}
+@media (max-width:600px) {
+  .stock-picker { flex-wrap:wrap; gap:8px; }
+  .picker-input-wrap { min-width:0; flex-basis:100%; }
+  .picker-input { flex:1 1 200px; min-width:0; }
+  .chip-remove { min-width:32px; }
+  .chips { padding:4px 8px; }
+  .dropdown { max-height:36vh; }
 }
 </style>

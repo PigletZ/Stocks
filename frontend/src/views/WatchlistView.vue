@@ -100,11 +100,11 @@
       <template v-else>
         <div class="form-row">
           <label>成本价</label>
-          <input v-model.number="holdingModal.costPrice" type="number" step="0.001" min="0.001" class="modal-input" />
+          <input v-model.number="holdingModal.costPrice" type="number" inputmode="decimal" step="0.001" min="0.001" class="modal-input" />
         </div>
         <div class="form-row">
           <label>数量（股）</label>
-          <input v-model.number="holdingModal.quantity" type="number" step="100" min="1" class="modal-input" />
+          <input v-model.number="holdingModal.quantity" type="number" inputmode="numeric" step="1" min="1" class="modal-input" />
         </div>
         <div v-if="holdingModal.error" class="modal-error">{{ holdingModal.error }}</div>
       </template>
@@ -639,5 +639,19 @@ onMounted(() => {
 
 .search-item .code {
   color: #9ca3af;
+}
+@media (max-width:820px), (max-width:960px) and (max-height:500px) {
+  .watchlist { padding:12px; height:auto; overflow:visible; }
+  .header,.group-title { flex-wrap:wrap; gap:8px; margin-bottom:10px; }
+  .header h1 { font-size:19px; }
+  .header-actions button { padding:6px 10px; }
+  .group-title { padding:4px 10px; }
+  .group-name { min-height:44px; flex:1; }
+  .group-actions { gap:14px; }
+  .group-actions button { min-width:44px; }
+  .stock-card { display:block; padding:14px 14px 2px; }
+  .stock-quote,.stock-position { flex-wrap:wrap; }
+  .stock-actions { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); margin-top:10px; border-top:1px solid #36435a; }
+  .stock-actions .btn-link { display:grid; place-items:center; min-height:44px; font-size:14px; }
 }
 </style>

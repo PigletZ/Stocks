@@ -4,7 +4,7 @@
     <div class="page-header">
       <h1>复盘日志</h1>
       <div class="tab-nav">
-        <button class="tab-btn" :class="{ active: tab === 'note' }" @click="tab = 'note'">复盘笔记</button>
+        <button class="tab-btn" :class="{ active: tab === 'note' }" @click="switchTab('note')">复盘笔记</button>
         <button class="tab-btn" :class="{ active: tab === 'trades' }" @click="switchTab('trades')">交易台账</button>
         <button class="tab-btn" :class="{ active: tab === 'positions' }" @click="switchTab('positions')">当前持仓</button>
         <button class="tab-btn" :class="{ active: tab === 'analysis' }" @click="switchTab('analysis')">交易分析</button>
@@ -104,16 +104,16 @@
         </div>
         <div class="panel-title">{{ editingId ? '修改交易' : '录入交易' }} · 北京时间</div>
         <form class="trade-form" @submit.prevent="onAddTrade">
-          <input v-model="form.code" placeholder="代码 000001" required maxlength="6" />
-          <select v-model="form.direction">
+          <input inputmode="numeric" aria-label="股票代码" v-model="form.code" placeholder="代码 000001" required maxlength="6" />
+          <select aria-label="买卖方向" v-model="form.direction">
             <option value="" disabled>买卖方向</option>
             <option value="buy">买入</option>
             <option value="sell">卖出</option>
           </select>
-          <input v-model.number="form.price" type="number" step="0.001" min="0.001" placeholder="价格" required />
-          <input v-model.number="form.quantity" type="number" step="1" min="1" placeholder="数量(股)" required />
-          <input v-model.number="form.fee" type="number" step="0.01" min="0" placeholder="费用(元)" />
-          <input v-model="form.traded_at" type="datetime-local" step="any" required />
+          <input inputmode="decimal" aria-label="成交价格" v-model.number="form.price" type="number" step="0.001" min="0.001" placeholder="价格" required />
+          <input inputmode="numeric" aria-label="成交数量（股）" v-model.number="form.quantity" type="number" step="1" min="1" placeholder="数量(股)" required />
+          <label class="fee-field"><span>费用（元）</span><input inputmode="decimal" v-model.number="form.fee" type="number" step="0.01" min="0" placeholder="费用(元)" /></label>
+          <input aria-label="北京时间" v-model="form.traded_at" type="datetime-local" step="any" required />
           <input v-model="form.note" placeholder="备注（可选）" class="note-field" />
           <button type="submit" class="btn-primary" :disabled="adding || !form.direction">{{ adding ? '提交中...' : editingId ? '保存修改' : '添加' }}</button>
           <button v-if="editingId" type="button" class="btn-link" :disabled="adding" @click="resetForm">取消修改</button>
@@ -124,7 +124,7 @@
       <div class="panel">
         <div class="panel-title">
           交易记录（{{ trades.length }} 条）
-          <input v-model="filterCode" class="filter-input" placeholder="按代码过滤" @input="loadTrades" />
+          <input inputmode="numeric" v-model="filterCode" class="filter-input" placeholder="按代码过滤" @input="loadTrades" />
         </div>
         <div v-if="!trades.length" class="empty">暂无交易记录</div>
         <div v-else class="trade-scroll"><table class="result-table">
@@ -144,10 +144,10 @@
                   {{ t.direction === 'buy' ? '买入' : '卖出' }}
                 </span>
               </td>
-              <td>{{ t.price }}</td>
-              <td>{{ t.quantity }}</td>
-              <td>{{ fmtMoney(t.amount) }}</td>
-              <td>{{ t.fee }}</td>
+              <td data-label="成交价">{{ t.price }}</td>
+              <td data-label="数量（股）">{{ t.quantity }}</td>
+              <td data-label="金额（元）">{{ fmtMoney(t.amount) }}</td>
+              <td data-label="费用（元）">{{ t.fee }}</td>
               <td class="note-cell">{{ t.note || '-' }}</td>
               <td><button class="btn-link" :disabled="adding" @click="edit(t)">修改</button>
                 <button class="btn-link danger" :disabled="adding" @click="onDeleteTrade(t.id)">删除</button></td>
@@ -163,7 +163,7 @@
       <div class="panel">
         <div class="panel-title">当前持仓（FIFO 成本，按最新收盘价估值）</div>
         <div v-if="!positions.length" class="empty">暂无持仓</div>
-        <table v-else class="result-table">
+        <table v-else class="result-table positions">
           <thead>
             <tr>
               <th>代码</th><th>名称</th><th>持仓数量</th><th>成本价</th><th>最新价</th>
@@ -174,12 +174,12 @@
             <tr v-for="p in positions" :key="p.code">
               <td class="code">{{ p.code }}</td>
               <td>{{ p.name }}</td>
-              <td>{{ p.quantity }}</td>
-              <td>{{ p.cost_price }}</td>
-              <td>{{ p.close ?? '-' }}</td>
-              <td :class="changeClass(p.unrealized_pnl)">{{ p.unrealized_pnl !== null ? fmtMoney(p.unrealized_pnl) : '-' }}</td>
-              <td :class="changeClass(p.unrealized_pct)">{{ p.unrealized_pct !== null ? p.unrealized_pct + '%' : '-' }}</td>
-              <td :class="changeClass(p.realized_pnl)">{{ fmtMoney(p.realized_pnl) }}</td>
+              <td data-label="持仓数量">{{ p.quantity }}</td>
+              <td data-label="成本价">{{ p.cost_price }}</td>
+              <td data-label="最新价">{{ p.close ?? '-' }}</td>
+              <td data-label="浮动盈亏" :class="changeClass(p.unrealized_pnl)">{{ p.unrealized_pnl !== null ? fmtMoney(p.unrealized_pnl) : '-' }}</td>
+              <td data-label="浮盈比例" :class="changeClass(p.unrealized_pct)">{{ p.unrealized_pct !== null ? p.unrealized_pct + '%' : '-' }}</td>
+              <td data-label="已实现盈亏" :class="changeClass(p.realized_pnl)">{{ fmtMoney(p.realized_pnl) }}</td>
             </tr>
           </tbody>
         </table>
@@ -194,7 +194,7 @@ import { createLatestLoader } from '../utils/latestLoader'
 import HoldingScreenshotPanel from '../components/HoldingScreenshotPanel.vue'
 import TradeScreenshotPanel from '../components/TradeScreenshotPanel.vue'
 import TradeAnalysisPanel from '../components/TradeAnalysisPanel.vue'
-import { useRoute, onBeforeRouteLeave } from 'vue-router'
+import { useRoute, useRouter, onBeforeRouteLeave } from 'vue-router'
 import {
   createJournalTrade,
   editJournalTrade,
@@ -476,11 +476,15 @@ async function loadStats() {
   catch (error) { if (request === statsRequest) { statsReady.value = false; throw error } }
 }
 
+const router = useRouter()
 function switchTab(t: Tab) {
-  tab.value = t
-  if (t === 'trades') loadTrades()
-  if (t === 'positions') loadPositions().catch(() => { dataError.value = '持仓加载失败，请刷新重试。' })
+  router.replace({ query: { ...route.query, tab: t === 'note' ? undefined : t } })
 }
+watch(() => route.query.tab, value => {
+  tab.value = value === 'trades' || value === 'positions' || value === 'analysis' ? value : 'note'
+  if (tab.value === 'trades') loadTrades()
+  if (tab.value === 'positions') loadPositions().catch(() => { dataError.value = '持仓加载失败，请刷新重试。' })
+}, { immediate: true })
 
 function changeClass(n: number | null | undefined) {
   if (n === null || n === undefined) return ''
@@ -861,5 +865,33 @@ onUnmounted(() => { noteRequest++; statsRequest++; monthLoader.dispose(); trades
   .stat-card { padding: 10px; overflow-wrap: anywhere; }
   .stat-value { font-size: 17px; }
   .note-layout { grid-template-columns: minmax(0,1fr); }
+}
+
+.fee-field { display:contents; }
+.fee-field span { display:none; }
+@media (max-width:680px) {
+  .trade-form { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+  .trade-form :is(input,select),.trade-form input[type=datetime-local] { width:100%; min-width:0; }
+  .trade-form :is(.fee-field,.note-field,input[type=datetime-local],button:only-of-type) { grid-column:1/-1; }
+  .fee-field { display:flex; align-items:center; gap:10px; color:#b3c4d8; font-size:14px; }
+  .fee-field span { display:block; }
+  .fee-field input { flex:1; }
+  .result-table,.result-table tbody { display:block; }
+  .result-table thead { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+  .result-table tr {
+    display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); align-items:center; gap:10px 6px;
+    padding:12px; margin-top:10px; background:#111c2c; border-radius:8px;
+  }
+  .trade-scroll tr { grid-template-columns:repeat(4,minmax(0,1fr)); }
+  .result-table td { min-width:0; padding:0; white-space:normal; border:0; font-variant-numeric:tabular-nums; }
+  .result-table td[data-label]::before { display:block; content:attr(data-label); margin-bottom:4px; color:#9fb2cc; font-size:12px; }
+  .result-table .time,.result-table .note-cell { grid-column:1/-1; max-width:none; }
+  .result-table .code { grid-column:1; }
+  .trade-scroll .result-table td:nth-child(3) { grid-column:span 2; font-weight:600; }
+  .trade-scroll .result-table td:last-child { grid-column:1/-1; display:flex; justify-content:space-between; border-top:1px solid #30435a; }
+  .trade-scroll .btn-link { min-width:64px; }
+  .result-table.positions td:nth-child(2) { grid-column:span 2; font-weight:600; }
+  .result-table td.up { color:#f98282; }
+  .result-table td.down { color:#42d493; }
 }
 </style>

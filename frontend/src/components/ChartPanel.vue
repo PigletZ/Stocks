@@ -49,7 +49,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted, watch, computed } from 'vue'
+import { ref, nextTick, onMounted, onUnmounted, watch, computed } from 'vue'
 import type { CSSProperties } from 'vue'
 import { createChart, CrosshairMode } from 'lightweight-charts'
 import type { ISeriesApi, IChartApi, CandlestickData, HistogramData, LineData, MouseEventParams } from 'lightweight-charts'
@@ -78,7 +78,9 @@ let ma10Series: ISeriesApi<'Line'> | null = null
 let ma20Series: ISeriesApi<'Line'> | null = null
 let openLineSeries: ISeriesApi<'Line'> | null = null
 
+const tooltipEl = ref<HTMLElement>()
 const tooltipVisible = ref(false)
+function hideTooltip() { tooltipVisible.value = false }
 const tooltipStyle = ref<CSSProperties>({ left: '0px', top: '0px' })
 const tooltipData = ref<{
   time?: string
@@ -194,28 +196,23 @@ function updateTooltip(param: MouseEventParams) {
     openLine: openLineData?.value,
   }
 
-  const containerRect = chartContainer.value?.getBoundingClientRect()
-  if (containerRect) {
-    const viewportX = containerRect.left + param.point.x
-    const viewportY = containerRect.top + param.point.y
-    let left = viewportX + 12
-    let top = viewportY + 12
-    // 防止 tooltip 超出视口右边界
-    if (left + 150 > window.innerWidth) {
-      left = viewportX - 158
-    }
-    // 防止 tooltip 超出视口下边界
-    if (top + 260 > window.innerHeight) {
-      top = viewportY - 270
-    }
-    tooltipStyle.value = {
-      position: 'fixed',
-      left: `${left}px`,
-      top: `${top}px`,
-    }
-  }
-
   tooltipVisible.value = true
+  const point = param.point
+  nextTick(() => {
+    const rect = chartContainer.value?.getBoundingClientRect()
+    const box = tooltipEl.value
+    if (!rect || !box) return
+    const x = rect.left + point.x
+    const y = rect.top + point.y
+    const maxX = window.innerWidth - box.offsetWidth - 8
+    const maxY = window.innerHeight - box.offsetHeight - 8
+    const left = x + 12 <= maxX ? x + 12 : x - box.offsetWidth - 12
+    const top = y + 12 <= maxY ? y + 12 : y - box.offsetHeight - 12
+    tooltipStyle.value = {
+      left: Math.max(8, Math.min(maxX, left)) + 'px',
+      top: Math.max(8, Math.min(maxY, top)) + 'px',
+    }
+  })
 }
 
 function initChart() {
@@ -250,6 +247,7 @@ function initChart() {
       },
     },
     autoSize: true,
+    handleScroll: { vertTouchDrag: false },
   })
 
   candleSeries = chart.addCandlestickSeries({
@@ -364,9 +362,11 @@ function updateChart() {
 onMounted(() => {
   initChart()
   updateChart()
+  window.addEventListener('scroll', hideTooltip, true)
 })
 
 onUnmounted(() => {
+  window.removeEventListener('scroll', hideTooltip, true)
   chart?.remove()
 })
 
@@ -443,5 +443,9 @@ watch(() => [props.bars, props.currentIndex, props.displayStartIndex, props.disp
 
 .down {
   color: #22c55e;
+}
+@media (max-height:500px) {
+  .custom-tooltip { font-size:11px; padding:5px 8px; }
+  .tooltip-row { line-height:1.28; }
 }
 </style>

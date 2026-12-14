@@ -17,7 +17,7 @@
     </nav>
     <p v-if="ready && !rows.length" role="status">本日暂无跟踪中的修复提醒。</p>
     <div v-if="rows.length" class="table-wrap">
-      <table>
+      <table class="candidate-list">
         <thead>
           <tr><th scope="col">股票</th><th scope="col">修复状态</th><th scope="col">近 3 日迹象</th><th scope="col">依据</th></tr>
         </thead>
@@ -26,11 +26,11 @@
             <tr>
               <td><router-link :to="{ name: 'stock-detail', params: { code: row.code } }">{{ row.name }}</router-link>
                 <small>{{ row.code }} · {{ row.industry }}<template v-if="!row.in_value_list"> · 已离开价值榜</template></small></td>
-              <td><strong :class="row.status">{{ row.end_reason ? ending[row.end_reason] : labels[row.status] }}</strong>
+              <td data-label="修复状态"><strong :class="row.status">{{ row.end_reason ? ending[row.end_reason] : labels[row.status] }}</strong>
                 <small v-if="row.ended_on">结束 {{ row.ended_on }}</small>
                 <small v-if="row.first_signal && row.notify_eligible === false">低于当前提醒门槛</small>
                 <small v-if="row.first_signal">首次 {{ row.first_signal }}<template v-if="row.confirmed_on"> · 确认 {{ row.confirmed_on }}</template></small></td>
-              <td>
+              <td data-label="近 3 日迹象">
                 <strong v-if="row.evidence">相对同行 {{ signed(row.evidence.relative_return * 100, ' 个百分点') }}</strong>
                 <small v-if="row.fixed_peers">同组折价 {{ discount(row.fixed_peers.start_discount) }} → {{ discount(row.fixed_peers.current_discount) }}</small>
                 <small v-else-if="row.entry_basis || row.discount != null">

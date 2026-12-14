@@ -29,7 +29,10 @@
       <table class="stock-table">
         <thead>
           <tr>
-            <th @click="setSort('code')">代码 {{ sortIndicator('code') }}</th>
+            <th class="identity">
+              <button @click="setSort('code')">代码 {{ sortIndicator('code') }}</button>
+              <button class="mobile-name" @click="setSort('name')">名称 {{ sortIndicator('name') }}</button>
+            </th>
             <th @click="setSort('name')">名称 {{ sortIndicator('name') }}</th>
             <th @click="setSort('close')">最新价 {{ sortIndicator('close') }}</th>
             <th @click="setSort('change_pct')">涨跌幅 {{ sortIndicator('change_pct') }}</th>
@@ -46,7 +49,9 @@
         </thead>
         <tbody>
           <tr v-for="stock in stocks" :key="stock.code">
-            <td>{{ stock.code }}</td>
+            <td class="identity">
+              <router-link :to="`/stock/${stock.code}`"><strong class="mobile-name">{{ stock.name }}</strong>{{ stock.code }}</router-link>
+            </td>
             <td>{{ stock.name }}</td>
             <td>{{ stock.close != null ? stock.close.toFixed(2) : '-' }}</td>
             <td :class="{ up: (stock.change_pct || 0) > 0, down: (stock.change_pct || 0) < 0 }">
@@ -399,5 +404,30 @@ onMounted(() => {
 .page-info {
   font-size: 13px;
   color: #9ca3af;
+}
+button.mobile-name,.mobile-name { display:none; }
+.identity button { background:none; padding:0; border:0; color:inherit; font:inherit; }
+.identity a { color:inherit; text-decoration:none; }
+@media (max-width:820px), (max-width:960px) and (max-height:500px) {
+  .stock-list { padding:12px; min-height:460px; }
+  .header,.header-actions,.filters,.pagination { gap:8px; flex-wrap:wrap; }
+  .header,.filters { margin-bottom:10px; }
+  .header h1 { font-size:18px; }
+  .header-actions button { padding:6px 9px; }
+  .filters input { max-width:none; }
+  .stock-table { border-collapse:separate; border-spacing:0; }
+  .stock-table :is(th,td) { padding:8px; font-size:14px; }
+  .stock-table :is(th,td):nth-child(2) { display:none; }
+  .identity { position:sticky; left:0; z-index:1; background:#111827; box-shadow:2px 0 4px #0003; }
+  .stock-table th.identity { z-index:2; padding:0 4px; }
+  .identity button { display:inline-block; min-width:44px; }
+  .identity a { display:flex; flex-direction:column; justify-content:center; min-height:42px; gap:4px; color:#9caec9; font-size:12px; }
+  .identity strong { display:block; font-size:14px; color:#8dc1ff; }
+  .stock-table th { z-index:1; }
+  .table-container { min-height:240px; }
+}
+@media (max-width:600px) {
+  .filters input { flex-basis:100%; }
+  .filters select { flex:1; }
 }
 </style>

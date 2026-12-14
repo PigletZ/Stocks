@@ -281,4 +281,10 @@ th.col-name {
 .cell-yoy.down {
   color: #22c55e;
 }
+@media (max-width:700px) {
+  .panel { padding:10px; }
+  .st-right { flex-wrap:wrap; }
+  .col-name { max-width:32vw; white-space:normal; }
+  td,th { padding:9px 6px; }
+}
 </style>

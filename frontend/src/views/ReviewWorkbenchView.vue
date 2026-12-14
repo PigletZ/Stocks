@@ -84,4 +84,14 @@ onUnmounted(()=>controller?.abort())
 .emotion-panel { scroll-margin-top:20px; }.emotion-panel summary { cursor:pointer; color:#e5e7eb; font-size:15px; }.emotion-panel summary span { color:#9ca3af; font-size:12px; margin-left:14px; }
 
 .workbench{padding:28px;max-width:1450px;margin:auto;font-variant-numeric:tabular-nums}.heading,.controls,.section-header,.leaders{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.heading,.section-header{justify-content:space-between}h1{color:#fff;font-size:28px;margin:8px 0}h2{color:#fff;font-size:17px;margin:0 0 10px}h3{font-size:14px;color:#e5e7eb}small,.status,.note{color:#9ca3af;font-size:12px;line-height:1.8}p{font-size:13px;color:#d1d5db;line-height:1.9}.heading>div>small{color:#60a5fa}.status{padding:14px 0;margin:20px 0;border-block:1px solid #253045}.panel{padding:22px;background:#111827;border:1px solid #253045;border-radius:12px;margin:22px 0}.summary{border-left:3px solid #60a5fa;background:linear-gradient(110deg,#152239,#111827)}.market-context{color:#9ca3af;font-size:12px}.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px}.metrics article{padding:18px;background:#111827;border:1px solid #253045;border-radius:10px}.metrics span{font-size:12px;color:#9ca3af}.metrics strong{display:block;font-size:25px;color:#fff;margin:12px 0}button,input,select,textarea{border:1px solid #374151;border-radius:6px;background:#111827;color:#d1d5db;padding:7px 11px}button{cursor:pointer}button:disabled{opacity:.4}.leaders button{display:flex;gap:8px;flex-direction:column;align-items:flex-start;background:#0b1220;padding:16px}.leaders span{font-size:12px;color:#9ca3af}.link,a{color:#60a5fa;text-decoration:none;font-size:13px}.link{border:0;padding:0}.table-wrap{overflow:auto}table{width:100%;border-collapse:collapse;font-size:13px;white-space:nowrap}td,th{text-align:left;border-bottom:1px solid #253045;padding:12px}th{color:#9ca3af;font-weight:400}td small{margin-left:6px}.up{color:#ef4444}.down{color:#22c55e}.notice{color:#fbbf24;font-size:12px}.error{color:#fca5a5;background:#450a0a;padding:12px}.empty{text-align:center;padding:24px;color:#9ca3af}textarea{width:100%;box-sizing:border-box;resize:vertical;margin:12px 0;line-height:1.8}.controls span{font-size:12px;color:#9ca3af}.day-trades{margin-top:20px}@media(max-width:650px){.workbench{padding:16px}.panel{padding:16px}}
+@media (max-width:600px) {
+  .workbench { padding:12px; }
+  .heading h1 { font-size:22px; }
+  .heading .controls { display:grid; width:100%; grid-template-columns:minmax(125px,2fr) minmax(0,3fr); gap:6px; }
+  .heading .controls input { width:100%; }
+  .metrics { grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+  .metrics article { padding:12px; }
+  .metrics strong { font-size:21px; }
+  .panel { padding:12px; margin:12px 0; }
+}
 </style>

@@ -9,8 +9,8 @@
         </span>
       </div>
       <div class="controls">
-        <input type="date" v-model="startDate" />
-        <input type="date" v-model="endDate" />
+        <input aria-label="K 线开始日期" type="date" v-model="startDate" />
+        <input aria-label="K 线结束日期" type="date" v-model="endDate" />
         <button class="btn-primary" @click="loadBars" :disabled="loading">
           {{ loading ? '加载中...' : '加载' }}
         </button>
@@ -61,12 +61,12 @@
         <h3>回放控制</h3>
         <div class="replay-buttons">
           <button @click="togglePlay">{{ isPlaying ? '暂停' : '播放' }}</button>
-          <button @click="stepBack">←</button>
-          <button @click="stepForward">→</button>
+          <button aria-label="上一根 K 线" @click="stepBack">←</button>
+          <button aria-label="下一根 K 线" @click="stepForward">→</button>
         </div>
         <div class="speed-control">
           <label>速度: {{ speed }}x</label>
-          <input type="range" min="1" max="16" step="1" v-model.number="speed" />
+          <input aria-label="回放倍速" type="range" min="1" max="16" step="1" v-model.number="speed" />
         </div>
 
         <div v-if="currentBar" class="current-bar">
@@ -416,5 +416,30 @@ button:hover:not(:disabled) {
 button:disabled {
   opacity: 0.6;
   cursor: not-allowed;
+}
+@media (max-width:820px), (max-width:960px) and (max-height:500px) {
+  .stock-detail { height:auto; overflow:visible; }
+  .detail-header { padding:12px; gap:10px; }
+  .controls { display:grid; width:100%; grid-template-columns:repeat(2,minmax(0,1fr)) auto auto; gap:6px; }
+  .controls input { width:100%; padding:6px; }
+  .stock-detail>p { padding:8px 12px; }
+  .info-panel { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px 6px; padding:12px; }
+  .info-item { min-width:0; }
+  .info-item .label { color:#99a9bd; font-size:12px; }
+  .detail-body { flex:none; flex-direction:column-reverse; padding:10px; gap:10px; }
+  .chart-wrapper { flex:none; height:clamp(270px,42vh,420px); padding:4px; }
+  .replay-panel { width:100%; padding:12px; display:grid; gap:10px; grid-template-columns:1fr 1fr; align-items:center; }
+  .replay-panel h3 { grid-column:1/-1; margin:0; }
+  .replay-buttons,.speed-control { margin:0; }
+  .replay-buttons { gap:4px; }
+  .replay-buttons button { min-width:44px; flex:auto; }
+  .speed-control input { width:100%; padding:0; display:block; height:26px; }
+  .current-bar { grid-column:1/-1; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .current-bar h4 { grid-column:1/-1; margin-bottom:0; }
+}
+@media (max-width:580px) {
+  .controls { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .controls button:nth-child(3):last-child { grid-column:1/-1; }
+  .info-item .value { font-size:12px; }
 }
 </style>

@@ -1,6 +1,6 @@
 <template>
   <aside class="sidebar">
-    <div class="logo">Stocks</div>
+    <div class="logo">Stocks<button type="button" class="drawer-close" aria-label="关闭导航" @click="$emit('dismiss')">×</button></div>
     <nav class="nav">
       <router-link v-if="!auth.isGuest" to="/notifications" class="nav-item" :class="{active:$route.name==='notifications'}">
         <span class="icon">🔔</span><span>提醒中心</span>
@@ -21,10 +21,10 @@
       </router-link>
 
       <div class="nav-group">
-        <div class="nav-group-title" @click="aSharesExpanded = !aSharesExpanded">
+        <button type="button" class="nav-group-title" :aria-expanded="aSharesExpanded" @click="aSharesExpanded = !aSharesExpanded">
           <span>A 股</span>
           <span class="arrow" :class="{ expanded: aSharesExpanded }">▶</span>
-        </div>
+        </button>
         <div v-show="aSharesExpanded" class="nav-sub">
           <router-link to="/stocks" class="nav-item" :class="{ active: $route.name === 'stock-list' }">
             全市场股票
@@ -36,10 +36,10 @@
       </div>
 
       <div v-if="!auth.isGuest" class="nav-group">
-        <div class="nav-group-title" @click="reviewExpanded = !reviewExpanded">
+        <button type="button" class="nav-group-title" :aria-expanded="reviewExpanded" @click="reviewExpanded = !reviewExpanded">
           <span>复盘</span>
           <span class="arrow" :class="{ expanded: reviewExpanded }">▶</span>
-        </div>
+        </button>
         <div v-show="reviewExpanded" class="nav-sub">
           <router-link to="/review" class="nav-item" :class="{ active: $route.name === 'review-workbench' }">复盘工作台</router-link>
 
@@ -50,10 +50,10 @@
       </div>
 
       <div class="nav-group">
-        <div class="nav-group-title" @click="etfExpanded = !etfExpanded">
+        <button type="button" class="nav-group-title" :aria-expanded="etfExpanded" @click="etfExpanded = !etfExpanded">
           <span>ETF</span>
           <span class="arrow" :class="{ expanded: etfExpanded }">▶</span>
-        </div>
+        </button>
         <div v-show="etfExpanded" class="nav-sub">
           <router-link to="/etfs" class="nav-item" :class="{ active: $route.name === 'etf-list' }">
             ETF 观察台
@@ -80,6 +80,7 @@ import { useRouter } from 'vue-router'
 import { useAuthStore } from '../../stores/auth'
 import {useNotificationsStore} from '../../stores/notifications'
 
+defineEmits<{ dismiss: [] }>()
 const aSharesExpanded = ref(true)
 const etfExpanded = ref(true)
 const reviewExpanded = ref(true)
@@ -100,6 +101,7 @@ function onLogout() {
 <style scoped>
 .notification-count{margin-left:auto;min-width:18px;text-align:center;border-radius:12px;background:#c77a13;color:#fff;font-size:11px;padding:2px 5px;font-variant-numeric:tabular-nums}
 .sidebar {
+  overflow-y: auto;
   width: 220px;
   flex-shrink: 0;
   background: #111827;
@@ -189,6 +191,8 @@ function onLogout() {
 }
 
 .nav-group-title {
+  border: none;
+  background: transparent;
   display: flex;
   align-items: center;
   justify-content: space-between;

@@ -267,4 +267,13 @@ onUnmounted(() => { disposed = true; reqSeq++; controller?.abort() })
     grid-template-columns: 3fr 2fr;
   }
 }
+@media (max-width:700px) {
+  .financial-view { padding:12px; gap:12px; }
+  .header,.tab-nav { gap:6px; flex-wrap:wrap; }
+  .header h1 { font-size:21px; }
+  .financial-view>* { min-width:0; }
+  .detail-panel,.period-bar { padding:12px; }
+  .period-bar label { width:100%; display:flex; align-items:center; justify-content:space-between; }
+  .period-bar select { width:65%; }
+}
 </style>

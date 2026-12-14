@@ -21,13 +21,19 @@
     </section>
 
     <section class="indices-grid" aria-label="主要指数">
-      <div v-for="index in dashboard.indices" :key="index.code" class="index-card" @mouseenter="hoveredIndexCode = index.code" @mouseleave="hoveredIndexCode = ''">
+      <div v-for="index in dashboard.indices" :key="index.code" class="index-card" role="button" tabindex="0" aria-haspopup="dialog"
+        @pointerenter="hoverIndex($event, index.code)" @pointerleave="hoveredIndexCode = ''"
+        @click="openIndex(index)" @keydown.enter.prevent="openIndex(index)" @keydown.space.prevent="openIndex(index)">
         <span>{{ index.name }}</span><strong>{{ index.price.toFixed(2) }}</strong>
         <b :class="changeClass(index.change_pct)">{{ signed(index.change_pct) }}%</b>
         <IndexChartPopup v-if="hoveredIndexCode === index.code" :code="index.code" :name="index.name" :end-date="dashboard.date" />
       </div>
       <div v-if="!dashboard.indices.length" class="empty">所选日期暂无指数数据</div>
     </section>
+
+    <BaseModal v-if="selectedIndex" :visible="true" title="指数走势" width="460px" @close="selectedIndex = null">
+      <IndexChartPopup :code="selectedIndex.code" :name="selectedIndex.name" :end-date="dashboard.date" />
+    </BaseModal>
 
     <section class="panel">
       <div class="panel-header"><div><h2>近期趋势</h2><small>截至 {{ dashboard.date }} · 按已有收盘记录展示，缺失指标留空</small></div>
@@ -76,6 +82,7 @@ import {useAuthStore} from "../../stores/auth"
 const auth=useAuthStore()
 
 import { ref, computed } from 'vue'
+import BaseModal from '../common/BaseModal.vue'
 import IndexChartPopup from '../IndexChartPopup.vue'
 import MarketTrendChart from './MarketTrendChart.vue'
 import { syncDailyOverview, syncReviewData, syncSectorRankingDaily } from '../../api/client'
@@ -88,6 +95,14 @@ const previous = computed(() => props.dashboard.previous)
 const shortTerm = computed(() => props.dashboard.short_term)
 const range = ref(20)
 const hoveredIndexCode = ref('')
+const selectedIndex = ref<OverviewDashboard['indices'][number] | null>(null)
+function hoverIndex(event: PointerEvent, code: string) {
+  if (event.pointerType === 'mouse' && window.innerWidth > 960 && !selectedIndex.value) hoveredIndexCode.value = code
+}
+function openIndex(index: OverviewDashboard['indices'][number]) {
+  hoveredIndexCode.value = ''
+  selectedIndex.value = index
+}
 const syncing = ref(false)
 const syncError = ref('')
 const expanded = ref(false)
@@ -178,4 +193,17 @@ a { color:#60a5fa; text-decoration:none; font-size:13px; } a:hover { color:#93c5
 .expand { display:block; margin:16px auto 0; }.empty { text-align:center; padding:24px; color:#9ca3af; font-size:13px; }.notice { color:#fbbf24; font-size:12px; }.error { color:#fca5a5; }
 .up,.metric-card strong.up,.structure-grid strong.up { color:#ef4444; }.down,.metric-card strong.down,.structure-grid strong.down { color:#22c55e; }
 @media(max-width:800px) { .sector-grid { grid-template-columns:1fr; }.metrics-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }.panel { padding:16px; } }
+.index-card { cursor:pointer; }
+@media (max-width:600px) {
+  .daily-tab { gap:12px; }
+  .panel { padding:14px; }
+  .panel-header { gap:8px; margin-bottom:10px; }
+  .metrics-grid,.indices-grid,.structure-grid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+  .metric-card,.index-card { padding:12px; }
+  .metric-card strong { margin:8px 0; font-size:clamp(19px,5.4vw,24px); }
+  .index-card { gap:6px; justify-content:space-between; }
+  .index-card>strong { font-size:17px; }
+  .index-card>span::after { content:' ↗'; color:#86b4e8; }
+  .structure-grid>div { padding:10px; }
+}
 </style>

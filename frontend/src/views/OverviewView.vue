@@ -17,7 +17,7 @@
       <span v-if="dashboard?.previous">对比 {{ dashboard.previous.date }}</span>
     </div>
     <div v-if="error" class="error" role="alert">{{ error }} <button @click="loadDashboard(selectedDate)">重试</button></div>
-    <nav class="tab-nav" aria-label="概览分类">
+    <nav class="tab-nav" :class="{ personal: !auth.isGuest }" aria-label="概览分类">
       <button v-for="tab in tabs" :key="tab.key" :class="{ active: activeTab === tab.key }" :aria-pressed="activeTab === tab.key" @click="changeTab(tab.key)">{{ tab.label }}<span v-if="tab.key==='short-term' && shortUnread" class="unread-count">{{ shortUnread }}</span></button>
     </nav>
     <div v-if="loading" class="loading-panel">正在整理市场数据…</div>
@@ -134,4 +134,20 @@ button:disabled { opacity:.4; cursor:default; }
 .error { background:#7f1d1d; color:#fecaca; padding:12px; border-radius:6px; margin-bottom:16px; }
 .loading-panel { padding:64px; text-align:center; color:#9ca3af; }
 @media(max-width:600px) { .overview { padding:16px; } .date-controls { gap:6px; } button,input { padding:7px 8px; } }
+@media (max-width:600px) {
+  .overview { padding:12px; }
+  .page-header { display:grid; gap:8px 6px; grid-template-columns:auto minmax(0,1fr) auto; }
+  .heading { grid-area:1 / 1 / 2 / 3; }
+  .heading :is(.eyebrow,p) { display:none; }
+  .heading h1 { margin:0; font-size:21px; }
+  .date-controls { display:contents; }
+  .date-controls input { width:100%; padding:6px; }
+  .date-controls :nth-child(4) { grid-area:1 / 2; justify-self:end; }
+  .date-controls :nth-child(5) { grid-area:1 / 3; }
+  .data-status { margin:10px 0; padding:8px 0; gap:5px 12px; line-height:1.5; }
+  .tab-nav { width:100%; gap:4px; padding:4px; margin-bottom:12px; }
+  .tab-nav button { flex:1 0 auto; padding:6px 9px; font-size:14px; }
+  .tab-nav.personal button { flex:1 0 22%; padding:6px 3px; }
+  .unread-count { margin-left:3px; }
+}
 </style>

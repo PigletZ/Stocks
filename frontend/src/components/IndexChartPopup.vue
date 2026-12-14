@@ -62,6 +62,7 @@ onMounted(() => {
 <style scoped>
 .index-chart-popup {
   width: 420px;
+  max-width: 100%;
   background: #1f2937;
   border: 1px solid #374151;
   border-radius: 10px;
@@ -71,6 +72,7 @@ onMounted(() => {
 }
 
 .popup-header {
+  flex-wrap: wrap;
   display: flex;
   justify-content: space-between;
   align-items: center;
