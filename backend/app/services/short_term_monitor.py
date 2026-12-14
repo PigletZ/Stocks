@@ -158,6 +158,13 @@ def scan_intraday(session, client=None, etf=None, store=None, now=None):
         for code in sorted(fresh_rows):
             items,coverage=minute_signals(code,names.get(code,code),grouped.get(code,[]),now,config,refs.get(code))
             evaluations.extend(items);move_ready+=int(coverage['move_ready']);amount_ready+=int(coverage['amount_ready'])
+    held = set(scope['holdings']).intersection(fresh_rows)
+    if held:
+        from .holding_risk import samples, intraday_risks
+        series = samples(session, held, day, now, period)
+        # A missing or suspended sample cannot trigger or clear a risk.
+        fresh = {code: rows for code, rows in series.items() if rows[-1].bar_time == fresh_rows[code]['bar_time']}
+        evaluations.extend(intraday_risks(session, scope, day, etf.cached_trade_dates(day-timedelta(days=40), day), fresh))
     if evaluations:
         attach_holding_scope(evaluations,scope)
         written=persist(session,evaluations,now)

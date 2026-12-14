@@ -162,5 +162,7 @@ def save_snapshot(session, day, items, complete=False, account=None):
     if amounts or complete:
         session.exec(insert(Context).values(snapshot_id=snapshot.id, complete=complete, **amounts)
                      .on_conflict_do_nothing(index_elements=['snapshot_id']))
+    from .holding_risk import refresh_weight
+    refresh_weight(session, day, utc_now())
     session.commit()
     return snapshot_view(session, snapshot)

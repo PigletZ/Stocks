@@ -23,7 +23,7 @@ SH = timezone(timedelta(hours=8))
 class ShortTermSettings(BaseModel):
     model_config = ConfigDict(extra='forbid')
     enabled: bool = True
-    include_holdings: bool = Field(default=False, strict=True)
+    include_holdings: bool = Field(default=True, strict=True)
     max_stocks: int = Field(default=100, ge=1, le=200, strict=True)
     move_5m_pct: Decimal = Field(default=Decimal('2'), gt=0, le=20)
     critical_5m_pct: Decimal = Field(default=Decimal('4'), gt=0, le=30)
@@ -117,6 +117,15 @@ def persist(session, evaluations, now=None, notify=True, *, commit=True):
         if old and old.active == item['active'] and old.level == item['level']:
             if item['mode'] == 'intraday' or old.snapshot_json == snapshot:
                 continue
+            # The scheduler reads the same position again on each pass. Capture time
+            # alone is not a new signal, but a change in quantity or basis is.
+            if item['snapshot'].get('holding'):
+                before, after = json.loads(old.snapshot_json), json.loads(snapshot)
+                for payload in (before, after):
+                    if payload.get('holding'):
+                        payload['holding'].pop('captured_at', None)
+                if before == after:
+                    continue
         cycle = old.cycle + int(not old.active and item['active']) if old else 1
         due = old.notify_after if old and cycle == old.cycle else max(now, old.notify_after+timedelta(minutes=15)) if old else now
         row = ShortTermEvent(event_key=item['key'], business_date=item['day'], mode=item['mode'], category=item['category'],
@@ -293,6 +302,11 @@ def close_signals(session, day, config=None, etf=None, now=None):
         rows=session.exec(select(StockDailyQuote).where(StockDailyQuote.stock_code.in_(codes[offset:offset+200]),StockDailyQuote.trade_date.in_(history_days+[day]))).all()
         quotes.update({(r.stock_code,r.trade_date):r for r in rows})
     factors=load_stock_factors(session,codes,history_days[0],day,dates=[prior_day,day]) if codes else {}
+    if scope['holdings']:
+        from .holding_risk import close_risks, concentration
+        factors.update(load_stock_factors(session, scope['holdings'], history_days[0], day))
+        output.extend(close_risks(session, scope, history_days+[day], quotes, factors))
+        output.extend(concentration(session, scope, day))
     valid_prices=0
     for code in codes:
         current,old=quotes.get((code,day)),quotes.get((code,prior_day))

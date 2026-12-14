@@ -1,7 +1,7 @@
 from datetime import date
 from typing import Literal,Optional
 from fastapi import APIRouter,Depends,HTTPException,Query
-from pydantic import BaseModel,ConfigDict
+from pydantic import BaseModel,ConfigDict,Field
 from sqlmodel import Session,select
 from ..database import get_session
 from ..models import ShortTermEvent,ShortTermEventState
@@ -10,6 +10,8 @@ from ..services.runtime_state import RuntimeStore,utc_now
 from ..services.short_term import SH,ShortTermSettings,current_events,event_view,minute_phase,preferences
 from ..services.system_maintenance import MaintenanceBusy,start_maintenance,maintenance_status
 from ..services.minute_budget import capability
+from ..services import holding_dashboard
+from ..services.review_ai import AuditBusy, AuditUnavailable
 from ..services.short_term_coverage import WATCHDOG, sampling_status
 
 router=APIRouter()
@@ -18,6 +20,29 @@ router=APIRouter()
 def checked_day(day):
     if day>utc_now().astimezone(SH).date():raise HTTPException(400,'不能读取未来日期的异动')
     return day
+
+
+@router.get('/holding-risk')
+def holding_risk(session: Session = Depends(get_session)):
+    return holding_dashboard.dashboard(session)
+
+
+class HoldingAuditInput(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    code: str = Field(pattern=r'^[0-9]{6}$')
+    reason: str = Field(min_length=1, max_length=500)
+
+
+@router.post('/holding-risk/audit')
+def holding_audit(body: HoldingAuditInput, session: Session = Depends(get_session)):
+    try:
+        return holding_dashboard.audit(session, body.code, body.reason)
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from None
+    except AuditBusy as error:
+        raise HTTPException(409, str(error)) from None
+    except AuditUnavailable as error:
+        raise HTTPException(503, str(error)) from None
 
 
 @router.get('/status')

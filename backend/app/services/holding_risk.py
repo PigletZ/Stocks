@@ -1,0 +1,207 @@
+"""Holding risk rules on dated evidence. No market requests and no simulated fills."""
+import json
+from datetime import datetime, time, timedelta, timezone
+from decimal import Decimal
+from statistics import median
+
+from sqlmodel import select
+
+from ..models import (Bar, HoldingReconciliationSnapshot, HoldingSnapshotContext, IndexDaily,
+                      ShortTermMinute, ShortTermPeriod, Stock, StockDailyQuote)
+from .holding_reconciliation import row_value
+from .holding_scope import SH, utc
+from .price_basis import positive_decimal
+from .review_records import chunks
+from .short_term import candidate, iso
+
+BENCHMARKS = {'SH': ('000001', '上证指数'), 'SZ': ('399001', '深证成指')}
+
+
+def time_utc(day, clock):
+    return datetime.combine(day, clock, tzinfo=SH).astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def raw_day_bars(session, codes, days):
+    """Only exact, unadjusted daily bars. A missing low must not be inferred from the close."""
+    result = {}
+    for batch in chunks(list(codes)):
+        rows = session.exec(select(Bar).where(Bar.stock_code.in_(batch), Bar.interval == '1d',
+            Bar.adjusted.is_(False), Bar.timestamp.in_([datetime.combine(d, time.min) for d in days])))
+        for row in rows:
+            prices = [positive_decimal(x) for x in (row.open, row.high, row.low, row.close)]
+            if all(prices) and row.low <= min(row.open, row.close) <= max(row.open, row.close) <= row.high:
+                result[row.stock_code, row.timestamp.date()] = prices
+    return result
+
+
+def risk(code, name, day, mode, kind, title, value, threshold, hit, severe, detail, stamp, unit='%'):
+    item = candidate(day, mode, 'risk_' + kind, code, f'{name} · {title}', 2 if hit and severe else 1,
+                     str(value), str(threshold), detail, stamp, triggered=bool(hit), name=name, unit=unit)
+    item['snapshot']['risk'] = title
+    return item
+
+
+def price_risks(code, name, day, mode, stamp, previous, low, opening, peak, last):
+    """All supplied prices must be on one basis. Intraday observations are provisional."""
+    if not previous or not last:
+        return []
+    output = []
+    live = mode == 'intraday'
+    basis = '盘中原价暂判，除权日需复核。' if live else '前日价格按当日因子折算。'
+    change = (last / previous - 1) * 100
+    if low:
+        distance = (last / low - 1) * 100
+        output.append(risk(code, name, day, mode, 'support', '跌破前日低点', distance, 0,
+                           last < low, distance <= -3,
+                           f'{basis}价格 {last:.2f} 元，前一交易日低点 {low:.2f} 元，低于该价触发。', stamp))
+    if opening:
+        gap = (opening / previous - 1) * 100
+        output.append(risk(code, name, day, mode, 'gap', '高开低走', change, -2,
+                           gap >= 1 and change <= -2, change <= -5,
+                           f'{basis}高开 {gap:.2f}%，现较前收 {change:.2f}%。高开至少 1% 且跌幅达到 2%。', stamp))
+    if peak:
+        advance = (peak / previous - 1) * 100
+        reversal = (last / peak - 1) * 100
+        label = '已采样价格最高值' if live else '日内最高价'
+        output.append(risk(code, name, day, mode, 'reversal', '冲高回落', reversal, -4,
+                           advance >= 2 and reversal <= -4, reversal <= -7,
+                           f'{basis}{label} {peak:.2f} 元，较前收上涨至少 2% 后回落 4% 以上。', stamp))
+    return output
+
+
+def close_risks(session, scope, days, quotes, factors):
+    held = scope['holdings']
+    if not held or len(days) < 2:
+        return []
+    day, prior = days[-1], days[-2]
+    stamp = iso(time_utc(day, time(15)))
+    bars = raw_day_bars(session, held, [prior, day])
+    exchanges = dict(session.exec(select(Stock.code, Stock.exchange).where(Stock.code.in_(held))).all())
+    indices = {row.code: row for row in session.exec(select(IndexDaily).where(IndexDaily.trade_date == day))}
+    output = []
+    for code in held:
+        name = scope['names'].get(code, code)
+        rows = [quotes.get((code, d)) for d in days]
+        prices = [positive_decimal(r.close) if r else None for r in rows]
+        weights = [positive_decimal(factors.get((code, d))) for d in days]
+        if not all(prices[-2:] + weights[-2:]) or not positive_decimal(rows[-1].amount):
+            continue
+        adjusted = [p * f / weights[-1] if p and f else None for p, f in zip(prices, weights)]
+        previous, last = adjusted[-2:]
+        change = (last / previous - 1) * 100
+        old, new = bars.get((code, prior)), bars.get((code, day))
+        low = old[2] * weights[-2] / weights[-1] if old and old[3] == prices[-2] else None
+        opening, peak = new[:2] if new and new[3] == last else (None, None)
+        output.extend(price_risks(code, name, day, 'close', stamp, previous, low, opening, peak, last))
+        index_code, label = BENCHMARKS.get(exchanges.get(code), (None, None))
+        index = indices.get(index_code)
+        if index and positive_decimal(index.close) and index.change_pct is not None:
+            pct = Decimal(str(index.change_pct))
+            if pct.is_finite():
+                excess = change - pct
+                output.append(risk(code, name, day, 'close', 'lag', '显著弱于指数', excess, -4,
+                    excess <= -4, excess <= -7,
+                    f'个股复权涨跌 {change:.2f}%，{label} {pct:.2f}%，落后至少 4 个百分点。', stamp, '个百分点'))
+        amounts = [positive_decimal(r.amount) if r else None for r in rows[-11:-1]]
+        if len(adjusted) == 21 and all(adjusted) and all(amounts):
+            distance = (last * 20 / sum(adjusted[:-1]) - 1) * 100
+            multiple = positive_decimal(rows[-1].amount) / median(amounts)
+            output.append(risk(code, name, day, 'close', 'stall', '高位放量滞涨', multiple, '1.5',
+                distance >= 12 and multiple >= Decimal('1.5') and change <= 1, change <= -3,
+                f'高于前 20 日复权均价 {distance:.2f}%（至少 12%），成交额达到前 10 日中位数 1.5 倍，'
+                f'日涨幅 {change:.2f}%（不超过 1%）。', stamp, '倍'))
+        turnover = [positive_decimal(r.turnover_rate) if r else None for r in rows[-3:]]
+        if len(rows) >= 4 and all(adjusted[-4:]) and all(turnover):
+            declines = sum(a > b for a, b in zip(adjusted[-4:-1], adjusted[-3:]))
+            net = (last / adjusted[-4] - 1) * 100
+            output.append(risk(code, name, day, 'close', 'churn', '连续高换手走弱', net, 0,
+                min(turnover) >= 20 and declines >= 2 and net < 0, net <= -7,
+                f'连续 3 日换手率均达到 20%（最低 {min(turnover):.2f}%），至少两天下跌且复权累计为负。', stamp))
+    return output
+
+
+def samples(session, codes, day, now, period):
+    table = ShortTermPeriod if period == 30 else ShortTermMinute
+    start = time_utc(day, time.min)
+    cutoff = min(utc(now).replace(tzinfo=None), time_utc(day, time(15)))
+    grouped = {}
+    if codes:
+        rows = session.exec(select(table).where(table.stock_code.in_(codes), table.bar_time >= start,
+            table.bar_time <= cutoff).order_by(table.bar_time))
+        for row in rows:
+            if positive_decimal(row.close) and positive_decimal(row.amount):
+                grouped.setdefault(row.stock_code, []).append(row)
+    return grouped
+
+
+def intraday_risks(session, scope, day, calendar, series):
+    if not calendar or day not in calendar[0] or not series:
+        return []
+    earlier = [d for d in calendar[0] if d < day]
+    if not earlier:
+        return []
+    prior = earlier[-1]
+    bars = raw_day_bars(session, series, [prior])
+    quotes = dict(session.exec(select(StockDailyQuote.stock_code, StockDailyQuote.close).where(
+        StockDailyQuote.stock_code.in_(series), StockDailyQuote.trade_date == prior)).all())
+    output = []
+    for code, rows in series.items():
+        previous = positive_decimal(quotes.get(code))
+        old = bars.get((code, prior))
+        low = old[2] if old and old[3] == previous else None
+        opening = positive_decimal(rows[0].opening) if isinstance(rows[0], ShortTermPeriod) and (
+            rows[0].bar_time == time_utc(day, time(10))) else None
+        values = [positive_decimal(r.close) for r in rows]
+        values.extend(positive_decimal(r.opening) for r in rows if isinstance(r, ShortTermPeriod))
+        peak = max(v for v in values if v)
+        output.extend(price_risks(code, scope['names'].get(code, code), day, 'intraday',
+            iso(rows[-1].bar_time), previous, low, opening, peak, positive_decimal(rows[-1].close)))
+    return output
+
+def account_snapshot(session, day):
+    latest = session.exec(select(HoldingReconciliationSnapshot).where(
+        HoldingReconciliationSnapshot.snapshot_date == day).order_by(
+        HoldingReconciliationSnapshot.id.desc()).limit(1)).first()
+    if not latest:
+        return None, {}
+    context = session.get(HoldingSnapshotContext, latest.id)
+    total = positive_decimal(context.total_assets) if context and context.complete else None
+    weights = {}
+    if total:
+        for row in json.loads(latest.rows_json):
+            amount = row_value(row)
+            if amount is not None:
+                weights[row['code']] = (row['quantity'], amount * 100 / total)
+    return latest, weights
+
+
+def concentration(session, scope, day):
+    if not scope['holdings']:
+        return []
+    latest, weights = account_snapshot(session, day)
+    if not latest or not weights:
+        return []
+    output = []
+    for code, position in scope['holdings'].items():
+        quantity, weight = weights.get(code, (None, None))
+        if quantity != position['quantity'] or weight is None:
+            continue
+        item = risk(code, scope['names'].get(code, code), day, 'close', 'weight', '单票仓位集中',
+                    weight, 40, weight >= 40, weight >= 70,
+                    f'完整持仓快照中该股占账户总资产 {weight:.2f}%，达到 40% 提醒，达到 70% 升级。'
+                    '按快照保存时的账户数据核对，非实时仓位。', iso(latest.created_at))
+        item['snapshot'].update(source='已核对的持仓快照', snapshot_id=latest.id)
+        output.append(item)
+    return output
+
+
+def refresh_weight(session, day, now):
+    """Also check on snapshot import, even if the next quote scan is hours away."""
+    from .short_term import preferences, monitoring_scope, attach_holding_scope, persist
+    config = preferences()
+    if not config.enabled or not config.include_holdings or day != utc(now).astimezone(SH).date():
+        return 0
+    scope = monitoring_scope(session, day, config, now)
+    items = concentration(session, scope, day)
+    attach_holding_scope(items, scope)
+    return persist(session, items, now, commit=False) if items else 0

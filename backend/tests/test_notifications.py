@@ -111,16 +111,16 @@ class NotificationTests(unittest.TestCase):
         view=positions(self.session,self.now.date(),self.now)
         self.assertEqual(view['invalid_codes'],['600519']);self.assertFalse(view['positions'])
 
-    def test_holdings_are_opt_in_and_prioritized_without_duplicates(self):
+    def test_holdings_are_default_with_explicit_opt_out_and_no_duplicates(self):
         for code in ('600519','000001','000002'):self.stock(code)
         self.trade()
         self.session.add(WatchlistItem(stock_code='600519',created_at=datetime(2026,1,1)))
         self.session.add(WatchlistItem(stock_code='000002',created_at=datetime(2026,1,1)))
         self.session.add(ReviewObservation(stock_code='000001',observation_date=self.now.date(),deadline=self.now.date(),reason='reason',criterion='criterion'))
         self.session.commit()
-        default=pool(self.session,self.now.date(),ShortTermSettings(),self.now)[0]
-        self.assertEqual(default,['000001','000002','600519'])
-        enabled=monitoring_scope(self.session,self.now.date(),ShortTermSettings(include_holdings=True),self.now)
+        excluded=pool(self.session,self.now.date(),ShortTermSettings(include_holdings=False),self.now)[0]
+        self.assertEqual(excluded,['000001','000002','600519'])
+        enabled=monitoring_scope(self.session,self.now.date(),ShortTermSettings(),self.now)
         self.assertEqual(enabled['codes'],['600519','000001','000002'])
         self.assertEqual(enabled['holdings']['600519']['source'],'journal')
 
