@@ -155,13 +155,13 @@ function amountRegion(canvas: HTMLCanvasElement, daily: boolean) {
 export async function recognizeHoldingScreenshot(image: HTMLImageElement, top: number, bottom: number,
   catalog: HoldingStock[], signal: AbortSignal, progress: (fraction: number) => void, readAccount: boolean) {
   signal.throwIfAborted()
-  let column = 0
+  let column = 0, step = 1
   const langPath = new URL('.', new URL(chineseModel, window.location.href)).href.replace(/\/$/, '')
   const worker = await createWorker('chi_sim', OEM.LSTM_ONLY, {
     langPath,
     workerPath, corePath, workerBlobURL: false, cacheMethod: 'none',
     logger: message => {
-      if (message.status === 'recognizing text') progress(.2 + .8 * (column + message.progress) / (readAccount ? 6 : 2))
+      if (message.status === 'recognizing text') progress(.2 + .8 * (column + step * message.progress) / (readAccount ? 7 : 3))
     },
     errorHandler: () => undefined,
   })
@@ -173,10 +173,33 @@ export async function recognizeHoldingScreenshot(image: HTMLImageElement, top: n
     const left = await worker.recognize(captureColumn(image, top, bottom, 0, .30), {}, { blocks: true })
     column = 1
     await worker.setParameters({ tessedit_char_whitelist: '0123456789,.' })
-    const right = await worker.recognize(captureColumn(image, top, bottom, .77, 1), {}, { blocks: true })
-    const rows = readRows(columnLines(left.data.blocks), columnLines(right.data.blocks), catalog)
+    const columnImage = captureColumn(image, top, bottom, .77, 1)
+    const right = await worker.recognize(columnImage, {}, { blocks: true })
+    const prices = columnLines(right.data.blocks)
+    // Sparse column recognition can misread a leading digit. Re-read individual
+    // lines with different segmentation and leave conflicting prices for review.
+    if (prices.length > 210) throw new Error('请缩小持仓识别范围')
+    await worker.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_LINE })
+    step = 1 / Math.max(prices.length, 1)
+    for (const [index, line] of prices.entries()) {
+      column = 2 + index * step
+      signal.throwIfAborted()
+      const first = numberCell(line.text)
+      if (first === null) continue
+      const y = Math.max(0, Math.floor(line.center - line.height * .88))
+      const end = Math.min(columnImage.height, Math.ceil(line.center + line.height * .88))
+      const region = document.createElement('canvas')
+      region.width = columnImage.width
+      region.height = end - y
+      region.getContext('2d')!.drawImage(columnImage, 0, -y)
+      const cell = await worker.recognize(region)
+      if (first !== numberCell(cell.data.text)) line.text = ''
+    }
+    const rows = readRows(columnLines(left.data.blocks), prices, catalog)
     const account: HoldingAccount = {}
     if (readAccount) {
+      step = 1
+      column = 2
       await worker.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_LINE, tessedit_char_whitelist: '0123456789,.+-%' })
       for (const band of accountBands) {
         signal.throwIfAborted()

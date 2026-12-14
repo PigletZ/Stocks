@@ -49,7 +49,7 @@
         <small>净转入手填，转出填负数。未填的金额将保留为空。请核对盈亏正负号和小数点。</small>
         <label v-if="accountPrefilled" class="opt"><input v-model="accountChecked" type="checkbox" required /> 已核对识别的账户金额</label>
       </fieldset>
-      <p>核对股票代码和股数。市值 ÷ 现价可推算股数。零市值行默认跳过，如需确认已清仓，请填 0 股并勾选。</p>
+      <p>核对股票代码和股数。市值 ÷ 现价可推算股数。两次识别不一致的价格会留空。零市值行默认跳过，如需确认已清仓，请填 0 股并勾选。</p>
       <fieldset v-for="(row, index) in draft" :key="row.id" :disabled="busy" class="draft-row">
         <legend>{{ label(row) || `第 ${index + 1} 行` }}</legend>
         <div class="row-fields">
