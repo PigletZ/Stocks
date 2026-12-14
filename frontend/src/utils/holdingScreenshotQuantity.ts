@@ -5,11 +5,12 @@ export function parseAmount(text: string, signed = false) {
   return Number.isFinite(number) && (signed || number >= 0) ? number : null
 }
 
-export function parseAccountCell(text: string, signed = false) {
+export function parseAccountCell(text: string, signed = false, shape?: { digits: number; minus: boolean }) {
   const value = text.normalize('NFKC').trim().replace(/−/g, '-').replace(/\s/g, '')
   // 同花顺当日盈亏右侧有百分比，必须能分离出完整的两位小数金额。
   const match = /^([+-]?[\d,]+\.\d{2})([+-]?\d+\.\d+%)?$/.exec(value)
   if (!match || (match[2] && (!signed || match[1].startsWith('-') !== match[2].startsWith('-')))) return null
+  if (shape && (shape.digits !== match[1].replace(/\D/g, '').length || shape.minus !== match[1].startsWith('-'))) return null
   return parseAmount(match[1], signed)
 }
 

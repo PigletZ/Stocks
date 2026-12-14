@@ -33,6 +33,13 @@ test('market value and quote must support the displayed whole share count', () =
   assert.equal(holdingMismatch(1.01, 1.005, 1), false)
 })
 
+test('independent glyph counts reject inserted digits and lost negative signs', () => {
+  const shape = { digits: 5, minus: true }
+  assert.equal(parseAccountCell('-9524.32', true, shape), null)
+  assert.equal(parseAccountCell('524.32', true, shape), null)
+  assert.equal(parseAccountCell('-524.32', true, shape), -524.32)
+})
+
 function deferred() {
   let resolve, reject
   const promise = new Promise((yes, no) => { resolve = yes; reject = no })

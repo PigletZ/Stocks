@@ -109,6 +109,49 @@ function captureColumn(image: HTMLImageElement, top: number, bottom: number, sta
   return canvas
 }
 
+// Isolate the amount from the smaller P&L percentage. The independent ink spans
+// also catch an inserted digit or lost minus sign before it reaches the form.
+function amountRegion(canvas: HTMLCanvasElement, daily: boolean) {
+  const { width, height } = canvas
+  const pixels = canvas.getContext('2d')!.getImageData(0, 0, width, height).data
+  const spans: { start: number; end: number; top: number; bottom: number }[] = []
+  for (let x = 0; x < width; x++) {
+    let top = height, bottom = -1
+    for (let y = 0; y < height; y++) {
+      if (pixels[(y * width + x) * 4] < 140) {
+        top = Math.min(top, y)
+        bottom = y
+      }
+    }
+    if (bottom <= top) continue
+    const last = spans[spans.length - 1]
+    if (last && last.end === x - 1) {
+      last.end = x
+      last.top = Math.min(last.top, top)
+      last.bottom = Math.max(last.bottom, bottom)
+    } else spans.push({ start: x, end: x, top, bottom })
+  }
+  if (!spans.length) return null
+  const size = Math.max(...spans.map(s => s.bottom - s.top + 1))
+  if (size < 10) return null
+  if (daily) {
+    const split = spans.findIndex((s, i) => i >= 3 && s.start - spans[i-1].end > size * .43)
+    if (split > 0) {
+      const end = Math.floor((spans[split - 1].end + spans[split].start) / 2)
+      const context = canvas.getContext('2d')!
+      context.fillStyle = '#fff'
+      context.fillRect(end, 0, width - end, height)
+      spans.splice(split)
+    }
+  }
+  const first = spans[0]
+  const minus = first.bottom - first.top < size * .25 && first.end - first.start > size * .2
+  // Adjacent wide digits (especially 44) can touch after scaling.
+  const digits = spans.filter(s => s.bottom - s.top >= size * .78)
+    .reduce((count, s) => count + Math.max(1, Math.round((s.end - s.start + 1) / (size * .7))), 0)
+  return { digits, minus }
+}
+
 export async function recognizeHoldingScreenshot(image: HTMLImageElement, top: number, bottom: number,
   catalog: HoldingStock[], signal: AbortSignal, progress: (fraction: number) => void, readAccount: boolean) {
   signal.throwIfAborted()
@@ -139,8 +182,11 @@ export async function recognizeHoldingScreenshot(image: HTMLImageElement, top: n
         signal.throwIfAborted()
         column++
         const region = captureColumn(image, band.top, band.bottom, band.start, band.end)
+        const daily = band.key === 'daily_pnl'
+        const shape = amountRegion(region, daily)
+        if (!shape) continue
         const result = await worker.recognize(region)
-        const amount = parseAccountCell(result.data.text, band.key === 'daily_pnl')
+        const amount = parseAccountCell(result.data.text, daily, shape)
         if (amount !== null) account[band.key] = amount
       }
     }

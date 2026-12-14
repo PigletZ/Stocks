@@ -15,7 +15,7 @@
           <span v-for="band in accountBands" :key="band.key" class="amount-outline"
             :style="{ top: band.top * 100 + '%', left: band.start * 100 + '%', width: (band.end - band.start) * 100 + '%', height: (band.bottom - band.top) * 100 + '%' }"></span>
         </template>
-        <div class="crop-outline" :style="{ top: top + '%', bottom: 100 - bottom + '%' }" aria-hidden="true"></div>
+        <div class="crop-outline" :class="{ combined: readAccount }" :style="{ top: top + '%', bottom: 100 - bottom + '%' }" aria-hidden="true"></div>
       </div>
       <div class="crop-controls">
         <p>保留持仓表格，框内应包含左侧股票和市值，以及右侧成本／现价。蓝框以外的持仓不会识别。</p>
@@ -23,6 +23,7 @@
         <label>裁剪下沿 <input :value="bottom" type="range" :min="top + 4" max="100" :disabled="busy" @input="setBottom" /></label>
         <label class="opt"><input type="checkbox" :checked="readAccount" :disabled="busy" @change="toggleAccount" /> 同时读取账户金额</label>
         <small v-if="readAccount">适用于同花顺全屏持仓页。请检查橙框依次对准总资产、当日盈亏、总市值和可用资金。未对准时请关闭并手填。</small>
+        <p v-if="editing" class="warning">换图、调整识别范围或重新识别将清空本次草稿。</p>
         <div class="actions">
           <button type="button" :disabled="busy" @click="useFullImage">使用整张图</button>
           <button type="button" class="primary" :disabled="busy" @click="recognize">{{ reading ? '识别中…' : '识别框内持仓' }}</button>
@@ -228,8 +229,6 @@ async function loadImage(file: File) {
   if (busy.value) return
   discard()
   forgetImage()
-  error.value = ''
-  notice.value = ''
   if (!/^image\/(png|jpeg|webp|bmp)$/.test(file.type) || file.size > 12 * 1024 ** 2) {
     error.value = '请选择 12 MB 以内的 PNG、JPG、WebP 或 BMP 截图。'
     return
@@ -401,6 +400,7 @@ p, small { color: #aebfd5; font-size: 13px; line-height: 1.55; }
 .crop-preview { position: relative; overflow: hidden; border-radius: 8px; background: #0b121d; }
 .crop-preview img { width: 100%; display: block; }
 .crop-outline { position: absolute; left: 0; right: 0; border: 2px solid #9acaff; box-shadow: 0 0 0 1000px #07101cab; pointer-events: none; }
+.crop-outline.combined { box-shadow: 0 0 0 1000px #07101c52; }
 .amount-outline { position: absolute; border: 1px solid #ffb35d; z-index: 1; pointer-events: none; }
 .crop-controls label:not(.opt) { display: grid; gap: 3px; margin: 10px 0; }
 progress { width: 100%; margin-top: 12px; }
