@@ -1,6 +1,7 @@
 import copy
 import json
 import sqlite3
+from contextlib import closing
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime,timedelta,timezone
@@ -40,7 +41,7 @@ class ReliabilityTests(unittest.TestCase):
 
     def database(self):
         path=self.root/'live.sqlite3'
-        with sqlite3.connect(path) as db:
+        with closing(sqlite3.connect(path)) as db, db:
             db.execute('CREATE TABLE original (id INTEGER PRIMARY KEY, value TEXT)')
             db.execute('INSERT INTO original VALUES (1,?)',('original data',))
             db.execute('PRAGMA user_version=7')
@@ -291,7 +292,7 @@ class ReliabilityTests(unittest.TestCase):
     def test_backup_restore_matches_snapshot_without_touching_live_data(self):
         source=self.database();directory=self.root/'backups'
         manifest=backups.backup_database('sqlite:///'+str(source),directory,self.store)
-        with sqlite3.connect(source) as db:db.execute('INSERT INTO original VALUES (2,?)',('later data',))
+        with closing(sqlite3.connect(source)) as db, db:db.execute('INSERT INTO original VALUES (2,?)',('later data',))
         live_hash=backups.sha256(source)
         proof=backups.verify_restore(directory,self.store)
         self.assertEqual(proof['row_count'],1);self.assertEqual(proof['table_count'],1)

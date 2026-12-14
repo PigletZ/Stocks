@@ -1,6 +1,7 @@
 import json
 import os
 import sqlite3
+from contextlib import closing
 import tempfile
 import unittest
 from datetime import date, datetime, timedelta, timezone
@@ -295,12 +296,12 @@ class SystemTests(unittest.TestCase):
 
     def test_online_backup_is_readable_and_manifest_is_verified(self):
         source = self.root / 'original.db'
-        with sqlite3.connect(source) as connection:
+        with closing(sqlite3.connect(source)) as connection, connection:
             connection.execute('CREATE TABLE sample(value TEXT)')
             connection.execute('INSERT INTO sample VALUES (?)', ('persisted',))
         directory = self.root / 'backups'
         manifest = backup_database('sqlite:///'+str(source), directory, self.store)
-        with sqlite3.connect(directory / manifest['filename']) as copied:
+        with closing(sqlite3.connect(directory / manifest['filename'])) as copied, copied:
             self.assertEqual(copied.execute('SELECT value FROM sample').fetchone()[0], 'persisted')
         self.assertEqual(self.store.read('backup')['check'], 'ok')
         with patch('app.services.system_service.settings.backup_dir', str(directory)):
