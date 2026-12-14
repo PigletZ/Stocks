@@ -51,7 +51,10 @@
         <thead><tr><th>股票</th><th>持仓变化</th><th>券商股数</th><th>台账股数</th>
           <th>股数差</th><th>资产占比</th><th>券商成本</th><th>截图现价</th></tr></thead>
         <tbody><tr v-for="item in onlyIssues && differences.length ? differences : snapshot.items" :key="item.code">
-          <th scope="row">{{ item.name }}<small>{{ item.code }}</small></th>
+          <th scope="row">{{ item.name }}<small>{{ item.code }}</small>
+            <button v-if="item.quantity != null && item.difference !== 0" type="button"
+              @click="$emit('correct', item.code, snapshot.date, item.difference)">查账 / 补录</button>
+          </th>
           <td>{{ change(item) }}<small v-if="item.previous_quantity != null">前次 {{ shares(item.previous_quantity) }} 股</small></td>
           <td>{{ item.quantity === null ? '未覆盖' : shares(item.quantity) }}
             <small v-if="item.quantity_source === 'estimated'">推算</small>
@@ -95,7 +98,7 @@ import { computed, ref, watch } from 'vue'
 import type { HoldingAccount, HoldingSnapshot, HoldingSnapshotSummary } from '../api/client'
 
 const props = defineProps<{ snapshot: HoldingSnapshot; summaries: HoldingSnapshotSummary[] }>()
-defineEmits<{ select: [id: number] }>()
+defineEmits<{ select: [id: number]; correct: [code: string, day: string, difference: number | null] }>()
 type Row = HoldingSnapshot['items'][number]
 const repairLabel: Record<string, string> = {
   started: '估值修复启动', confirmed: '估值修复确认', risk: '修复依据转弱', tracking: '修复跟踪中', insufficient: '修复资料不足',

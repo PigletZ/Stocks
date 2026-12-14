@@ -7,6 +7,29 @@ const source = await readFile(new URL('../src/utils/latestLoader.ts', import.met
 const { outputText } = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.ESNext } })
 const { createLatestLoader } = await import('data:text/javascript;base64,' + Buffer.from(outputText).toString('base64'))
 
+const fillSource = await readFile(new URL('../src/utils/tradeScreenshot.ts', import.meta.url), 'utf8')
+const fillJs = ts.transpileModule(fillSource, {compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.ESNext}})
+const {parseTradeTime,amountMatches,tradeCenters} = await import(
+  'data:text/javascript;base64,' + Buffer.from(fillJs.outputText).toString('base64'))
+
+test('fill timestamps retain seconds and require a complete date', () => {
+  assert.equal(parseTradeTime('20260105 09:43:07'), '2026-01-05T09:43:07')
+  assert.equal(parseTradeTime('20260105094307'), '2026-01-05T09:43:07')
+  for (const input of ['20260229 09:41:12','09:42:12','20260105 09:30','20260105 09:61:11']) {
+    assert.equal(parseTradeTime(input),'')
+  }
+  assert.equal(amountMatches(12.345,200,2469), true)
+  assert.equal(amountMatches(12.345,200,2469.01), false)
+  assert.equal(amountMatches(12.345,0,0), false)
+})
+
+test('locate broker rows from colored price and quantity cells without scanning neutral text', () => {
+  const pixels = new Uint8ClampedArray(400*320*4)
+  for (let y=23;y<37;y++) for (let x=140;x<290;x++) pixels[(y*400+x)*4]=222
+  for (let y=123;y<137;y++) for (let x=140;x<290;x++) pixels[(y*400+x)*4+2]=155
+  assert.deepEqual(tradeCenters(pixels,400,320), [29.5/400,129.5/400])
+})
+
 const numbers = await readFile(new URL('../src/utils/holdingScreenshotQuantity.ts', import.meta.url), 'utf8')
 const js = ts.transpileModule(numbers, {compilerOptions: {target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.ESNext}})
 const { parseAmount, parseAccountCell, holdingMismatch, estimateHoldingQuantity } = await import(

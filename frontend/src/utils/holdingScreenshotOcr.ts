@@ -7,6 +7,7 @@ import type { HoldingAccount } from '../api/client'
 
 // 同花顺全屏持仓页。和预览框共用坐标，用户选择后才读取这四处金额。
 import { accountBands } from './holdingScreenshotBands'
+import { amountMatches, parseTradeTime, tradeCenters, type FillDraft } from './tradeScreenshot'
 
 export interface HoldingStock { code: string; name: string }
 export interface RecognizedHolding {
@@ -79,10 +80,10 @@ function readRows(left: TextLine[], right: TextLine[], stocks: HoldingStock[]) {
   return result
 }
 
-function captureColumn(image: HTMLImageElement, top: number, bottom: number, start: number, end: number) {
+function captureColumn(image: HTMLImageElement, top: number, bottom: number, start: number, end: number, zoom = 1) {
   const width = image.naturalWidth * (end - start)
   const height = image.naturalHeight * (bottom - top)
-  const scale = Math.min(2, 1440 / image.naturalWidth, 3000 / height)
+  const scale = Math.min(2 * zoom, 1440 * zoom / image.naturalWidth, 3000 / height)
   const canvas = document.createElement('canvas')
   canvas.width = Math.max(1, Math.round(width * scale))
   canvas.height = Math.max(1, Math.round(height * scale))
@@ -107,6 +108,66 @@ function captureColumn(image: HTMLImageElement, top: number, bottom: number, sta
   }
   context.putImageData(pixels, 0, 0)
   return canvas
+}
+
+export async function recognizeTradeScreenshot(image: HTMLImageElement, catalog: HoldingStock[],
+  signal: AbortSignal, progress: (value: number) => void): Promise<FillDraft[]> {
+  const scan = document.createElement('canvas')
+  scan.width = 1000
+  scan.height = Math.round(1000 * image.naturalHeight / image.naturalWidth)
+  if (scan.height < 80 || scan.height > 8000) throw new Error('请按原图宽度截取成交列表')
+  const ctx = scan.getContext('2d')!
+  ctx.drawImage(image, 0, 0, scan.width, scan.height)
+  const centers = tradeCenters(ctx.getImageData(0, 0, scan.width, scan.height).data, scan.width, scan.height)
+  if (centers.length > 100 || !centers.length) return []
+  const langPath = new URL('.', new URL(chineseModel, window.location.href)).href.replace(/\/$/, '')
+  const worker = await createWorker('chi_sim', OEM.LSTM_ONLY,
+    { langPath, workerPath, corePath, workerBlobURL:false, cacheMethod:'none', errorHandler: () => undefined })
+  const terminate = () => { void worker.terminate() }
+  signal.addEventListener('abort', terminate, { once:true })
+  const drafts: FillDraft[] = []
+  const ratio = image.naturalWidth / image.naturalHeight
+  try {
+    signal.throwIfAborted()
+    await worker.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_LINE })
+    for (const center of centers) {
+      const cell = async (x: number, right: number, dy: number, bottom: number, zoom = 1.4) => {
+        signal.throwIfAborted()
+        if ((center + dy) < 0 || (center + bottom) * ratio > 1) return ''
+        const area = captureColumn(image, (center + dy) * ratio, (center + bottom) * ratio, x, right, zoom)
+        const result = await worker.recognize(area)
+        return compact(result.data.text)
+      }
+      await worker.setParameters({ tessedit_char_whitelist: '' })
+      const label = await cell(.02, .308, -.054, .011)
+      await worker.setParameters({ tessedit_char_whitelist: '买入卖出' })
+      const side = await cell(.85, .98, -.053, .006, 1)
+      const matches = catalog.filter(stock => compact(stock.name) === label || stock.code === label)
+      await worker.setParameters({ tessedit_char_whitelist: '0123456789:' })
+      const time = parseTradeTime(await cell(.082, .315, .013, .057, 2.2))
+      if (!time && !/^(买入|卖出)$/.test(side)) continue
+      await worker.setParameters({ tessedit_char_whitelist: '0123456789.,' })
+      let price = null, quantity = null, amount = null
+      for (const zoom of [1, 1.4, 1.15]) {
+        const p = numberCell(await cell(.318, .54, -.03, .03, zoom))
+        const q = numberCell(await cell(.542, .753, -.03, .03, zoom))
+        const a = numberCell(await cell(.758, .99, .008, .057, zoom))
+        if (p && q && a && amountMatches(p, q, a)) {
+          price = p; quantity = q; amount = a
+          break
+        }
+        if (zoom === 1) { price = p; quantity = q; amount = a }
+      }
+      drafts.push({ code:matches.length === 1 ? matches[0].code : '', label, time,
+        direction: side === '买入' ? 'buy' : side === '卖出' ? 'sell' : '',
+        price: String(price ?? ''), quantity: String(quantity ?? ''), amount: String(amount ?? ''), fee: '', include: true })
+      progress(drafts.length / centers.length)
+    }
+    return drafts
+  } finally {
+    signal.removeEventListener('abort', terminate)
+    await worker.terminate()
+  }
 }
 
 // Isolate the amount from the smaller P&L percentage. The independent ink spans

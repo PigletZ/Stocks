@@ -1,5 +1,5 @@
 <template>
-  <details class="snapshot-panel" @toggle="openPanel" @keydown.esc="closePanel">
+  <details ref="panel" class="snapshot-panel" @toggle="openPanel" @keydown.esc="closePanel">
     <summary>截图对账</summary>
     <p>用券商持仓页核对台账。截图在当前浏览器识别，保存时只提交确认过的持仓字段。</p>
     <div class="source" tabindex="0" aria-label="粘贴或选择持仓截图" @paste="pasteImage" @dragover.prevent @drop.prevent="dropImage">
@@ -90,7 +90,7 @@
       </div>
       <p v-if="historyError" class="error" role="alert">{{ historyError }}</p>
       <p v-if="historyPending" role="status">正在读取快照和台账…</p>
-      <HoldingSnapshotReport v-else-if="saved" :snapshot="saved" :summaries="summaries" @select="refreshHistory" />
+      <HoldingSnapshotReport v-else-if="saved" :snapshot="saved" :summaries="summaries" @select="refreshHistory" @correct="correct" />
     </div>
   </details>
 </template>
@@ -105,6 +105,18 @@ import { accountBands } from '../utils/holdingScreenshotBands'
 import HoldingSnapshotReport from './HoldingSnapshotReport.vue'
 
 const props = defineProps<{ journalVersion: number }>()
+const panel = ref<HTMLDetailsElement>()
+const emit = defineEmits<{ correct: [code: string, day: string, difference: number | null] }>()
+function correct(code: string, day: string, difference: number | null) {
+  if (panel.value) panel.value.open = false
+  emit('correct', code, day, difference)
+}
+defineExpose({ show: () => {
+  if (panel.value) {
+    panel.value.open = true
+    panel.value.scrollIntoView({block: 'start'})
+  }
+} })
 watch(() => props.journalVersion, () => {
   if (activated && !saving.value) refreshHistory()
 })

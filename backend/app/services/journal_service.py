@@ -5,6 +5,7 @@ import logging
 from collections import defaultdict, deque
 from datetime import date, datetime, timedelta, timezone
 from math import isfinite
+from decimal import Decimal
 from typing import Dict, List, Optional
 
 from sqlmodel import Session, select, delete
@@ -13,6 +14,7 @@ from ..models import ReviewNote, Stock, StockDailyQuote, TradeJournal
 
 
 logger = logging.getLogger(__name__)
+PENDING_FEE = '成交截图导入 · 费用待补'
 
 
 class JournalService:
@@ -34,13 +36,61 @@ class JournalService:
         rows = [r for r in rows if r.id != replaced_id]
         if candidate is not None and candidate.stock_code == code:
             rows.append(candidate)
+        self._validate_rows(rows)
+
+    def _validate_rows(self, rows):
         qty = 0
         for row in sorted(rows, key=lambda r: (self._utc(r.traded_at), r.id or 2**63)):
             if row.direction not in ('buy', 'sell') or not isfinite(row.price) or row.price <= 0 or row.quantity <= 0 or not isfinite(row.fee) or row.fee < 0:
                 raise ValueError("交易方向、正价格/数量和非负费用必须有效")
             qty += row.quantity if row.direction == 'buy' else -row.quantity
             if qty < 0:
-                raise ValueError("该操作会使历史持仓出现超卖，请先补齐真实买入记录")
+                raise ValueError(f"该操作会使历史持仓出现超卖，差 {-qty} 股，请先补齐真实买入记录")
+
+    def import_fills(self, session, items, allow_pending_fees=False):
+        """One transaction for all checked fills. A retry cannot double-count a fill."""
+        from .runtime_state import utc_now
+        self._lock_history(session)
+        codes = {item.stock_code for item in items}
+        if codes - set(self._stock_names(session, codes)):
+            raise ValueError('有股票代码未匹配，请核对后再导入')
+        existing = defaultdict(list)
+        seen = set()
+
+        def key(row):
+            return (row.stock_code, self._utc(row.traded_at).replace(microsecond=0),
+                    row.direction, row.price, row.quantity)
+
+        for trade in session.exec(select(TradeJournal).where(TradeJournal.stock_code.in_(codes))):
+            existing[trade.stock_code].append(trade)
+            seen.add(key(trade))
+        pending, skipped = [], []
+        now = self._utc(utc_now())
+        for index, item in enumerate(items, 1):
+            if item.traded_at.tzinfo is None or self._utc(item.traded_at) > now:
+                raise ValueError(f'第 {index} 笔成交时间缺少时区或晚于当前时间')
+            if abs(Decimal(str(item.price)) * item.quantity - Decimal(str(item.amount))) >= Decimal('0.005'):
+                raise ValueError(f'第 {index} 笔成交价乘股数与成交额不一致，请核对原图')
+            if item.fee is None and not allow_pending_fees:
+                raise ValueError(f'第 {index} 笔费用未核实')
+            trade = TradeJournal(stock_code=item.stock_code, direction=item.direction, price=item.price,
+                                 quantity=item.quantity, fee=item.fee or 0, traded_at=self._utc(item.traded_at),
+                                 note=PENDING_FEE if item.fee is None else '成交截图核对导入')
+            signature = key(trade)
+            if signature in seen:
+                skipped.append(index)
+                continue
+            seen.add(signature)
+            pending.append(trade)
+            existing[trade.stock_code].append(trade)
+        for code in {trade.stock_code for trade in pending}:
+            try:
+                self._validate_rows(existing[code])
+            except ValueError as error:
+                raise ValueError(f'{code} {error}，本批未写入') from None
+        session.add_all(sorted(pending, key=lambda row: row.traded_at))
+        session.commit()
+        return {'inserted': len(pending), 'skipped': skipped}
 
     # ==================== 复盘笔记 ====================
 
@@ -160,6 +210,8 @@ class JournalService:
             if k in fields and (fields[k] is not None or k == "note"):
                 setattr(candidate, k, fields[k])
         candidate.traded_at = self._utc(candidate.traded_at)
+        if candidate.note == PENDING_FEE and candidate.fee > 0:
+            candidate.note = '成交截图核对导入'
         for code in {trade.stock_code, candidate.stock_code}:
             self._validate_history(session, code, trade_id, candidate)
         for k in ("stock_code", "direction", "price", "quantity", "fee", "traded_at", "note"):
@@ -296,6 +348,7 @@ class JournalService:
         total_fee = sum(t.fee for t in trades)
         return {
             "total_realized": round(total_realized, 2) if total_realized is not None else None,
+            "pending_fees": sum(t.note == PENDING_FEE for t in trades),
             "incomplete_sell_count": len(sell_pnls) - len(valid),
             "win_count": wins,
             "loss_count": losses,

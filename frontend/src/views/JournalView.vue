@@ -7,10 +7,12 @@
         <button class="tab-btn" :class="{ active: tab === 'note' }" @click="tab = 'note'">复盘笔记</button>
         <button class="tab-btn" :class="{ active: tab === 'trades' }" @click="switchTab('trades')">交易台账</button>
         <button class="tab-btn" :class="{ active: tab === 'positions' }" @click="switchTab('positions')">当前持仓</button>
+        <button class="tab-btn" :class="{ active: tab === 'analysis' }" @click="switchTab('analysis')">交易分析</button>
       </div>
     </div>
 
     <!-- 统计卡 -->
+    <p v-if="statsReady && stats.pending_fees" class="check">有 {{ stats.pending_fees }} 笔截图成交费用待补，盈亏和费用暂按 0 元手续费计算。请在交易台账中修改对应记录。</p>
     <p v-if="stats.incomplete_sell_count" class="error-message">有 {{ stats.incomplete_sell_count }} 笔卖出缺少买入成本，相关盈亏留空，不计入胜率。请先补齐记录。</p>
     <p v-if="noteError" class="error-message" role="alert">{{ noteError }}</p>
     <div class="stats-row">
@@ -92,21 +94,29 @@
 
     <!-- 交易台账 -->
     <div v-show="tab === 'trades'">
-      <HoldingScreenshotPanel :journal-version="journalVersion" />
-      <div class="panel">
-        <div class="panel-title">录入交易</div>
+      <HoldingScreenshotPanel ref="snapshots" :journal-version="journalVersion" @correct="correctTrade" />
+      <TradeScreenshotPanel @imported="afterImport" />
+      <div ref="editor" class="panel">
+        <div v-if="correction" class="check">
+          {{ correction }}
+          <button class="btn-link" @click="snapshots?.show()">返回对账</button>
+          <button class="btn-link" @click="endCorrection">结束核对</button>
+        </div>
+        <div class="panel-title">{{ editingId ? '修改交易' : '录入交易' }} · 北京时间</div>
         <form class="trade-form" @submit.prevent="onAddTrade">
           <input v-model="form.code" placeholder="代码 000001" required maxlength="6" />
           <select v-model="form.direction">
+            <option value="" disabled>买卖方向</option>
             <option value="buy">买入</option>
             <option value="sell">卖出</option>
           </select>
           <input v-model.number="form.price" type="number" step="0.001" min="0.001" placeholder="价格" required />
-          <input v-model.number="form.quantity" type="number" step="100" min="1" placeholder="数量(股)" required />
+          <input v-model.number="form.quantity" type="number" step="1" min="1" placeholder="数量(股)" required />
           <input v-model.number="form.fee" type="number" step="0.01" min="0" placeholder="费用(元)" />
-          <input v-model="form.traded_at" type="datetime-local" required />
+          <input v-model="form.traded_at" type="datetime-local" step="any" required />
           <input v-model="form.note" placeholder="备注（可选）" class="note-field" />
-          <button type="submit" class="btn-primary" :disabled="adding">{{ adding ? '提交中...' : '添加' }}</button>
+          <button type="submit" class="btn-primary" :disabled="adding || !form.direction">{{ adding ? '提交中...' : editingId ? '保存修改' : '添加' }}</button>
+          <button v-if="editingId" type="button" class="btn-link" :disabled="adding" @click="resetForm">取消修改</button>
         </form>
         <div v-if="formError" class="error-message">{{ formError }}</div>
       </div>
@@ -117,7 +127,7 @@
           <input v-model="filterCode" class="filter-input" placeholder="按代码过滤" @input="loadTrades" />
         </div>
         <div v-if="!trades.length" class="empty">暂无交易记录</div>
-        <table v-else class="result-table">
+        <div v-else class="trade-scroll"><table class="result-table">
           <thead>
             <tr>
               <th>时间</th><th>代码</th><th>名称</th><th>方向</th>
@@ -139,13 +149,15 @@
               <td>{{ fmtMoney(t.amount) }}</td>
               <td>{{ t.fee }}</td>
               <td class="note-cell">{{ t.note || '-' }}</td>
-              <td><button class="btn-link danger" @click="onDeleteTrade(t.id)">删除</button></td>
+              <td><button class="btn-link" :disabled="adding" @click="edit(t)">修改</button>
+                <button class="btn-link danger" :disabled="adding" @click="onDeleteTrade(t.id)">删除</button></td>
             </tr>
           </tbody>
-        </table>
+        </table></div>
       </div>
     </div>
 
+    <TradeAnalysisPanel v-if="tab === 'analysis'" :journal-version="journalVersion" />
     <!-- 当前持仓 -->
     <div v-show="tab === 'positions'">
       <div class="panel">
@@ -180,9 +192,12 @@
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { createLatestLoader } from '../utils/latestLoader'
 import HoldingScreenshotPanel from '../components/HoldingScreenshotPanel.vue'
+import TradeScreenshotPanel from '../components/TradeScreenshotPanel.vue'
+import TradeAnalysisPanel from '../components/TradeAnalysisPanel.vue'
 import { useRoute, onBeforeRouteLeave } from 'vue-router'
 import {
   createJournalTrade,
+  editJournalTrade,
   deleteJournalTrade,
   deleteNote,
   fetchJournalStats,
@@ -196,7 +211,8 @@ import {
   type PositionItem,
 } from '../api/client'
 
-const tab = ref<'note' | 'trades' | 'positions'>('note')
+type Tab = 'note' | 'trades' | 'positions' | 'analysis'
+const tab = ref<Tab>('note')
 const dataError = ref('')
 const statsReady = ref(false)
 let statsRequest = 0
@@ -332,6 +348,10 @@ async function onDeleteNote() {
 // ===== 交易台账 =====
 const trades = ref<JournalTrade[]>([])
 const journalVersion = ref(0)
+const snapshots = ref<InstanceType<typeof HoldingScreenshotPanel>>()
+const editor = ref<HTMLElement>()
+const editingId = ref<number | null>(null)
+const correction = ref('')
 const filterCode = ref('')
 const adding = ref(false)
 const formError = ref('')
@@ -341,7 +361,7 @@ const tradesLoader = createLatestLoader<JournalTrade[]>({
 })
 const form = reactive({
   code: '',
-  direction: 'buy' as 'buy' | 'sell',
+  direction: 'buy' as 'buy' | 'sell' | '',
   price: null as number | null,
   quantity: null as number | null,
   fee: 0,
@@ -355,29 +375,68 @@ async function loadTrades() {
   await tradesLoader.load(() => fetchJournalTrades(code))
 }
 
-async function onAddTrade() {
+function beijingInput(date: Date) {
+  return new Date(date.getTime() + 8 * 3600000).toISOString().slice(0, 23)
+}
+function resetForm() {
+  editingId.value = null
+  formError.value = ''
+  Object.assign(form, {code: '', direction: 'buy', price: null, quantity: null, fee: 0,
+    traded_at: beijingInput(new Date()).slice(0, 16), note: ''})
+}
+function edit(trade: JournalTrade) {
+  editingId.value = trade.id
+  formError.value = ''
+  Object.assign(form, {code: trade.code, direction: trade.direction, price: trade.price, quantity: trade.quantity,
+    fee: trade.fee, traded_at: beijingInput(new Date(trade.traded_at)), note: trade.note ?? ''})
+  editor.value?.scrollIntoView({block:'center'})
+}
+function correctTrade(code: string, day: string, diff: number | null) {
   if (adding.value) return
+  resetForm()
+  filterCode.value = code
+  const hint = diff == null ? '交易顺序异常，请核对历史成交' :
+    `原股数差 ${diff > 0 ? '+' : ''}${diff} 股。请检查是否漏记${diff > 0 ? '买入或重复卖出' : '卖出或重复买入'}，也请核对截图和送转股`
+  correction.value = `${code} · ${day} 对账时${hint}。下方显示该股全部成交，请按真实凭证修改或补录。`
+  Object.assign(form, {code, direction: '', traded_at: ''})
+  loadTrades()
+  editor.value?.scrollIntoView({block:'start'})
+}
+function endCorrection() {
+  correction.value = filterCode.value = ''
+  resetForm()
+  loadTrades()
+}
+async function afterImport() {
+  filterCode.value = ''
+  correction.value = ''
+  journalVersion.value++
+  await Promise.all([loadTrades(), loadStats(), loadMonthMarks()]).catch(() => {
+    dataError.value = '导入成功，但统计刷新失败，请刷新页面核对。'
+  })
+}
+
+async function onAddTrade() {
+  if (adding.value || !form.direction) return
   adding.value = true
   formError.value = ''
   dataError.value = ''
   let committed = false
   try {
-    await createJournalTrade({
+    const input = {
       stock_code: form.code.trim(),
       direction: form.direction,
       price: form.price!,
       quantity: form.quantity!,
       fee: form.fee || 0,
-      traded_at: new Date(form.traded_at).toISOString(),
+      traded_at: new Date(form.traded_at + '+08:00').toISOString(),
       note: form.note || null,
-    })
+    }
+    if (editingId.value) await editJournalTrade(editingId.value, input)
+    else await createJournalTrade(input)
     committed = true
     journalVersion.value++
-    form.code = ''
-    form.price = null
-    form.quantity = null
-    form.fee = 0
-    form.note = ''
+    resetForm()
     await Promise.all([loadTrades(), loadStats(), loadMonthMarks()])
   } catch (err: any) {
     formError.value = committed ? '交易已成功保存，但页面刷新失败；请刷新核对，不要重复提交。' : err?.response?.data?.detail || '添加结果未能确认，请先刷新核对，避免重复提交。'
@@ -393,6 +452,7 @@ async function onDeleteTrade(id: number) {
   let committed = false
   try {
     await deleteJournalTrade(id)
+    if (editingId.value === id) resetForm()
     committed = true
     journalVersion.value++
     trades.value = trades.value.filter(trade => trade.id !== id)
@@ -416,7 +476,7 @@ async function loadStats() {
   catch (error) { if (request === statsRequest) { statsReady.value = false; throw error } }
 }
 
-function switchTab(t: 'note' | 'trades' | 'positions') {
+function switchTab(t: Tab) {
   tab.value = t
   if (t === 'trades') loadTrades()
   if (t === 'positions') loadPositions().catch(() => { dataError.value = '持仓加载失败，请刷新重试。' })
@@ -432,7 +492,7 @@ function fmtMoney(v: number | null) {
 }
 
 function formatDateTime(iso: string) {
-  return new Date(iso.endsWith('Z') || /[+-]\d{2}:\d{2}$/.test(iso) ? iso : iso+'Z').toLocaleString('zh-CN', {hour12:false})
+  return new Date(iso.endsWith('Z') || /[+-]\d{2}:\d{2}$/.test(iso) ? iso : iso+'Z').toLocaleString('zh-CN', {hour12:false,timeZone:'Asia/Shanghai'})
 }
 
 function storeDraft() {
@@ -449,9 +509,7 @@ onBeforeRouteLeave(()=>!draftFailed.value || confirm('草稿保存失败，确�
 
 onMounted(() => {
   // 默认交易时间填当前时间
-  const now = new Date()
-  now.setMinutes(now.getMinutes() - now.getTimezoneOffset())
-  form.traded_at = now.toISOString().slice(0, 16)
+  resetForm()
   loadStats().catch(() => { dataError.value = '交易统计加载失败，请刷新重试。' })
   loadMonthMarks()
   selectDate(selectedDate.value)
@@ -460,6 +518,10 @@ onUnmounted(() => { noteRequest++; statsRequest++; monthLoader.dispose(); trades
 </script>
 
 <style scoped>
+.trade-scroll { overflow-x: auto; }
+.trade-scroll table { white-space: nowrap; }
+.check { color: #f2ca8d; line-height: 1.8; font-size: 13px; margin-bottom: 12px; }
+.page-header, .tab-nav { flex-wrap: wrap; }
 .error-message { padding:10px 14px; color:#fca5a5; background:#35232c; border:1px solid #6a3547; border-radius:6px; font-size:12px; line-height:1.8; }
 .page {
   padding: 20px;
@@ -695,6 +757,7 @@ onUnmounted(() => { noteRequest++; statsRequest++; monthLoader.dispose(); trades
   flex: 1;
   min-width: 160px;
 }
+.trade-form input[type="datetime-local"] { width: 230px; max-width: 100%; }
 
 .filter-input {
   background: #111827;

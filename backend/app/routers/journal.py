@@ -29,6 +29,23 @@ class TradeIn(BaseModel):
     note: Optional[str] = None
 
 
+class ImportedFill(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    stock_code: str = Field(pattern=r'^[0-9]{6}$')
+    direction: Literal['buy', 'sell']
+    price: FiniteFloat = Field(strict=True, gt=0, lt=1e8)
+    quantity: StrictInt = Field(gt=0, le=2_000_000_000)
+    amount: FiniteFloat = Field(strict=True, gt=0, lt=1e13)
+    fee: Optional[FiniteFloat] = Field(strict=True, ge=0, lt=1e8)
+    traded_at: datetime
+
+
+class FillBatch(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    items: list[ImportedFill] = Field(min_length=1, max_length=100)
+    allow_pending_fees: StrictBool = False
+
+
 class TradeUpdate(BaseModel):
     stock_code: Optional[str] = None
     direction: Optional[str] = None
@@ -144,6 +161,21 @@ def create_trade(body: TradeIn, session: Session = Depends(get_session)):
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.post('/trade-import')
+def import_fills(body: FillBatch, session: Session = Depends(get_session)):
+    try:
+        return JournalService().import_fills(session, body.items, body.allow_pending_fees)
+    except ValueError as error:
+        session.rollback()
+        raise HTTPException(400, str(error)) from None
+
+
+@router.get('/trade-analysis')
+def trade_analysis(session: Session = Depends(get_session)):
+    from ..services.trade_analysis import analyze
+    return analyze(session)
 
 
 @router.put("/trades/{trade_id}")

@@ -1,7 +1,7 @@
 import json
 import os
 import unittest
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from unittest.mock import patch
 
 with patch.dict(os.environ, {'AUTH_USERNAME':'test-user', 'AUTH_PASSWORD':'test-password-only',
@@ -14,6 +14,9 @@ with patch.dict(os.environ, {'AUTH_USERNAME':'test-user', 'AUTH_PASSWORD':'test-
     from app.services.review_service import ReviewService
     from app.services.journal_service import JournalService
     from app.routers.journal import HoldingSnapshotIn, create_holding_snapshot, holding_snapshots
+    from app.routers.journal import FillBatch, import_fills
+    from app.models import StockAdjustmentFactor
+    from app.services.trade_analysis import analyze
     from app.routers.review import create_observation, get_strategy_draft, verify_observation, ObservationIn, VerificationIn
     from fastapi import HTTPException
 
@@ -133,6 +136,64 @@ class ReviewTests(unittest.TestCase):
         empty = save(self.day, [], True, market_value=0)
         self.assertEqual(empty['items'][-1]['difference'], -30)
         self.assertEqual(empty['count'], 0)
+
+    def test_checked_fills_atomic_order_duplicate_and_fee_correction(self):
+        self.session.add(Stock(code='000001',name='测试',exchange='SZ'))
+        self.session.commit()
+        buy = dict(stock_code='000001', price=11, quantity=200, direction='buy', amount=2200,
+                   traded_at='2026-01-05T10:00:32+08:00', fee=None)
+        sell = dict(buy, direction='sell', traded_at='2026-01-06T09:48:18+08:00', quantity=300, amount=3300)
+        with self.assertRaisesRegex(HTTPException, '100 股'):
+            import_fills(FillBatch(items=[sell, buy], allow_pending_fees=True), self.session)
+        with self.assertRaisesRegex(HTTPException, '费用'):
+            import_fills(FillBatch(items=[buy]), self.session)
+        for changes in ({'amount': 100}, {'stock_code':'600999'}, {'traded_at':'2099-01-01T00:00:00Z'},
+                        {'traded_at': '2026-01-01T00:00:00'}):
+            with self.assertRaises(HTTPException):
+                import_fills(FillBatch(items=[dict(buy,**changes)],allow_pending_fees=True),self.session)
+        self.assertEqual(self.session.exec(select(TradeJournal)).all(), [])
+        sell.update(quantity=100,amount=1100,fee=1)
+        body = FillBatch(items=[sell, buy, buy], allow_pending_fees=True)
+        self.assertEqual(import_fills(body, self.session), {'inserted':2,'skipped':[3]})
+        self.assertEqual(import_fills(body, self.session), {'inserted':0,'skipped':[1,2,3]})
+        service = JournalService()
+        self.assertEqual(service.get_stats(self.session)['pending_fees'], 1)
+        purchase = self.session.exec(select(TradeJournal).order_by(TradeJournal.id)).first()
+        self.assertEqual(purchase.traded_at,datetime(2026,1,5,2,0,32))
+        service.update_trade(purchase.id,self.session,fee=2)
+        self.assertEqual(service.get_stats(self.session)['pending_fees'], 0)
+        self.assertEqual(service.get_stats(self.session)['total_realized'], -2)
+
+    def test_trade_analysis_uses_prior_publication_fifo_exact_days_and_adjustment(self):
+        code = '000001'
+        self.session.add(Stock(code=code,name='测试',exchange='SZ'))
+        days = [date(2026,1,n) for n in (5,6,7,8,9,12,13,14,15,16,19,20)]
+        for i, day in enumerate(days):
+            self.session.add(StockDailyQuote(stock_code=code, trade_date=day, close=9 if i==0 else 12 if i<4 else 6))
+            if i != 6:
+                self.session.add(StockAdjustmentFactor(stock_code=code, trade_date=day, factor='1' if i<4 else '2'))
+        payload = json.dumps({'items':[{'code':code}]})
+        self.session.add(StrategyShortSnapshot(trade_date=days[0],captured_at=datetime(2026,1,5,12),payload_json=payload))
+        self.session.add(StrategyValueSnapshot(trade_date=days[0],generated_at=datetime(2026,1,6,4),payload_json=payload))
+        for n,side,price,qty in [(6,'buy',10,200),(7,'sell',11,100),(8,'sell',9,100)]:
+            self.session.add(TradeJournal(stock_code=code,direction=side,price=price,quantity=qty,fee=2,
+                                          traded_at=datetime(2026,1,n,2)))
+        self.session.commit()
+        now = datetime(2026,1,21,12,tzinfo=timezone.utc)
+        result = analyze(self.session,now,lambda a,b: ([d for d in days if a<=d<=b],now))
+        last,first,buy = result['items']
+        self.assertEqual(buy['after'],[20,20,None,20])
+        self.assertTrue(buy['short'])
+        self.assertIsNone(buy['value'])
+        self.assertEqual(result['horizons'][2]['buy']['count'],0)
+        self.assertEqual([first['pnl'], last['pnl']], [97,-103])
+        self.assertEqual(result['max_drawdown'],103)
+        self.assertEqual(result['max_giveback'],30)
+        self.assertEqual(result['holding_groups'][0]['pnl'],-6)
+        missing=analyze(self.session,now,lambda a,b: None)
+        self.assertEqual(missing['items'][0]['after'],[None]*4)
+        self.assertEqual(missing['wins'],1)
+        self.assertIsNone(missing['max_giveback'])
 
     def test_incomplete_today_cannot_report_zero_continuation(self):
         self.stat(self.prev,1);self.stat(self.day,1);self.limit(self.prev,'000001')

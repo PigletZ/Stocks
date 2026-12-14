@@ -1530,6 +1530,37 @@ export async function createJournalTrade(trade: JournalTradeInput): Promise<Jour
   return data
 }
 
+export async function editJournalTrade(id: number, trade: JournalTradeInput): Promise<JournalTrade> {
+  return (await api.put('/journal/trades/' + id, trade)).data
+}
+
+export type ImportedFill = Omit<JournalTradeInput,'fee'|'note'> & { amount: number; fee: number | null }
+export async function importJournalFills(items: ImportedFill[], allow_pending_fees: boolean): Promise<{ inserted: number; skipped: number[] }> {
+  return (await api.post('/journal/trade-import', { items, allow_pending_fees })).data
+}
+
+export interface TradeSample {
+  total: number; count: number; positive: number; mean: number | null
+}
+export interface TradeAnalysis {
+  total: number
+  missing_years: number[]
+  wins: number; losses: number; closed: number
+  payoff: number | null; max_drawdown: number | null; max_giveback: number | null
+  horizons: { days: number; buy: TradeSample; sell: TradeSample }[]
+  holding_groups: { key: 'short' | 'medium' | 'long'; count: number; pnl: number; return_pct: number | null }[]
+  groups: (TradeSample & { key: 'entry_move' | 'short' | 'value'; flag: boolean | null })[]
+  items: {
+    id: number; code: string; name: string; day: string; direction: 'buy' | 'sell'; traded_at: string
+    price: number; quantity: number; after: (number | null)[]; days: number | null; pnl: number | null
+    giveback: number | null; entry_move: number | null; short: boolean | null; value: boolean | null; signal_day: string | null
+  }[]
+}
+
+export async function fetchTradeAnalysis(signal: AbortSignal): Promise<TradeAnalysis> {
+  return (await api.get('/journal/trade-analysis', {signal})).data
+}
+
 export async function deleteJournalTrade(id: number): Promise<{ message: string }> {
   const { data } = await api.delete(`/journal/trades/${id}`)
   return data
@@ -1601,6 +1632,7 @@ export async function fetchPositions(): Promise<PositionItem[]> {
 }
 
 export interface JournalStats {
+  pending_fees?: number
   total_realized: number | null
   incomplete_sell_count?: number
   win_count: number
