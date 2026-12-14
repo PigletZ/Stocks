@@ -1544,12 +1544,28 @@ export interface HoldingSnapshotEntry {
   quote_price: number | null
 }
 
-export interface HoldingSnapshotSummary { id: number; date: string; saved_at: string; count: number }
-export interface HoldingSnapshot {
-  id: number
-  date: string
-  saved_at: string
-  items: (HoldingSnapshotEntry & { name: string; ledger_quantity: number | null; difference: number | null })[]
+export interface HoldingAccount {
+  total_assets?: number
+  market_value?: number
+  available_cash?: number
+  daily_pnl?: number
+  net_transfer?: number
+}
+export interface HoldingSnapshotSummary {
+  id: number; date: string; saved_at: string; count: number; complete: boolean; account: HoldingAccount
+}
+interface HoldingSignals {
+  short: { listed: boolean; rank: number | null; multiple: number | null; breakout: number | null } | null
+  value: { listed: boolean; rank: number | null; discount: number | null; repair: string | null } | null
+}
+export interface HoldingSnapshot extends HoldingSnapshotSummary {
+  previous_date: string | null
+  value_version: number | null
+  items: (Omit<HoldingSnapshotEntry, 'quantity' | 'quantity_source'> & {
+    name: string; quantity: number | null; quantity_source: HoldingSnapshotEntry['quantity_source'] | null
+    ledger_quantity: number | null; difference: number | null; previous_quantity: number | null
+    change: number | null; weight_pct: number | null; signals: HoldingSignals | null; previous_signals: HoldingSignals | null
+  })[]
 }
 
 export async function fetchHoldingStockCatalog(signal?: AbortSignal): Promise<{ code: string; name: string }[]> {
@@ -1564,8 +1580,8 @@ export async function fetchHoldingSnapshot(id: number, signal?: AbortSignal): Pr
   return (await api.get(`/journal/holding-snapshots/${id}`, { signal })).data
 }
 
-export async function saveHoldingSnapshot(date: string, items: HoldingSnapshotEntry[]): Promise<HoldingSnapshot> {
-  return (await api.post('/journal/holding-snapshots', { date, items })).data
+export async function saveHoldingSnapshot(date: string, items: HoldingSnapshotEntry[], complete: boolean, account: HoldingAccount): Promise<HoldingSnapshot> {
+  return (await api.post('/journal/holding-snapshots', { date, items, complete, account })).data
 }
 
 export interface PositionItem {

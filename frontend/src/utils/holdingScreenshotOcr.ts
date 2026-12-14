@@ -2,7 +2,11 @@ import { createWorker, OEM, PSM, type Block } from 'tesseract.js'
 import workerPath from 'tesseract.js/dist/worker.min.js?url'
 import corePath from 'tesseract.js-core/tesseract-core-lstm.wasm.js?url'
 import chineseModel from '@tesseract.js-data/chi_sim/4.0.0_best_int/chi_sim.traineddata.gz?url'
-import { estimateHoldingQuantity } from './holdingScreenshotQuantity'
+import { estimateHoldingQuantity, parseAccountCell, parseAmount } from './holdingScreenshotQuantity'
+import type { HoldingAccount } from '../api/client'
+
+// 同花顺全屏持仓页。和预览框共用坐标，用户选择后才读取这四处金额。
+import { accountBands } from './holdingScreenshotBands'
 
 export interface HoldingStock { code: string; name: string }
 export interface RecognizedHolding {
@@ -21,10 +25,7 @@ function compact(value: string) {
 }
 
 function numberCell(text: string | undefined) {
-  const value = compact(text ?? '').replace(/,/g, '')
-  if (!/^\d+(?:\.\d+)?$/.test(value)) return null
-  const number = Number(value)
-  return Number.isFinite(number) ? number : null
+  return parseAmount(compact(text ?? ''))
 }
 
 function columnLines(blocks: Block[] | null): TextLine[] {
@@ -109,14 +110,16 @@ function captureColumn(image: HTMLImageElement, top: number, bottom: number, sta
 }
 
 export async function recognizeHoldingScreenshot(image: HTMLImageElement, top: number, bottom: number,
-  catalog: HoldingStock[], signal: AbortSignal, progress: (fraction: number) => void) {
+  catalog: HoldingStock[], signal: AbortSignal, progress: (fraction: number) => void, readAccount: boolean) {
   signal.throwIfAborted()
   let column = 0
   const langPath = new URL('.', new URL(chineseModel, window.location.href)).href.replace(/\/$/, '')
   const worker = await createWorker('chi_sim', OEM.LSTM_ONLY, {
     langPath,
     workerPath, corePath, workerBlobURL: false, cacheMethod: 'none',
-    logger: message => progress(message.status === 'recognizing text' ? .2 + .4 * (column + message.progress) : .12),
+    logger: message => {
+      if (message.status === 'recognizing text') progress(.2 + .8 * (column + message.progress) / (readAccount ? 6 : 2))
+    },
     errorHandler: () => undefined,
   })
   const terminate = () => { void worker.terminate() }
@@ -128,7 +131,20 @@ export async function recognizeHoldingScreenshot(image: HTMLImageElement, top: n
     column = 1
     await worker.setParameters({ tessedit_char_whitelist: '0123456789,.' })
     const right = await worker.recognize(captureColumn(image, top, bottom, .77, 1), {}, { blocks: true })
-    return readRows(columnLines(left.data.blocks), columnLines(right.data.blocks), catalog)
+    const rows = readRows(columnLines(left.data.blocks), columnLines(right.data.blocks), catalog)
+    const account: HoldingAccount = {}
+    if (readAccount) {
+      await worker.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_LINE, tessedit_char_whitelist: '0123456789,.+-%' })
+      for (const band of accountBands) {
+        signal.throwIfAborted()
+        column++
+        const region = captureColumn(image, band.top, band.bottom, band.start, band.end)
+        const result = await worker.recognize(region)
+        const amount = parseAccountCell(result.data.text, band.key === 'daily_pnl')
+        if (amount !== null) account[band.key] = amount
+      }
+    }
+    return { rows, account }
   } finally {
     signal.removeEventListener('abort', terminate)
     await worker.terminate()

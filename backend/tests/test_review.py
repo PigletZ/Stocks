@@ -71,6 +71,69 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(duplicate.exception.status_code, 400)
         self.assertEqual(len(self.session.exec(select(HoldingReconciliationSnapshot)).all()), 1)
 
+    def test_snapshot_validates_estimates_manual_overrides_and_scope_before_writing(self):
+        self.session.add(Stock(code='000001', name='样本甲', exchange='SZ'))
+        self.session.commit()
+        row = dict(code='000001', quantity=100, quantity_source='estimated', market_value=1000, quote_price=10)
+        for changes, account, complete in [
+            ({'quote_price': None}, {}, False), ({'quantity': 10}, {}, False),
+            ({'quantity_source': 'confirmed', 'quantity': 10}, {}, False),
+            ({'quantity_source': 'confirmed', 'quantity': 0, 'quote_price': None}, {}, False),
+            ({}, {'market_value': 1001}, True), ({}, {'market_value': 900}, False),
+            ({}, {'total_assets': 500}, False), ({}, {'daily_pnl': 1.005}, False),
+        ]:
+            with self.assertRaises(HTTPException):
+                create_holding_snapshot(HoldingSnapshotIn(date=self.day, items=[{**row, **changes}],
+                                        account=account, complete=complete), self.session)
+        with self.assertRaises(HTTPException):
+            create_holding_snapshot(HoldingSnapshotIn(date=self.day, items=[]), self.session)
+        self.assertEqual(holding_snapshots(self.session), [])
+
+    def test_partial_snapshot_does_not_infer_missing_positions_and_strategies_are_dated(self):
+        for code in ('000001', '000002', '000003'):
+            self.session.add(Stock(code=code, name=code, exchange='SZ'))
+        self.session.add(TradeJournal(stock_code='000003', direction='buy', quantity=30, price=10,
+                                     traded_at=datetime(2026, 1, 5, 3)))
+        self.session.add(StrategyShortSnapshot(trade_date=self.prev, payload_json=json.dumps(
+            {'items': [{'code': '000001', 'rank': 5}]})))
+        self.session.add(StrategyShortSnapshot(trade_date=self.day, payload_json='{"items":[]}'))
+        self.session.add(StrategyValueSnapshot(trade_date=self.day, payload_json=json.dumps({
+            'items': [{'code':'000001', 'value_rank':4,'discount':.25}],
+            'repair': {'ready': True, 'items':[{'code':'000001', 'status':'started'}]}})))
+        self.session.commit()
+        def entry(code, qty):
+            return dict(code=code, quantity=qty, quantity_source='confirmed', quote_price=10)
+        def save(day, rows, complete=False, **account):
+            return create_holding_snapshot(HoldingSnapshotIn(date=day, items=rows, complete=complete,
+                                           account=account), self.session)
+        current = [entry('000001', 100), entry('000003', 20)]
+        save(self.day, current)
+        first = save(self.prev, [entry('000001', 80), entry('000002', 20)])
+        self.assertIsNone(first['items'][0]['signals']['value'])
+        partial = save(self.day, current)
+        a, b, c = partial['items']
+        self.assertEqual(partial['previous_date'], str(self.prev))
+        self.assertEqual(a['change'], 20)
+        self.assertIsNone(b['change'])
+        self.assertIsNone(b['difference'])
+        self.assertIsNone(c['change'])
+        self.assertEqual(a['previous_signals']['short']['rank'], 5)
+        self.assertFalse(a['signals']['short']['listed'])
+        self.assertEqual(a['signals']['value']['repair'], 'started')
+        self.assertEqual(a['signals']['value']['rank'], 4)
+        save(self.prev, [entry('000001', 120), entry('000002', 20)], True)
+        account = dict(total_assets=1250, market_value=1200, available_cash=50, daily_pnl=-30, net_transfer=50)
+        full = save(self.day, current, True, **account)
+        self.assertEqual(full['id'], save(self.day, current, True, **account)['id'])
+        self.assertNotEqual(full['id'], partial['id'])
+        self.assertEqual([r['change'] for r in full['items']], [-20, -20, 20])
+        self.assertEqual(full['items'][0]['weight_pct'], 80)
+        self.assertEqual(full['account'], account)
+        self.assertEqual(holding_snapshots(self.session)[0]['account'], account)
+        empty = save(self.day, [], True, market_value=0)
+        self.assertEqual(empty['items'][-1]['difference'], -30)
+        self.assertEqual(empty['count'], 0)
+
     def test_incomplete_today_cannot_report_zero_continuation(self):
         self.stat(self.prev,1);self.stat(self.day,1);self.limit(self.prev,'000001')
         result=ReviewWorkbench().get(self.session,self.day)

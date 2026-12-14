@@ -92,7 +92,7 @@
 
     <!-- 交易台账 -->
     <div v-show="tab === 'trades'">
-      <HoldingScreenshotPanel />
+      <HoldingScreenshotPanel :journal-version="journalVersion" />
       <div class="panel">
         <div class="panel-title">录入交易</div>
         <form class="trade-form" @submit.prevent="onAddTrade">
@@ -331,6 +331,7 @@ async function onDeleteNote() {
 
 // ===== 交易台账 =====
 const trades = ref<JournalTrade[]>([])
+const journalVersion = ref(0)
 const filterCode = ref('')
 const adding = ref(false)
 const formError = ref('')
@@ -371,6 +372,7 @@ async function onAddTrade() {
       note: form.note || null,
     })
     committed = true
+    journalVersion.value++
     form.code = ''
     form.price = null
     form.quantity = null
@@ -392,6 +394,7 @@ async function onDeleteTrade(id: number) {
   try {
     await deleteJournalTrade(id)
     committed = true
+    journalVersion.value++
     trades.value = trades.value.filter(trade => trade.id !== id)
     await Promise.all([loadTrades(), loadStats(), loadMonthMarks()])
   } catch (error: any) {

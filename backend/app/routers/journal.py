@@ -2,7 +2,7 @@ from datetime import datetime, date
 from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, StrictBool, StrictInt
 from sqlmodel import Session, select
 
 from ..database import get_session
@@ -44,15 +44,26 @@ class HoldingSnapshotRow(BaseModel):
     code: str = Field(pattern=r'^[0-9]{6}$')
     quantity: StrictInt = Field(ge=0, le=2_000_000_000)
     quantity_source: Literal['estimated', 'confirmed']
-    market_value: Optional[FiniteFloat] = Field(default=None, ge=0)
-    cost_price: Optional[FiniteFloat] = Field(default=None, ge=0)
-    quote_price: Optional[FiniteFloat] = Field(default=None, gt=0)
+    market_value: Optional[FiniteFloat] = Field(default=None, ge=0, lt=1e13)
+    cost_price: Optional[FiniteFloat] = Field(default=None, ge=0, lt=1e9)
+    quote_price: Optional[FiniteFloat] = Field(default=None, gt=0, lt=1e9)
+
+
+class HoldingAccountIn(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    total_assets: Optional[FiniteFloat] = Field(default=None, gt=0, lt=1e13)
+    market_value: Optional[FiniteFloat] = Field(default=None, ge=0, lt=1e13)
+    available_cash: Optional[FiniteFloat] = Field(default=None, ge=0, lt=1e13)
+    daily_pnl: Optional[FiniteFloat] = Field(default=None, gt=-1e13, lt=1e13)
+    net_transfer: Optional[FiniteFloat] = Field(default=None, gt=-1e13, lt=1e13)
 
 
 class HoldingSnapshotIn(BaseModel):
     model_config = ConfigDict(extra='forbid')
     date: date
-    items: list[HoldingSnapshotRow] = Field(min_length=1, max_length=100)
+    items: list[HoldingSnapshotRow] = Field(max_length=100)
+    complete: StrictBool = False
+    account: Optional[HoldingAccountIn] = None
 
 
 def _parse_date(d: str) -> date:
@@ -182,7 +193,7 @@ def holding_snapshot(snapshot_id: int, session: Session = Depends(get_session)):
 @router.post('/holding-snapshots')
 def create_holding_snapshot(body: HoldingSnapshotIn, session: Session = Depends(get_session)):
     try:
-        return holding_reconciliation.save_snapshot(session, body.date, body.items)
+        return holding_reconciliation.save_snapshot(session, body.date, body.items, body.complete, body.account)
     except ValueError as error:
         raise HTTPException(400, str(error)) from None
 

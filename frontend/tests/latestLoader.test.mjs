@@ -7,6 +7,32 @@ const source = await readFile(new URL('../src/utils/latestLoader.ts', import.met
 const { outputText } = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.ESNext } })
 const { createLatestLoader } = await import('data:text/javascript;base64,' + Buffer.from(outputText).toString('base64'))
 
+const numbers = await readFile(new URL('../src/utils/holdingScreenshotQuantity.ts', import.meta.url), 'utf8')
+const js = ts.transpileModule(numbers, {compilerOptions: {target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.ESNext}})
+const { parseAmount, parseAccountCell, holdingMismatch, estimateHoldingQuantity } = await import(
+  'data:text/javascript;base64,' + Buffer.from(js.outputText).toString('base64'))
+
+test('broker account fields preserve negative signs, exclude percentages and reject malformed OCR', () => {
+  assert.equal(parseAccountCell(' 12,000.50\n'), 12000.50)
+  assert.equal(parseAccountCell('−125.30 -1.23%', true), -125.30)
+  assert.equal(parseAccountCell('500.24 3.22%', true), 500.24)
+  assert.equal(parseAccountCell('500.24 -3.22%', true), null)
+  assert.equal(parseAccountCell('125.3'), null)
+  assert.equal(parseAccountCell('1,2,3.50'), null)
+  assert.equal(parseAmount('-500'), null)
+  assert.equal(parseAmount('－500', true), -500)
+})
+
+test('market value and quote must support the displayed whole share count', () => {
+  assert.equal(estimateHoldingQuantity(14770, 10.55), 1400)
+  assert.equal(estimateHoldingQuantity(14770.01, 10.55), null)
+  assert.equal(estimateHoldingQuantity(0, 10.55), null)
+  assert.equal(holdingMismatch(14770, 10.55, 140), true)
+  assert.equal(holdingMismatch(0, null, 100), true)
+  assert.equal(holdingMismatch(null, 10.55, 140), false)
+  assert.equal(holdingMismatch(1.01, 1.005, 1), false)
+})
+
 function deferred() {
   let resolve, reject
   const promise = new Promise((yes, no) => { resolve = yes; reject = no })

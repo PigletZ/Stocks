@@ -1,39 +1,143 @@
-"""Confirmed broker holdings compared with the trade journal on the selected date."""
+"""Compare confirmed single-account holdings with dated trades and published strategy lists."""
 import hashlib
 import json
+from decimal import Decimal, ROUND_HALF_UP
 
 from sqlalchemy import func
 from sqlalchemy.dialects.sqlite import insert
 from sqlmodel import select
 
-from ..models import HoldingReconciliationSnapshot, Stock
+from ..models import (HoldingReconciliationSnapshot as Snapshot, HoldingSnapshotContext as Context,
+                      Stock, StrategyShortSnapshot)
 from .holding_scope import SH, positions, utc
 from .runtime_state import utc_now
+from .strategy_value_versions import snapshot_record
+
+CENT = Decimal('0.01')
+
+
+def money(value):
+    return Decimal(str(value)).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def row_value(row):
+    if row['quantity'] == 0:
+        return Decimal(0)
+    if row['market_value'] is not None:
+        return money(row['market_value'])
+    if row['quote_price'] is not None:
+        return money(Decimal(str(row['quote_price'])) * row['quantity'])
+    return None
+
+
+def validate_amounts(rows, complete, account):
+    if not rows and not (complete and account.get('market_value') == 0):
+        raise ValueError('请选择持仓行。确认空仓时请填写总市值 0 并勾选全部持仓')
+    if any(money(value) != Decimal(str(value)) for value in account.values()):
+        raise ValueError('账户金额最多保留两位小数')
+    for row in rows:
+        amount, quote, shares = row['market_value'], row['quote_price'], row['quantity']
+        if row['quantity_source'] == 'estimated' and (not amount or not quote or not shares):
+            raise ValueError(f"{row['code']} 推算股数需要正市值和现价")
+        if amount is not None:
+            if money(amount) != Decimal(str(amount)) or (shares == 0) != (amount == 0):
+                raise ValueError(f"{row['code']} 请核对市值精度及持仓股数")
+            if quote and money(Decimal(str(quote)) * shares) != money(amount):
+                raise ValueError(f"{row['code']} 股数乘现价与市值不一致，请核对原图或清空不确定的金额")
+    values = [row_value(row) for row in rows]
+    known = sum(v for v in values if v is not None)
+    market, total = account.get('market_value'), account.get('total_assets')
+    if market is not None:
+        if (known > money(market) or (market == 0 and any(r['quantity'] for r in rows))
+                or (complete and (None in values or known != money(market)))):
+            raise ValueError('已选持仓与总市值不符。请核对金额、补全持仓或取消全部持仓勾选')
+    if total is not None and max(known, money(market or 0), money(account.get('available_cash', 0))) > money(total):
+        raise ValueError('持仓市值或可用资金超过总资产，请核对普通证券账户金额')
 
 
 def snapshot_summaries(session):
-    table = HoldingReconciliationSnapshot
-    records = session.exec(select(table.id, table.snapshot_date, table.created_at,
-        func.json_array_length(table.rows_json)).order_by(table.snapshot_date.desc(), table.id.desc()))
-    return [{'id': identifier, 'date': str(day), 'saved_at': utc(created_at).isoformat(), 'count': count}
-            for identifier, day, created_at, count in records]
+    records = session.exec(select(Snapshot.id, Snapshot.snapshot_date, Snapshot.created_at,
+        func.json_array_length(Snapshot.rows_json), Context).outerjoin(Context, Context.snapshot_id == Snapshot.id)
+        .order_by(Snapshot.snapshot_date.desc(), Snapshot.id.desc()))
+    return [{'id': identifier, 'date': str(day), 'saved_at': utc(created_at).isoformat(), 'count': count,
+             'account': account_fields(context), 'complete': bool(context and context.complete)}
+            for identifier, day, created_at, count, context in records]
+
+
+def account_fields(context):
+    return context.model_dump(exclude={'snapshot_id', 'complete'}, exclude_none=True) if context else {}
+
+
+def strategy_lists(session, day, codes):
+    """Read each dated archive once. Missing archive and absent symbol have distinct meanings."""
+    short = session.get(StrategyShortSnapshot, day)
+    value = snapshot_record(session, day)
+    short_data = json.loads(short.payload_json) if short else {}
+    value_data = json.loads(value.payload_json) if value else {}
+    repair_data = value_data.get('repair') or {}
+
+    def index(data):
+        return {row['code']: row for row in data.get('items', []) if row['code'] in codes}
+
+    short_rows, value_rows, repairs = index(short_data), index(value_data), index(repair_data)
+    result = {}
+    for code in codes:
+        s, v = short_rows.get(code, {}), value_rows.get(code, {})
+        result[code] = {
+            'short': None if 'items' not in short_data else {
+                'listed': code in short_rows, 'rank': s.get('rank'), 'multiple': s.get('amount_multiple'),
+                'breakout': s.get('breakout_level')},
+            'value': None if 'items' not in value_data else {
+                'listed': code in value_rows, 'rank': v.get('value_rank'), 'discount': v.get('discount'),
+                'repair': repairs.get(code, {}).get('status') if repair_data.get('ready') else None},
+        }
+    return result, value.version if value else None
 
 
 def snapshot_view(session, snapshot):
-    saved = json.loads(snapshot.rows_json)
-    ledger = positions(session, snapshot.snapshot_date, include_manual=False)
+    day = snapshot.snapshot_date
+    context = session.get(Context, snapshot.id)
+    complete = bool(context and context.complete)
+    account = account_fields(context)
+    saved = {row['code']: row for row in json.loads(snapshot.rows_json)}
+    previous = session.exec(select(Snapshot).where(Snapshot.snapshot_date < day)
+                            .order_by(Snapshot.snapshot_date.desc(), Snapshot.id.desc()).limit(1)).first()
+    prior = {row['code']: row for row in json.loads(previous.rows_json)} if previous else {}
+    prior_context = session.get(Context, previous.id) if previous else None
+    prior_complete = bool(prior_context and prior_context.complete)
+    ledger = positions(session, day, include_manual=False)
     invalid = set(ledger['invalid_codes'])
+    codes = set(saved) | {code for code, row in prior.items() if row['quantity']}
+    if complete:
+        codes.update(ledger['positions'])
+        codes.update(invalid)
+    extra = codes - saved.keys() - prior.keys()
+    names = dict(session.exec(select(Stock.code, Stock.name).where(Stock.code.in_(extra))).all()) if extra else {}
+    held = {code for code, row in saved.items() if row['quantity']}
+    signals, version = strategy_lists(session, day, held) if held else ({}, None)
+    earlier = strategy_lists(session, previous.snapshot_date, held)[0] if previous and held else {}
     rows = []
-    for entry in saved:
-        code = entry['code']
+    for code in sorted(codes):
+        entry = saved.get(code)
+        broker = entry['quantity'] if entry else (0 if complete else None)
+        before = prior[code]['quantity'] if code in prior else (0 if prior_complete else None)
         quantity = ledger['positions'].get(code, {}).get('quantity', 0) if code not in invalid else None
-        rows.append({**entry, 'ledger_quantity': quantity,
-                     'difference': entry['quantity'] - quantity if quantity is not None else None})
-    return {'id': snapshot.id, 'date': str(snapshot.snapshot_date), 'saved_at': utc(snapshot.created_at).isoformat(),
-            'items': rows}
+        market = row_value(entry) if entry else None
+        details = entry or {'code': code, 'name': prior.get(code, {}).get('name') or names.get(code, code),
+                            'quantity': broker, 'quantity_source': None, 'market_value': None,
+                            'cost_price': None, 'quote_price': None}
+        rows.append({**details, 'ledger_quantity': quantity, 'previous_quantity': before,
+                     'difference': broker - quantity if broker is not None and quantity is not None else None,
+                     'change': broker - before if broker is not None and before is not None else None,
+                     'weight_pct': float(market) * 100 / account['total_assets']
+                     if market is not None and account.get('total_assets') else None,
+                     'signals': signals.get(code), 'previous_signals': earlier.get(code)})
+    return {'id': snapshot.id, 'date': str(day), 'saved_at': utc(snapshot.created_at).isoformat(),
+            'account': account, 'complete': complete, 'count': len(saved), 'value_version': version,
+            'previous_date': str(previous.snapshot_date) if previous else None, 'items': rows}
 
 
-def save_snapshot(session, day, items):
+def save_snapshot(session, day, items, complete=False, account=None):
     if day > utc_now().astimezone(SH).date():
         raise ValueError('截图日期不能晚于今天')
     codes = {item.code for item in items}
@@ -43,12 +147,20 @@ def save_snapshot(session, day, items):
     if unknown := codes - names.keys():
         raise ValueError('请核对未匹配的股票代码 ' + '、'.join(sorted(unknown)))
     payload = [item.model_dump(mode='json') for item in sorted(items, key=lambda row: row.code)]
-    fingerprint = hashlib.sha256(json.dumps([str(day), payload], sort_keys=True, allow_nan=False).encode()).hexdigest()
+    amounts = account.model_dump(exclude_none=True) if account else {}
+    validate_amounts(payload, complete, amounts)
+    # Preserve the original fingerprint for old clients and partial snapshots without account data.
+    key = [str(day), payload]
+    if amounts or complete:
+        key.append({'complete': complete, 'account': amounts})
+    fingerprint = hashlib.sha256(json.dumps(key, sort_keys=True, allow_nan=False).encode()).hexdigest()
     rows = [{**row, 'name': names[row['code']]} for row in payload]
-    table = HoldingReconciliationSnapshot
-    statement = insert(table).values(snapshot_date=day, fingerprint=fingerprint,
+    statement = insert(Snapshot).values(snapshot_date=day, fingerprint=fingerprint,
         rows_json=json.dumps(rows, ensure_ascii=False, allow_nan=False))
     session.exec(statement.on_conflict_do_nothing(index_elements=['fingerprint']))
+    snapshot = session.exec(select(Snapshot).where(Snapshot.fingerprint == fingerprint)).one()
+    if amounts or complete:
+        session.exec(insert(Context).values(snapshot_id=snapshot.id, complete=complete, **amounts)
+                     .on_conflict_do_nothing(index_elements=['snapshot_id']))
     session.commit()
-    snapshot = session.exec(select(table).where(table.fingerprint == fingerprint)).one()
     return snapshot_view(session, snapshot)

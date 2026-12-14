@@ -572,6 +572,19 @@ class HoldingReconciliationSnapshot(SQLModel, table=True):
     created_at: datetime = Field(default_factory=datetime.utcnow)
 
 
+class HoldingSnapshotContext(SQLModel, table=True):
+    """Optional account details. Older snapshots describe only the submitted rows."""
+    __tablename__ = 'holding_snapshot_context'
+
+    snapshot_id: int = Field(primary_key=True, foreign_key='holding_reconciliation_snapshot.id')
+    complete: bool = False
+    total_assets: Optional[float] = None
+    market_value: Optional[float] = None
+    available_cash: Optional[float] = None
+    daily_pnl: Optional[float] = None
+    net_transfer: Optional[float] = None
+
+
 class ScreenPreset(SQLModel, table=True):
     """通用选股器保存的条件组合（可作为自定义策略出现在策略选股页）"""
 
