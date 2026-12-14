@@ -160,6 +160,7 @@
     <TradeAnalysisPanel v-if="tab === 'analysis'" :journal-version="journalVersion" />
     <!-- 当前持仓 -->
     <div v-show="tab === 'positions'">
+      <HoldingRiskPanel v-if="tab === 'positions'" />
       <div class="panel">
         <div class="panel-title">当前持仓（FIFO 成本，按最新收盘价估值）</div>
         <div v-if="!positions.length" class="empty">暂无持仓</div>
@@ -191,6 +192,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { createLatestLoader } from '../utils/latestLoader'
+import HoldingRiskPanel from '../components/HoldingRiskPanel.vue'
 import HoldingScreenshotPanel from '../components/HoldingScreenshotPanel.vue'
 import TradeScreenshotPanel from '../components/TradeScreenshotPanel.vue'
 import TradeAnalysisPanel from '../components/TradeAnalysisPanel.vue'

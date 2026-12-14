@@ -1773,6 +1773,27 @@ export interface ShortTermSettings {
   minute_amount_multiple:string; minute_amount_floor:string; daily_move_pct:string; daily_amount_multiple:string
   period_move_pct:string
 }
+export interface HoldingRiskRow {
+  code:string; name:string; source:'manual'|'journal'; quantity:number; weight:number|null
+  broker_price:number|null; broker_cost:number|null; prior_low:number|null; prior_date:string|null
+  sample_time:string|null; price:number|null; state:string; selected:boolean
+  closed:string|null; expected_close:string|null; close:number|null; reason:string
+  checks:{id:string; name:string; level:number; rule:string; active:boolean; time:string; value:number; unit:string}[]
+}
+export interface HoldingRiskBoard {
+  date:string; enabled:boolean; include_holdings:boolean; count:number; invalid:string[]; unmatched:string[]
+  period:number|null; next_at:string|null; snapshot_date:string|null; items:HoldingRiskRow[]
+}
+export interface HoldingRiskReview {
+  model:string; cached:boolean; created_at:string; result:ReviewAudit['result']; labels:Record<string,string>
+}
+export async function fetchHoldingRisk(signal:AbortSignal):Promise<HoldingRiskBoard> {
+  return (await api.get('/short-term/holding-risk',{signal})).data
+}
+export async function reviewHoldingRisk(code:string, reason:string):Promise<HoldingRiskReview> {
+  return (await api.post('/short-term/holding-risk/audit',{code,reason},{timeout:150000})).data
+}
+
 export interface ShortTermPeriodEvidence { from:string; to:string; open:string; close:string }
 export interface ShortTermEvent {
   id:number; key:string; date:string; mode:'intraday'|'close'|'value'|'strategy'|'monitor'; category:string; subject:string; kind:string; title:string

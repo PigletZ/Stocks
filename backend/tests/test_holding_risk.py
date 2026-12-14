@@ -1,7 +1,9 @@
 import json
 import unittest
 from datetime import datetime, time, timedelta
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+
+import pandas as pd
 
 from sqlmodel import select
 
@@ -11,6 +13,7 @@ from app.models import (Bar, Holding, HoldingReconciliationSnapshot, HoldingSnap
                         TradeJournal)
 from app.services import holding_dashboard as board, holding_risk as risk
 from app.services.short_term import SH, attach_holding_scope, monitoring_scope, persist
+from app.services.short_term_monitor import scan_intraday
 
 
 class HoldingRiskTests(unittest.TestCase):
@@ -139,6 +142,40 @@ class HoldingRiskTests(unittest.TestCase):
             data = json.dumps(api.call_args.args[0], ensure_ascii=False)
             for field in ('quantity', 'weight', 'cost_price', '买入假设', 'total_assets'):
                 self.assertNotIn(field, data)
+
+    def test_period_scan_triggers_notifies_and_resolves_without_a_watchlist(self):
+        self.daily()
+        now = self.now.replace(hour=2, minute=1)
+        client = Mock()
+        def sample(stamp, opening, closing):
+            client.query.return_value = pd.DataFrame([{'ts_code': '000001.SZ', 'time': stamp,
+                'open': opening, 'close': closing, 'amount': 10000}])
+        sample('2026-11-19 10:00:00', 10.5, 9)
+        report = scan_intraday(self.session, client, self.etf, self.store, now)
+        self.assertEqual(report['fresh'], 1)
+        self.assertEqual(report['monitored'], 1)
+        rows = self.session.exec(select(ShortTermEvent).where(ShortTermEvent.kind.like('risk_%'))).all()
+        self.assertEqual({r.kind for r in rows}, {'risk_gap','risk_support','risk_reversal'})
+        self.assertTrue(all(r.notify and json.loads(r.snapshot_json)['holding']['quantity'] == 100 for r in rows))
+        sample('2026-11-19 10:30:00', 9, 10.5)
+        scan_intraday(self.session, client, self.etf, self.store, now + timedelta(minutes=30))
+        rows = self.session.exec(select(ShortTermEvent).where(ShortTermEvent.kind.like('risk_%'),
+                                                               ShortTermEvent.active == False)).all()
+        self.assertEqual(len(rows), 3)
+
+    def test_account_quote_is_not_a_verified_market_bar(self):
+        self.daily()
+        snapshot = HoldingReconciliationSnapshot(snapshot_date=self.day, fingerprint='sample',
+            rows_json=json.dumps([{'code': self.code, 'quantity': 100, 'market_value': 900,
+                                   'quote_price': 9, 'cost_price': 11}]))
+        self.session.add(snapshot)
+        self.session.commit()
+        self.now = datetime.combine(self.day, time(13, 15), tzinfo=SH)
+        item = self.load()
+        self.assertEqual(item['broker_price'], 9)
+        self.assertEqual(item['prior_low'], 9.5)
+        self.assertIsNone(item['sample_time'])
+        self.assertFalse(any(i['id'].startswith('intraday') for i in item['checks']))
 
     def test_old_buy_reason_does_not_cross_liquidation(self):
         for index, direction in enumerate(['buy', 'sell', 'buy']):

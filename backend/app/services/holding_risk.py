@@ -58,14 +58,14 @@ def price_risks(code, name, day, mode, stamp, previous, low, opening, peak, last
         gap = (opening / previous - 1) * 100
         output.append(risk(code, name, day, mode, 'gap', '高开低走', change, -2,
                            gap >= 1 and change <= -2, change <= -5,
-                           f'{basis}高开 {gap:.2f}%，现较前收 {change:.2f}%。高开至少 1% 且跌幅达到 2%。', stamp))
+                           f'{basis}开盘涨跌 {gap:.2f}%，现较前收 {change:.2f}%。高开至少 1% 且跌幅达到 2%。', stamp))
     if peak:
         advance = (peak / previous - 1) * 100
         reversal = (last / peak - 1) * 100
         label = '已采样价格最高值' if live else '日内最高价'
         output.append(risk(code, name, day, mode, 'reversal', '冲高回落', reversal, -4,
                            advance >= 2 and reversal <= -4, reversal <= -7,
-                           f'{basis}{label} {peak:.2f} 元，较前收上涨至少 2% 后回落 4% 以上。', stamp))
+                           f'{basis}{label} {peak:.2f} 元，较前收 {advance:.2f}%。上涨至少 2% 后回落 4% 以上触发。', stamp))
     return output
 
 
@@ -76,7 +76,9 @@ def close_risks(session, scope, days, quotes, factors):
     day, prior = days[-1], days[-2]
     stamp = iso(time_utc(day, time(15)))
     bars = raw_day_bars(session, held, [prior, day])
-    exchanges = dict(session.exec(select(Stock.code, Stock.exchange).where(Stock.code.in_(held))).all())
+    exchanges = {}
+    for batch in chunks(list(held)):
+        exchanges.update(session.exec(select(Stock.code, Stock.exchange).where(Stock.code.in_(batch))).all())
     indices = {row.code: row for row in session.exec(select(IndexDaily).where(IndexDaily.trade_date == day))}
     output = []
     for code in held:
@@ -175,10 +177,10 @@ def account_snapshot(session, day):
     return latest, weights
 
 
-def concentration(session, scope, day):
+def concentration(session, scope, day, *, account=None):
     if not scope['holdings']:
         return []
-    latest, weights = account_snapshot(session, day)
+    latest, weights = account or account_snapshot(session, day)
     if not latest or not weights:
         return []
     output = []

@@ -64,6 +64,7 @@ def dashboard(session, now=None, etf=None, policy=None):
     policy = policy or capability(session, now=now)
     period = policy.get('period_minutes')
     latest, weights = rules.account_snapshot(session, day)
+    broker_rows = {r['code']: r for r in json.loads(latest.rows_json)} if latest else {}
     result = {'date': str(day), 'enabled': config.enabled, 'include_holdings': config.include_holdings,
               'invalid': booked['invalid_codes'], 'count': booked['count'], 'period': period,
               'next_at': policy.get('next_request_at') if config.enabled else None,
@@ -83,8 +84,11 @@ def dashboard(session, now=None, etf=None, policy=None):
         due = [w for w in planned_windows(day, period, policy.get('planned_times') or [])
                if w + timedelta(minutes=2) <= cutoff]
     quotes, checks = daily_context(session, scope, closed)
+    earlier = [d for d in days if d < day]
+    prior = earlier[-1] if earlier and day in days else None
+    prior_bars = rules.raw_day_bars(session, held, [prior]) if prior else {}
     checks.extend(rules.intraday_risks(session, scope, day, calendar, series))
-    checks.extend(rules.concentration(session, scope, day))
+    checks.extend(rules.concentration(session, scope, day, account=(latest, weights)))
     notes = buy_notes(session, held, now)
     for code, holding in held.items():
         sample = series.get(code, [None])[-1]
@@ -103,6 +107,12 @@ def dashboard(session, now=None, etf=None, policy=None):
         else:
             state = '已取得样本'
         quantity, weight = weights.get(code, (None, None))
+        broker = broker_rows.get(code, {})
+        if broker.get('quantity') != holding['quantity']:
+            broker = {}
+        old = prior_bars.get((code, prior))
+        previous = quotes.get((code, prior))
+        low = old[2] if old and previous and old[3] == rules.positive_decimal(previous.close) else None
         history = [d for d in closed if quotes.get((code, d)) and quotes[code, d].close]
         last_day = history[-1] if history else None
         facts = [item for item in checks if item['subject'] == code]
@@ -113,6 +123,8 @@ def dashboard(session, now=None, etf=None, policy=None):
         result['items'].append({
             'code': code, 'name': scope['names'].get(code, code), 'source': holding['source'],
             'quantity': holding['quantity'], 'weight': round(float(weight), 2) if quantity == holding['quantity'] else None,
+            'prior_low': float(low) if low else None, 'prior_date': str(prior) if low else None,
+            'broker_price': broker.get('quote_price'), 'broker_cost': broker.get('cost_price'),
             'sample_time': iso(sample.bar_time) if sample else None, 'price': float(sample.close) if sample else None,
             'state': state, 'selected': code in selected, 'closed': str(last_day) if last_day else None,
             'expected_close': str(closed[-1]) if closed else None,
@@ -154,9 +166,11 @@ def audit(session, code, reason):
         if old.get('created_at') and utc_now() - datetime.fromisoformat(old['created_at']) < timedelta(seconds=120):
             raise AuditBusy('刚完成复核，证据已变更，请两分钟后再试。')
         result = request_audit(context, model=model)
+        labels = {'thesis': '买入理由', 'quotes': '行情覆盖'}
+        labels.update({f['id']: ('盘中' if f['id'].startswith('intraday-') else '收盘') + ' · ' + f['name']
+                       for f in facts[2:]})
         record = {'model': model, 'fingerprint': fingerprint, 'result': result, 'created_at': utc_now().isoformat(),
-                  'labels': {f['id']: f.get('name') if f['id'] not in ('quotes', 'thesis') else
-                             ('买入理由' if f['id'] == 'thesis' else '行情覆盖') for f in facts}}
+                  'labels': labels}
         store.write(key, record)
         return {**record, 'cached': False}
     finally:
