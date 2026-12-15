@@ -1,7 +1,7 @@
 <template>
   <details v-if="items?.length" class="scenario">
-    <summary>单股波动对账户的影响 · {{ name }}</summary>
-    <p>按截图时市值和总资产测算，其他资产保持不变，不计新交易。仅作情景演算。</p>
+    <summary>{{ estimated?'按采样估算':'按快照测算' }} · 单股波动对账户的影响 · {{ name }}</summary>
+    <p>{{ estimated?'按全部持仓同一时点的采样市值和估算总资产':'按截图时市值和总资产' }}测算，其他资产保持不变，不计新交易。仅作情景演算。</p>
     <div class="grid">
       <div v-for="s in items" :key="s.shock" :class="s.shock>0?'up':'down'">
         <span>股价 {{ signed(s.shock,0) }}%</span>
@@ -13,7 +13,7 @@
 </template>
 <script setup lang="ts">
 import type { Scenario } from '../api/client'
-defineProps<{items?:Scenario[],name:string}>()
+defineProps<{items?:Scenario[],name:string,estimated?:boolean}>()
 const signed=(v:number,n=2)=>(v>0?'+':'')+v.toFixed(n)
 </script>
 <style scoped>

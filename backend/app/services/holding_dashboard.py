@@ -9,7 +9,7 @@ from sqlmodel import select
 from ..models import Holding, TradeJournal, StockDailyQuote
 from . import holding_risk as rules
 from .holding_reconciliation import scenarios, row_value
-from ..models import HoldingSnapshotContext, HoldingAuditHistory
+from ..models import HoldingSnapshotContext, HoldingSnapshotTime, HoldingAuditHistory
 from .etf_service import EtfService
 from .holding_scope import SH, positions, utc
 from .journal_service import PENDING_FEE
@@ -56,6 +56,30 @@ def daily_context(session, scope, dates):
     return quotes, rules.close_risks(session, scope, dates, quotes, factors)
 
 
+def risk_changes(current, previous):
+    """Compare only like-for-like, available observations. Missing does not mean resolved."""
+    before = {(item['subject'], item['mode'], item['kind']): item for item in previous}
+    result = {}
+    for item in current:
+        old = before.get((item['subject'], item['mode'], item['kind']))
+        if not old or not (old['active'] or item['active']):
+            continue
+        if not old['active']:
+            label = '新触发'
+        elif not item['active']:
+            label = '已解除'
+        elif item['level'] > old['level']:
+            label = '升级'
+        elif item['level'] < old['level']:
+            label = '缓解'
+        else:
+            label = '持续'
+        result.setdefault(item['subject'], []).append({
+            'mode': item['mode'], 'name': item['snapshot']['risk'], 'change': label,
+            'previous': old['snapshot']['observed_at'], 'current': item['snapshot']['observed_at']})
+    return result
+
+
 def dashboard(session, now=None, etf=None, policy=None):
     now = utc(now or utc_now())
     day = now.astimezone(SH).date()
@@ -76,22 +100,32 @@ def dashboard(session, now=None, etf=None, policy=None):
                   booked['positions'].get(code, {}).get('quantity') != qty)}
     if not held:
         return result
+    base = rules.complete_snapshot(session, day)
+    clock = session.get(HoldingSnapshotTime, base.id) if base else None
+    result.update(last_complete=str(base.snapshot_date) if base else None,
+                  captured_time=clock.clock if clock else None)
     calendar = (etf or EtfService()).cached_trade_dates(day - timedelta(days=100), day)
     days = calendar[0] if calendar else []
     cutoff = now.replace(tzinfo=None)
-    closed = [d for d in days if rules.time_utc(d, time(15)) <= cutoff][-21:]
+    closed = [d for d in days if rules.time_utc(d, time(15)) <= cutoff][-22:]
+    result['remind_snapshot'] = day in days and (not base or base.snapshot_date != day)
     selected = set(scope['codes'][:config.max_stocks]) & set(held) if config.enabled else set()
     series = rules.samples(session, selected, day, now, period) if period in (1, 30) else {}
     due = []
     if day in days and period in (1, 30):
         due = [w for w in planned_windows(day, period, policy.get('planned_times') or [])
                if w + timedelta(minutes=2) <= cutoff]
-    quotes, checks = daily_context(session, scope, closed)
+    quotes, checks = daily_context(session, scope, closed[-21:])
     earlier = [d for d in days if d < day]
     prior = earlier[-1] if earlier and day in days else None
     prior_bars = rules.raw_day_bars(session, held, [prior]) if prior else {}
     checks.extend(rules.intraday_risks(session, scope, day, calendar, series))
     checks.extend(rules.concentration(session, scope, day, account=(latest, weights)))
+    previous = daily_context(session, scope, closed[:-1])[1] if len(closed) > 2 else []
+    prior_series = {code: rows[:-1] for code, rows in series.items() if len(rows) > 1}
+    previous.extend(rules.intraday_risks(session, scope, day, calendar, prior_series))
+    changes = risk_changes(checks, previous)
+    estimates, result['estimate_note'] = rules.projected_weights(session, base, booked, series, now, due, prior)
     notes = buy_notes(session, held, now)
     for code, holding in held.items():
         sample = series.get(code, [None])[-1]
@@ -125,6 +159,7 @@ def dashboard(session, now=None, etf=None, policy=None):
                     'unit': i['snapshot']['unit']} for i in facts]
         result['items'].append({
             'code': code, 'name': scope['names'].get(code, code), 'source': holding['source'],
+            'estimate': estimates.get(code), 'changes': changes.get(code, []),
             'quantity': holding['quantity'], 'weight': round(float(weight), 2) if quantity == holding['quantity'] else None,
             'prior_low': float(low) if low else None, 'prior_date': str(prior) if low else None,
             'scenarios': scenarios(row_value(broker), account.total_assets)

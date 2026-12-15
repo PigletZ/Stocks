@@ -6,9 +6,10 @@ from statistics import median
 
 from sqlmodel import select
 
-from ..models import (Bar, HoldingReconciliationSnapshot, HoldingSnapshotContext, IndexDaily,
-                      ShortTermMinute, ShortTermPeriod, Stock, StockDailyQuote)
-from .holding_reconciliation import row_value
+from ..models import (Bar, HoldingReconciliationSnapshot, HoldingSnapshotContext, HoldingSnapshotTime, IndexDaily,
+                      ShortTermMinute, ShortTermPeriod, Stock, StockDailyQuote, TradeJournal)
+from .holding_reconciliation import observed, row_value, scenarios, snapshot_order
+from .trade_fees import dec, money
 from .holding_scope import SH, utc
 from .price_basis import positive_decimal
 from .review_records import chunks
@@ -160,10 +161,21 @@ def intraday_risks(session, scope, day, calendar, series):
             iso(rows[-1].bar_time), previous, low, opening, peak, positive_decimal(rows[-1].close)))
     return output
 
+def snapshot_query():
+    snap, context, clock = HoldingReconciliationSnapshot, HoldingSnapshotContext, HoldingSnapshotTime
+    return (select(snap).outerjoin(clock, clock.snapshot_id == snap.id)
+            .outerjoin(context, context.snapshot_id == snap.id).order_by(*snapshot_order()))
+
+
+def complete_snapshot(session, day):
+    return session.exec(snapshot_query().where(HoldingReconciliationSnapshot.snapshot_date <= day,
+        HoldingSnapshotContext.complete.is_(True), HoldingSnapshotContext.total_assets > 0).limit(1)).first()
+
+
 def account_snapshot(session, day):
-    latest = session.exec(select(HoldingReconciliationSnapshot).where(
-        HoldingReconciliationSnapshot.snapshot_date == day).order_by(
-        HoldingReconciliationSnapshot.id.desc()).limit(1)).first()
+    latest = complete_snapshot(session, day)
+    if not latest or latest.snapshot_date != day:
+        latest = session.exec(snapshot_query().where(HoldingReconciliationSnapshot.snapshot_date == day).limit(1)).first()
     if not latest:
         return None, {}
     context = session.get(HoldingSnapshotContext, latest.id)
@@ -177,6 +189,51 @@ def account_snapshot(session, day):
     return latest, weights
 
 
+def projected_weights(session, base, booked, series, now, due, prior):
+    """Reprice the entire matched account together. Never supplies a rule or notification."""
+    held = booked['positions']
+    day = now.astimezone(SH).date()
+    if not base or base.snapshot_date not in (prior, day) or not prior:
+        return {}, '需要今天或上一交易日的完整账户快照'
+    clock = session.get(HoldingSnapshotTime, base.id)
+    if not clock and base.snapshot_date == day:
+        return {}, '今日快照缺少截图时间，仅显示截图仓位'
+    start = (utc(observed(base.snapshot_date, clock.clock)).replace(tzinfo=None) if clock
+             else time_utc(base.snapshot_date + timedelta(days=1), time.min))
+    if booked['invalid_codes'] or any(h['source'] != 'journal' for h in held.values()):
+        return {}, '存在手工持仓或台账异常'
+    if session.exec(select(TradeJournal.id).where(TradeJournal.traded_at >= start,
+            TradeJournal.traded_at <= now.replace(tzinfo=None)).limit(1)).first():
+        return {}, '快照后有成交，请重新核对账户'
+    rows = {r['code']: r for r in json.loads(base.rows_json) if r['quantity']}
+    if not rows or {k: v['quantity'] for k,v in rows.items()} != {k: v['quantity'] for k,v in held.items()}:
+        return {}, '完整快照与台账股数不一致'
+    # A later partial snapshot cannot silently change the cash or inventory assumption.
+    snap = HoldingReconciliationSnapshot
+    for other in session.exec(select(snap).where(snap.snapshot_date.between(base.snapshot_date, day), snap.id != base.id)):
+        other_clock = session.get(HoldingSnapshotTime, other.id)
+        if other.snapshot_date == base.snapshot_date:
+            if clock and other_clock and other_clock.clock < clock.clock:
+                continue
+            if (not clock or not other_clock or other_clock.clock == clock.clock) and other.id < base.id:
+                continue
+        return {}, '另有待核对快照，请重新确认完整账户'
+    if not all(series.get(code) for code in rows):
+        return {}, '等待全部持仓取得同一时点的行情'
+    stamps = {series[code][-1].bar_time for code in rows}
+    if len(stamps) != 1 or min(stamps) <= start or (due and min(stamps) < due[-1]):
+        return {}, '等待快照后同一时点的最新采样'
+    account = session.get(HoldingSnapshotContext, base.id)
+    values = [row_value(r) for r in rows.values()]
+    if None in values or sum(values) > dec(account.total_assets):
+        return {}, '快照市值或总资产不完整'
+    cash = dec(account.total_assets) - sum(values)
+    prices = {code: dec(series[code][-1].close) * r['quantity'] for code, r in rows.items()}
+    total = cash + sum(prices.values())
+    return {code: {'weight': money(amount * 100 / total), 'scenarios': scenarios(amount, total),
+                   'sample_time': iso(min(stamps))} for code, amount in prices.items()}, None
+
+
 def concentration(session, scope, day, *, account=None):
     if not scope['holdings']:
         return []
@@ -184,6 +241,8 @@ def concentration(session, scope, day, *, account=None):
     if not latest or not weights:
         return []
     output = []
+    clock = session.get(HoldingSnapshotTime, latest.id)
+    stamp = utc(observed(day, clock.clock)).isoformat() if clock else iso(latest.created_at)
     for code, position in scope['holdings'].items():
         quantity, weight = weights.get(code, (None, None))
         if quantity != position['quantity'] or weight is None:
@@ -191,7 +250,7 @@ def concentration(session, scope, day, *, account=None):
         item = risk(code, scope['names'].get(code, code), day, 'close', 'weight', '单票仓位集中',
                     weight, 40, weight >= 40, weight >= 70,
                     f'完整持仓快照中该股占账户总资产 {weight:.2f}%，达到 40% 提醒，达到 70% 升级。'
-                    '按快照保存时的账户数据核对，非实时仓位。', iso(latest.created_at))
+                    '按截图账户数据核对，非实时仓位。', stamp)
         item['snapshot'].update(source='已核对的持仓快照', snapshot_id=latest.id)
         output.append(item)
     return output

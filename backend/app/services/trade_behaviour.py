@@ -4,7 +4,9 @@ from datetime import time
 
 from sqlmodel import select
 
-from ..models import HoldingReconciliationSnapshot as Snapshot, HoldingSnapshotContext as Account, MarketDailyStat
+from ..models import (HoldingReconciliationSnapshot as Snapshot, HoldingSnapshotContext as Account,
+                      HoldingSnapshotTime as Clock, MarketDailyStat)
+from .holding_reconciliation import snapshot_order
 from .holding_scope import SH, utc
 from .trade_fees import dec, money, state
 
@@ -19,7 +21,7 @@ def before_buys(trades, meta):
         day = utc(t.traded_at).astimezone(SH).date()
         code = t.stock_code
         queue = lots[code]
-        fee_known = state(t, meta.get(t.id)) != 'pending'
+        fee_known = state(t, meta.get(t.id)) not in ('pending', 'estimated')
         if t.direction == 'buy':
             qty = sum(lot[0] for lot in queue)
             basis = sum(n * cost for n, cost, _ in queue)
@@ -49,8 +51,9 @@ def buy_evidence(session, trades, days, metadata):
     markets = {r.stat_date: r for r in session.exec(select(MarketDailyStat).where(MarketDailyStat.stat_date.in_(days)))}
     assets = defaultdict(list)
     for snap, total in session.exec(select(Snapshot, Account.total_assets).join(
-            Account, Account.snapshot_id == Snapshot.id).where(Snapshot.snapshot_date.in_(days),
-            Account.complete == True, Account.total_assets > 0).order_by(Snapshot.id.desc())):
+            Account, Account.snapshot_id == Snapshot.id).outerjoin(Clock, Clock.snapshot_id == Snapshot.id)
+            .where(Snapshot.snapshot_date.in_(days), Account.complete == True, Account.total_assets > 0)
+            .order_by(*snapshot_order())):
         assets[snap.snapshot_date].append((utc(snap.created_at), total))
 
     def describe(row, prev):

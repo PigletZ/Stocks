@@ -12,17 +12,21 @@
     </div>
 
     <!-- 统计卡 -->
-    <p v-if="statsReady && stats.estimated_fees" class="check">有 {{ stats.estimated_fees }} 笔费用为预估，盈亏暂按估算值计算。可在修改交易时用交割单核对。</p>
-    <p v-if="statsReady && stats.pending_fees" class="check">有 {{ stats.pending_fees }} 笔成交费用待补，盈亏和费用暂按 0 元手续费计算。请在交易台账中修改对应记录。</p>
+    <p v-if="statsReady && (stats.estimated_fees || stats.pending_fees)" class="check">
+      成交费用 · {{ stats.estimated_fees }} 笔预估，{{ stats.pending_fees }} 笔待补。持仓成本暂含预估，待补部分暂按零计。
+      <template v-if="stats.estimated_sells">另有 {{ stats.estimated_sells }} 笔卖出预估盈亏 {{ fmtMoney(stats.estimated_realized ?? null) }} 元。</template>
+      <template v-if="stats.pending_sells">{{ stats.pending_sells }} 笔卖出等待补费。</template>
+      买卖任一端有预估或待补费用，均暂不计入已核算盈亏和胜率。
+    </p>
     <p v-if="stats.incomplete_sell_count" class="error-message">有 {{ stats.incomplete_sell_count }} 笔卖出缺少买入成本，相关盈亏留空，不计入胜率。请先补齐记录。</p>
     <p v-if="noteError" class="error-message" role="alert">{{ noteError }}</p>
     <div class="stats-row">
       <div class="stat-card">
-        <div class="stat-label">累计已实现盈亏</div>
+        <div class="stat-label">已核算盈亏 · {{ statsReady ? stats.confirmed_sells : '—' }} 笔卖出</div>
         <div class="stat-value" :class="statsReady ? changeClass(stats.total_realized) : ''">{{ statsReady ? fmtMoney(stats.total_realized) : '—' }}</div>
       </div>
       <div class="stat-card">
-        <div class="stat-label">累计有效卖出胜率<template v-if="statsReady">（{{ stats.win_count }}胜 / {{ stats.loss_count }}负）</template></div>
+        <div class="stat-label">卖出胜率<template v-if="statsReady"> · {{ stats.win_count }}胜 {{ stats.loss_count }}负 {{ stats.flat_count }}平</template></div>
         <div class="stat-value">{{ statsReady && stats.win_rate !== null ? stats.win_rate + '%' : '—' }}</div>
       </div>
       <div class="stat-card">
@@ -30,11 +34,15 @@
         <div class="stat-value">{{ statsReady ? stats.buy_count+' / '+stats.sell_count : '—' }}</div>
       </div>
       <div class="stat-card">
-        <div class="stat-label">累计费用</div>
+        <div class="stat-label">已录费用{{ stats.estimated_fees ? '（含预估）' : '' }}</div>
         <div class="stat-value">{{ statsReady ? fmtMoney(stats.total_fee) : '—' }}</div>
       </div>
     </div>
 
+    <p v-if="statsReady && (stats.legacy_fees || stats.flat_count)" class="check">
+      <template v-if="stats.legacy_fees">{{ stats.legacy_fees }} 笔历史费用沿用原记录，按已录金额核算。</template>
+      <template v-if="stats.flat_count">持平卖出计入胜率分母，单独列为平局。</template>
+    </p>
     <!-- 复盘笔记 -->
     <div v-show="tab === 'note'" class="note-layout">
       <div class="panel calendar-panel">
@@ -97,6 +105,7 @@
     <div v-show="tab === 'trades'">
       <HoldingScreenshotPanel ref="snapshots" :journal-version="journalVersion" @correct="correctTrade" />
       <TradeScreenshotPanel :rates="rates" @imported="afterImport" />
+      <TradeDraftBox v-if="tab==='trades'" :journal-version="journalVersion" @imported="afterImport" />
       <div ref="editor" class="panel">
         <div v-if="correction" class="check">
           {{ correction }}
@@ -183,7 +192,7 @@
           <thead>
             <tr>
               <th>代码</th><th>名称</th><th>持仓数量</th><th>成本价</th><th>最新价</th>
-              <th>浮动盈亏</th><th>浮盈%</th><th>已实现盈亏</th>
+              <th>浮动盈亏</th><th>浮盈%</th><th>已核算卖出盈亏</th>
             </tr>
           </thead>
           <tbody>
@@ -195,7 +204,7 @@
               <td data-label="最新价">{{ p.close ?? '-' }}</td>
               <td data-label="浮动盈亏" :class="changeClass(p.unrealized_pnl)">{{ p.unrealized_pnl !== null ? fmtMoney(p.unrealized_pnl) : '-' }}</td>
               <td data-label="浮盈比例" :class="changeClass(p.unrealized_pct)">{{ p.unrealized_pct !== null ? p.unrealized_pct + '%' : '-' }}</td>
-              <td data-label="已实现盈亏" :class="changeClass(p.realized_pnl)">{{ fmtMoney(p.realized_pnl) }}</td>
+              <td data-label="已核算卖出盈亏" :class="changeClass(p.realized_pnl)">{{ fmtMoney(p.realized_pnl) }}</td>
             </tr>
           </tbody>
         </table>
@@ -213,6 +222,7 @@ import { fetchRates, type Rates, type FeeMode } from '../api/client'
 import HoldingRiskPanel from '../components/HoldingRiskPanel.vue'
 import HoldingScreenshotPanel from '../components/HoldingScreenshotPanel.vue'
 import TradeScreenshotPanel from '../components/TradeScreenshotPanel.vue'
+import TradeDraftBox from '../components/TradeDraftBox.vue'
 import TradeAnalysisPanel from '../components/TradeAnalysisPanel.vue'
 import { useRoute, useRouter, onBeforeRouteLeave } from 'vue-router'
 import {
@@ -376,7 +386,12 @@ const filterCode = ref('')
 const adding = ref(false)
 const formError = ref('')
 const tradesLoader = createLatestLoader<JournalTrade[]>({
-  resolve: result => { trades.value = result },
+  resolve: result => {
+    trades.value = result
+    if (noteReady.value && !filterCode.value) {
+      dayTrades.value = result.filter(t=>beijingInput(new Date(t.traded_at)).slice(0,10)===selectedDate.value)
+    }
+  },
   reject: () => { dataError.value = '交易列表刷新失败，请刷新核对；此提示不表示刚提交的交易失败。' },
 })
 const rates = ref<Rates|null>(null)
@@ -450,6 +465,10 @@ async function afterImport() {
 
 async function onAddTrade() {
   if (adding.value || !form.direction) return
+  if (Date.parse(form.traded_at + '+08:00') > Date.now()) {
+    formError.value = '成交时间不能晚于当前时间，请核对北京时间。'
+    return
+  }
   if (mode.value==='estimated' && !estimate.value) { formError.value='无法预估，请检查输入或改为手填。'; return }
   const old = original.value
   if (mode.value==='keep' && old && (old.code!==form.code.trim() || old.price!==form.price ||

@@ -1,6 +1,6 @@
 """Personal journal statistics. Read only local, dated market evidence."""
 import json
-from collections import defaultdict, deque
+from collections import defaultdict
 from datetime import date, datetime, time, timedelta
 from statistics import mean
 
@@ -10,7 +10,7 @@ from sqlmodel import select
 from ..models import HoldingAuditHistory, StockDailyQuote, StrategyShortSnapshot, StrategyValueSnapshot, TradeJournal
 from .etf_service import EtfService
 from .trade_behaviour import buy_evidence, excursion
-from .trade_fees import dec, money, records, state
+from .trade_fees import dec, money, records, match_fifo
 from .holding_scope import SH, utc
 from .journal_service import JournalService
 from .price_basis import load_stock_factors, price_change
@@ -22,32 +22,6 @@ LIMIT = 200
 
 def local_day(trade):
     return utc(trade.traded_at).astimezone(SH).date()
-
-
-def matched_sales(trades, selected):
-    """Match the whole ledger, retaining only the lots used by the selected exits."""
-    lots = defaultdict(deque)
-    invalid = set()
-    sales = {}
-    for row in trades:
-        code = row.stock_code
-        if row.direction == 'buy':
-            lots[code].append([row, row.quantity])
-            continue
-        needed, parts = row.quantity, []
-        while needed > 0 and lots[code]:
-            entry, remaining = lots[code][0]
-            used = min(needed, remaining)
-            parts.append((entry, used))
-            needed -= used
-            lots[code][0][1] -= used
-            if remaining == used:
-                lots[code].popleft()
-        if needed:
-            invalid.add(code)
-        if row.id in selected and code not in invalid:
-            sales[row.id] = parts
-    return sales
 
 
 def archive(session, model, days, codes):
@@ -84,7 +58,9 @@ def analyze(session, now=None, calendar=None):
                            .order_by(HoldingAuditHistory.id.desc()).limit(20)).all()
     if not recent and not reviews:
         return {'total': 0, 'items': [], 'audits': []}
-    sales = matched_sales(trades, {row.id for row in recent})
+    metadata = records(session)
+    _, matched, _ = match_fifo(trades, metadata)
+    sales = {r.id: matched[r.id][0] for r in recent if r.id in matched}
     codes = {row.stock_code for row in recent} | {r.code for r in reviews}
     names = JournalService()._stock_names(session, codes)
     review_days = [utc(r.created_at).astimezone(SH).date() for r in reviews]
@@ -118,7 +94,6 @@ def analyze(session, now=None, calendar=None):
                                                               quote.trade_date.between(start, end)))}
     factors = load_stock_factors(session, codes, start, local.date())
     signal_days = {offset(local_day(row), -1) for row in recent if row.direction == 'buy'} - {None}
-    metadata = records(session)
     describe = buy_evidence(session, trades, signal_days, metadata)
     short = archive(session, StrategyShortSnapshot, signal_days, codes)
     value = archive(session, StrategyValueSnapshot, signal_days, codes)
@@ -164,12 +139,21 @@ def analyze(session, now=None, calendar=None):
             item.update(describe(row, prev))
             if value.get(prev) and value[prev][0] <= utc(row.traded_at):
                 item['repair'] = value[prev][2].get(code)
-            if offset(day, 5) and offset(day, 5) <= end:
+            target = offset(day, 5)
+            if target and target <= end:
                 item.update(excursion([change(code, day, row.price, offset(day, n)) for n in range(6)]))
+            if day not in indices or any(day.year <= year <= local.year for year in missing):
+                item['progress'] = 'calendar'
+            elif not target or target > end:
+                item['progress'] = 'waiting'
+            else:
+                item['progress'] = 'ready' if item['drawdown'] is not None else 'missing'
+            item['sessions'] = min(5, sum(day < d <= end for d in sessions)) if item['progress'] != 'calendar' else None
             item.update(entry_move=change(code, prev, closes.get((code, prev)), day, row.price),
                         short=membership(short, prev, row), value=membership(value, prev, row))
         elif row.id in sales:
-            pnl, duration, retreats = -dec(row.fee), 0, []
+            _, mode, pnl = matched[row.id]
+            duration, retreats = 0, []
             for buy, shares in sales[row.id]:
                 days = (day - local_day(buy)).days
                 duration += days * shares
@@ -177,20 +161,20 @@ def analyze(session, now=None, calendar=None):
                 net = (dec(row.price) - dec(row.fee) / row.quantity) * shares - cost
                 sold[buy.id] += shares
                 proceeds[buy.id] += net
-                if any(state(t, metadata.get(t.id)) == 'pending' for t in (buy, row)):
+                if mode != 'confirmed':
                     pending.add(buy.id)
-                pnl += shares * dec(row.price) - cost
                 group = 'short' if days <= 3 else 'medium' if days <= 10 else 'long'
-                holding_groups[group].append((cost, net))
+                if mode == 'confirmed':
+                    holding_groups[group].append((cost, net))
                 retreat = giveback(buy, row)
                 if retreat is not None:
                     retreats.append(retreat)
-            pnl = money(pnl)
-            profits.append(pnl)
-            balance += pnl
-            peak = max(peak, balance)
-            drawdown = max(drawdown, peak - balance)
-            item.update(pnl=pnl, days=round(duration / row.quantity, 1), giveback=max(retreats, default=None))
+            if mode == 'confirmed':
+                profits.append(pnl)
+                balance += pnl
+                peak = max(peak, balance)
+                drawdown = max(drawdown, peak - balance)
+            item.update(pnl=pnl, settlement=mode, days=round(duration / row.quantity, 1), giveback=max(retreats, default=None))
         rows.append(item)
 
     buys = [r for r in rows if r['direction'] == 'buy']
@@ -198,7 +182,7 @@ def analyze(session, now=None, calendar=None):
     for item in buys:
         buy = entries[item['id']]
         basis = buy.quantity * dec(buy.price) + dec(buy.fee)
-        item['net_return'] = float(100 * proceeds[buy.id] / basis) if (
+        item['net_return'] = float(100 * dec(money(proceeds[buy.id])) / basis) if (
             sold[buy.id] == buy.quantity and buy.id not in pending and basis > 0) else None
     sells = [r for r in rows if r['direction'] == 'sell']
     gains, losses = [v for v in profits if v > 0], [-v for v in profits if v < 0]
@@ -233,6 +217,7 @@ def analyze(session, now=None, calendar=None):
                           'sell': summary([r['after'][i] for r in sells])} for i, n in enumerate(HORIZONS)],
             'payoff': round(mean(gains) / mean(losses), 2) if gains and losses else None,
             'wins': len(gains), 'losses': len(losses), 'closed': len(profits),
+            'flat': profits.count(0), 'unsettled': len(sells) - len(profits),
             'max_drawdown': round(drawdown, 2) if profits and len(profits) == len(sells) else None,
             'max_giveback': max((r['giveback'] for r in sells if r['giveback'] is not None), default=None),
             'groups': groups, 'holding_groups': buckets}

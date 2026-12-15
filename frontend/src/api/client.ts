@@ -1545,8 +1545,21 @@ export async function editJournalTrade(id: number, trade: JournalTradeInput): Pr
 }
 
 export type ImportedFill = Omit<JournalTradeInput,'fee'|'note'> & { amount: number; fee: number | null }
-export async function importJournalFills(items: ImportedFill[], allow_pending_fees: boolean): Promise<{ inserted: number; skipped: number[] }> {
-  return (await api.post('/journal/trade-import', { items, allow_pending_fees })).data
+export async function importJournalFills(items: ImportedFill[], allow_pending_fees: boolean): Promise<{ inserted: number; skipped: number[]; deferred:number }> {
+  return (await api.post('/journal/trade-import', { items, allow_pending_fees, defer_oversells:true })).data
+}
+export interface DraftGroup {
+  code:string; name:string|null; problem:string; count:number
+  items: (Pick<JournalTrade,'price'|'quantity'|'direction'|'traded_at'|'fee'|'fee_mode'> & {id:string; duplicate:boolean})[]
+}
+export async function fetchTradeDrafts(signal: AbortSignal):Promise<DraftGroup[]> {
+  return (await api.get('/journal/trade-drafts',{signal})).data
+}
+export async function confirmTradeDrafts(group:DraftGroup):Promise<{inserted:number; duplicates:number}> {
+  return (await api.post('/journal/trade-drafts/confirm',{code:group.code,ids:group.items.map(i=>i.id)})).data
+}
+export async function deleteTradeDraft(id:string) {
+  await api.delete('/journal/trade-drafts/'+id)
 }
 
 export interface TradeSample {
@@ -1556,7 +1569,7 @@ export interface TradeAnalysis {
   audits?: {id:number;code:string;name:string|null;model:string;reason:string;created_at:string;result:ReviewAudit['result'];base:string|null;target:string|null;after:number|null}[]
   total: number
   missing_years: number[]
-  wins: number; losses: number; closed: number
+  wins: number; losses: number; closed: number; flat:number; unsettled:number
   payoff: number | null; max_drawdown: number | null; max_giveback: number | null
   horizons: { days: number; buy: TradeSample; sell: TradeSample }[]
   holding_groups: { key: 'short' | 'medium' | 'long'; count: number; pnl: number; return_pct: number | null }[]
@@ -1564,6 +1577,7 @@ export interface TradeAnalysis {
   items: {
     id: number; code: string; name: string; day: string; direction: 'buy' | 'sell'; traded_at: string
     price: number; quantity: number; after: (number | null)[]; days: number | null; pnl: number | null
+    settlement?:'confirmed'|'estimated'|'pending'; progress?:'ready'|'waiting'|'missing'|'calendar'; sessions?:number|null
     net_return?:number|null; breadth?:number|null; weight?:number|null; peak?:number|null; trough?:number|null; drawdown?:number|null
     average_down?:boolean|null; after_loss?:boolean|null; early?:boolean; weak?:boolean|null; heavy?:boolean|null; repair?:string|null
     giveback: number | null; entry_move: number | null; short: boolean | null; value: boolean | null; signal_day: string | null
@@ -1597,6 +1611,7 @@ export interface HoldingAccount {
   net_transfer?: number
 }
 export interface HoldingSnapshotSummary {
+  captured_time?: string|null
   id: number; date: string; saved_at: string; count: number; complete: boolean; account: HoldingAccount
 }
 interface HoldingSignals {
@@ -1627,8 +1642,8 @@ export async function fetchHoldingSnapshot(id: number, signal?: AbortSignal): Pr
   return (await api.get(`/journal/holding-snapshots/${id}`, { signal })).data
 }
 
-export async function saveHoldingSnapshot(date: string, items: HoldingSnapshotEntry[], complete: boolean, account: HoldingAccount): Promise<HoldingSnapshot> {
-  return (await api.post('/journal/holding-snapshots', { date, items, complete, account })).data
+export async function saveHoldingSnapshot(date: string, items: HoldingSnapshotEntry[], complete: boolean, account: HoldingAccount, captured_time?:string): Promise<HoldingSnapshot> {
+  return (await api.post('/journal/holding-snapshots', { date, items, complete, account, captured_time })).data
 }
 
 export interface PositionItem {
@@ -1648,6 +1663,8 @@ export async function fetchPositions(): Promise<PositionItem[]> {
 }
 
 export interface JournalStats {
+  estimated_realized?:number|null; estimated_sells?:number; pending_sells?:number
+  confirmed_sells?:number; flat_count?:number; legacy_fees?:number
   estimated_fees?: number
   pending_fees?: number
   total_realized: number | null
@@ -1805,6 +1822,8 @@ export interface ShortTermSettings {
   period_move_pct:string
 }
 export interface HoldingRiskRow {
+  estimate?:{weight:number; sample_time:string; scenarios:Scenario[]}|null
+  changes:{name:string; mode:string; change:string; previous:string; current:string}[]
   scenarios?:Scenario[]
   code:string; name:string; source:'manual'|'journal'; quantity:number; weight:number|null
   broker_price:number|null; broker_cost:number|null; prior_low:number|null; prior_date:string|null
@@ -1813,6 +1832,7 @@ export interface HoldingRiskRow {
   checks:{id:string; name:string; level:number; rule:string; active:boolean; time:string; value:number; unit:string}[]
 }
 export interface HoldingRiskBoard {
+  remind_snapshot?:boolean; last_complete?:string|null; captured_time?:string|null; estimate_note?:string|null
   date:string; enabled:boolean; include_holdings:boolean; count:number; invalid:string[]; unmatched:string[]
   period:number|null; next_at:string|null; snapshot_date:string|null; items:HoldingRiskRow[]
 }

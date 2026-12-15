@@ -30,6 +30,7 @@
       <label class="opt"><input v-model="pendingFees" type="checkbox" /> 空白费用留待补录（暂计 0 元）</label>
       <p>{{ rates ? "默认按费率逐笔预估。手填金额视为已确认。拆单收费请核对交割单。" : "费率未加载，请手填或勾选待补。" }}</p>
       <small>同一秒、同股、同方向、同价同量的成交会跳过。若确有相同的多笔成交，请核对后手工补录。</small>
+      <p>若卖出超过台账可用股数，或该股已有待补记录，该股本批成交将一起暂存到待补箱。其他已核对股票正常入账。</p>
       <label class="opt"><input v-model="verified" type="checkbox" @input.stop required /> 已核对勾选的 {{ selected.length }} 笔真实成交</label>
       <button type="submit" class="primary" :disabled="busy || !selected.length || !verified">{{ saving ? '正在导入…' : '确认导入台账' }}</button>
     </form>
@@ -93,7 +94,7 @@ async function read(file?: File) {
   } finally { reading.value = false }
 }
 function valid(row: FillDraft) {
-  return names.value.has(row.code) && row.direction && row.time && Number.isFinite(Date.parse(row.time + '+08:00')) &&
+  return names.value.has(row.code) && row.direction && row.time && Date.parse(row.time + '+08:00') <= Date.now() &&
     amountMatches(parseAmount(row.price) ?? 0, parseAmount(row.quantity) ?? 0, parseAmount(row.amount) ?? 0)
 }
 async function submit() {
@@ -118,7 +119,8 @@ async function submit() {
   try {
     const result = await importJournalFills(items, pendingFees.value)
     clear()
-    notice.value = `已导入 ${result.inserted} 笔。` + (result.skipped.length ?
+    notice.value = `已导入 ${result.inserted} 笔。` + (result.deferred ?
+      `${result.deferred} 笔已暂存，请收起本面板，在下方待补箱核对。` : '') + (result.skipped.length ?
       `第 ${result.skipped.map(n => indices[n-1]).join('、')} 行疑似重复，已跳过，请核对。` : '')
     emit('imported')
   } catch (e: any) {

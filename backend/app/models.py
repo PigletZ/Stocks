@@ -562,6 +562,15 @@ class TradeJournal(SQLModel, table=True):
     created_at: datetime = Field(default_factory=datetime.utcnow)
 
 
+class TradeImportDraft(SQLModel, table=True):
+    """Only checked fields, never the screenshot. Not part of the ledger."""
+    __tablename__ = 'trade_import_draft'
+    signature: str = Field(primary_key=True)
+    stock_code: str = Field(index=True)
+    fill_json: str
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+
+
 class HoldingAuditHistory(SQLModel, table=True):
     __tablename__ = 'holding_audit_history'
 
@@ -589,6 +598,13 @@ class HoldingReconciliationSnapshot(SQLModel, table=True):
     fingerprint: str = Field(unique=True)
     rows_json: str
     created_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class HoldingSnapshotTime(SQLModel, table=True):
+    """Optional broker clock, preserving the precision supplied by the user."""
+    __tablename__ = 'holding_snapshot_time'
+    snapshot_id: int = Field(primary_key=True, foreign_key='holding_reconciliation_snapshot.id')
+    clock: str
 
 
 class HoldingSnapshotContext(SQLModel, table=True):

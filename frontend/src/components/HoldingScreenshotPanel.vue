@@ -38,7 +38,10 @@
         <label for="holding-snapshot-date">截图日期</label>
         <input id="holding-snapshot-date" v-model="snapshotDate" type="date" :max="today" :disabled="busy" required />
         <button type="button" :disabled="busy" @click="snapshotDate = today">今天</button>
+        <label for="snapshot-clock">截图时间（北京）</label>
+        <input id="snapshot-clock" type="time" v-model="snapshotClock" :disabled="busy" step="1" />
       </div>
+      <small>建议按原图填写时间。只填时分时包含该分钟全部成交，留空按当日全部已录入成交核对。</small>
       <fieldset class="draft-row amounts" :disabled="busy">
         <legend>账户快照 · 元（选填）</legend>
         <div class="row-fields">
@@ -85,7 +88,7 @@
         <label for="holding-snapshot-history">已存持仓快照</label>
         <select id="holding-snapshot-history" :value="selectedId ?? ''" :disabled="saving" @change="selectSnapshot">
           <option value="">{{ summaries.length ? '选择一份快照' : '暂无快照' }}</option>
-          <option v-for="entry in summaries" :key="entry.id" :value="entry.id">{{ entry.date }} · {{ stamp(entry.saved_at) }}保存 · {{ entry.count }} 只</option>
+          <option v-for="entry in summaries" :key="entry.id" :value="entry.id">{{ entry.date }} {{ entry.captured_time || '按日' }} · {{ stamp(entry.saved_at) }}保存 · {{ entry.count }} 只</option>
         </select>
         <button type="button" :disabled="historyPending || saving" @click="refreshHistory()">刷新对账</button>
       </div>
@@ -149,6 +152,7 @@ const today = ref(shanghai.format(new Date()))
 const preview = ref(''), top = ref(38), bottom = ref(63), progress = ref(0)
 const reading = ref(false), saving = ref(false), loadingImage = ref(false)
 const snapshotDate = ref(''), draft = ref<DraftRow[]>([]), error = ref(''), notice = ref('')
+const snapshotClock = ref('')
 const summaries = ref<HoldingSnapshotSummary[]>([]), saved = ref<HoldingSnapshot | null>(null)
 const selectedId = ref<number | null>(null), historyPending = ref(false), historyError = ref('')
 const canSubmit = computed(() => draft.value.some(row => row.include) ||
@@ -226,6 +230,7 @@ function discard() {
   draft.value = []
   editing.value = false
   snapshotDate.value = ''
+  snapshotClock.value = ''
   complete.value = false
   amounts.value = {}
   accountChecked.value = accountPrefilled.value = false
@@ -380,15 +385,16 @@ async function save() {
   saving.value = true
   history.cancel()
   try {
-    const snapshot = await saveHoldingSnapshot(snapshotDate.value, items, complete.value, account)
+    const snapshot = await saveHoldingSnapshot(snapshotDate.value, items, complete.value, account, snapshotClock.value || undefined)
     if (disposed) return
     saved.value = snapshot
     selectedId.value = snapshot.id
     discard()
     forgetImage()
     summaries.value = [{ id: snapshot.id, date: snapshot.date, saved_at: snapshot.saved_at, count: snapshot.count,
-      account: snapshot.account, complete: snapshot.complete },
-      ...summaries.value.filter(row => row.id !== snapshot.id)].sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id)
+      account: snapshot.account, complete: snapshot.complete, captured_time: snapshot.captured_time },
+      ...summaries.value.filter(row => row.id !== snapshot.id)].sort((a, b) => b.date.localeCompare(a.date) ||
+        (b.captured_time || '').localeCompare(a.captured_time || '') || b.id - a.id)
     notice.value = '持仓快照已保存。'
   } catch (failure) {
     if (disposed) return

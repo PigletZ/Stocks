@@ -2,14 +2,14 @@ from datetime import datetime, date
 from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, StrictBool, StrictInt
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, FiniteFloat, StrictBool, StrictInt
 from sqlmodel import Session, select
 
 from ..database import get_session
 from ..models import HoldingReconciliationSnapshot, Stock
 from ..validation import parse_iso_date
 from ..services.journal_service import JournalService
-from ..services import holding_reconciliation, trade_fees as fees
+from ..services import holding_reconciliation, trade_drafts, trade_fees as fees
 
 router = APIRouter()
 
@@ -37,7 +37,7 @@ class TradeIn(BaseModel):
     price: float
     quantity: int
     fee: float = 0.0
-    traded_at: datetime
+    traded_at: AwareDatetime
     note: Optional[str] = None
 
 
@@ -57,6 +57,12 @@ class FillBatch(BaseModel):
     model_config = ConfigDict(extra='forbid')
     items: list[ImportedFill] = Field(min_length=1, max_length=100)
     allow_pending_fees: StrictBool = False
+    defer_oversells: StrictBool = False
+
+
+class ConfirmDrafts(BaseModel):
+    code: str = Field(pattern=r'^[0-9]{6}$')
+    ids: list[str] = Field(min_length=1)
 
 
 class TradeUpdate(BaseModel):
@@ -66,7 +72,7 @@ class TradeUpdate(BaseModel):
     price: Optional[float] = None
     quantity: Optional[int] = None
     fee: Optional[float] = None
-    traded_at: Optional[datetime] = None
+    traded_at: Optional[AwareDatetime] = None
     note: Optional[str] = None
 
 
@@ -93,6 +99,7 @@ class HoldingAccountIn(BaseModel):
 class HoldingSnapshotIn(BaseModel):
     model_config = ConfigDict(extra='forbid')
     date: date
+    captured_time: Optional[str] = Field(default=None, pattern=r'^(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?$')
     items: list[HoldingSnapshotRow] = Field(max_length=100)
     complete: StrictBool = False
     account: Optional[HoldingAccountIn] = None
@@ -182,10 +189,29 @@ def create_trade(body: TradeIn, session: Session = Depends(get_session)):
 @router.post('/trade-import')
 def import_fills(body: FillBatch, session: Session = Depends(get_session)):
     try:
-        return JournalService().import_fills(session, body.items, body.allow_pending_fees)
+        return JournalService().import_fills(session, body.items, body.allow_pending_fees, body.defer_oversells)
     except ValueError as error:
         session.rollback()
         raise HTTPException(400, str(error)) from None
+
+
+@router.get('/trade-drafts')
+def list_drafts(session: Session = Depends(get_session)):
+    return [group for group, _, _ in trade_drafts.groups(session)]
+
+
+@router.post('/trade-drafts/confirm')
+def confirm_drafts(body: ConfirmDrafts, session: Session = Depends(get_session)):
+    try:
+        return trade_drafts.confirm(session, body.code, body.ids)
+    except ValueError as error:
+        session.rollback()
+        raise HTTPException(400, str(error)) from None
+
+
+@router.delete('/trade-drafts/{signature}')
+def discard_draft(signature: str, session: Session = Depends(get_session)):
+    return trade_drafts.discard(session, signature)
 
 
 @router.get('/trade-analysis')
@@ -241,7 +267,8 @@ def holding_snapshot(snapshot_id: int, session: Session = Depends(get_session)):
 @router.post('/holding-snapshots')
 def create_holding_snapshot(body: HoldingSnapshotIn, session: Session = Depends(get_session)):
     try:
-        return holding_reconciliation.save_snapshot(session, body.date, body.items, body.complete, body.account)
+        return holding_reconciliation.save_snapshot(session, body.date, body.items, body.complete, body.account,
+                                                    body.captured_time)
     except ValueError as error:
         raise HTTPException(400, str(error)) from None
 

@@ -1,5 +1,6 @@
 """A-share fee estimates. Preserve the rate snapshot used when a fill was saved."""
 from decimal import Decimal, ROUND_HALF_UP
+from collections import defaultdict, deque
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
@@ -63,6 +64,36 @@ def state(row, record):
     if record:
         return record.mode
     return 'pending' if row.note == PENDING_FEE else 'legacy'
+
+
+def match_fifo(trades, metadata):
+    """Chronological FIFO. The least certain fee on either side governs the exit."""
+    lots, invalid, sales = defaultdict(deque), set(), {}
+    for row in trades:
+        code = row.stock_code
+        queue = lots[code]
+        if row.direction == 'buy':
+            queue.append([row, row.quantity])
+            continue
+        needed, parts = row.quantity, []
+        modes = {state(row, metadata.get(row.id))}
+        pnl = -dec(row.fee)
+        while needed and queue:
+            entry, remaining = queue[0]
+            used = min(needed, remaining)
+            parts.append((entry, used))
+            modes.add(state(entry, metadata.get(entry.id)))
+            pnl += (dec(row.price) - (dec(entry.price) + dec(entry.fee) / entry.quantity)) * used
+            needed -= used
+            queue[0][1] -= used
+            if remaining == used:
+                queue.popleft()
+        if needed:
+            invalid.add(code)
+        if code not in invalid:
+            mode = 'pending' if 'pending' in modes else 'estimated' if 'estimated' in modes else 'confirmed'
+            sales[row.id] = (parts, mode, money(pnl) if mode != 'pending' else None)
+    return lots, sales, invalid
 
 
 def valuation(position, price):

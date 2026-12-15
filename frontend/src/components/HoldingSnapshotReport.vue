@@ -1,7 +1,7 @@
 <template>
   <section class="report">
     <header>
-      <h3>{{ snapshot.date }} <span>{{ snapshot.complete ? '全部持仓' : '部分持仓' }}</span></h3>
+      <h3>{{ snapshot.date }} {{ snapshot.captured_time ? snapshot.captured_time + ' 截图' : '按日对账' }} <span>{{ snapshot.complete ? '全部持仓' : '部分持仓' }}</span></h3>
       <small>{{ snapshot.previous_date ? '对比 ' + snapshot.previous_date : '暂无更早快照' }}</small>
     </header>
     <div v-if="Object.keys(snapshot.account).length" class="metrics">
@@ -76,7 +76,7 @@
       </table>
     </div>
     <p v-else>已确认空仓，台账无剩余持仓。</p>
-    <p>差额按券商减台账计算，市值与盈亏统一按截图价。仅股数相符且没有卖出时推算可能的费用差。分红、成本口径和盘中成交也会影响结果，缺数据留空。</p>
+    <p>{{ snapshot.captured_time ? '只核对截至截图时点的成交。' : '未填截图时间，同日后续成交会影响结果。' }}差额为券商减台账，市值与盈亏均按截图价。仅股数相符且本轮持仓没有卖出时推算可能的费用差。分红和成本口径也会影响结果。</p>
     <HoldingScenarios v-for="item in held" :key="item.code" :name="item.name" :items="item.scenarios" />
     <p>台账按截图日期回算已录入成交。部分截图缺行标为未覆盖，持仓变化不写入成交。</p>
     <template v-if="held.length">

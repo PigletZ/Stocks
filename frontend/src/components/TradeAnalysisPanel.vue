@@ -17,7 +17,7 @@
     <p v-else-if="error" role="alert">{{ error }}</p>
     <p v-else-if="!report?.items.length">暂无成交记录。请先在交易台账导入历史成交或手工录入。</p>
     <template v-else>
-      <p>最近 {{ report.items.length }} 笔 / 共 {{ report.total }} 笔 · {{ report.closed }} 笔卖出可核对成本。少于 10 个有效样本时只看明细，暂不判断习惯。</p>
+      <p>最近 {{ report.items.length }} 笔 / 共 {{ report.total }} 笔 · 已核算 {{ report.closed }} 笔卖出，含 {{ report.flat }} 笔持平。{{ report.unsettled }} 笔因费用或成本未核实，暂不计入实际盈亏、胜负和持有时长分组。</p>
       <div class="metrics">
         <div><span>盈利 / 亏损卖出</span><b>{{ report.wins }} / {{ report.losses }} 笔</b></div>
         <div><span>平均盈利 ÷ 平均亏损</span><b>{{ fmt(report.payoff, ' 倍') }}</b></div>
@@ -52,8 +52,13 @@
       </div>
       <section>
         <h3>哪类买入，后续表现更好？</h3>
+        <div class="metrics progress">
+          <div v-for="(label,key) in stages" :key="key">
+            <span>{{ label }}</span><b>{{ report.items.filter(i=>i.progress===key).length }} 笔</b>
+          </div>
+        </div>
         <p>买入后第 5 个交易日收盘相对成交价的涨跌，不扣费用。追高暂按买价较前收盘复权上涨至少 5% 分组。策略仅用买入前已发布的上一交易日首次正式榜，两套榜单分别比较。</p>
-        <p>另列已全部卖出的买入批次，按先进先出分摊两端费用，统计净胜率和等权平均净收益。待补费用的批次暂不纳入，预估费用按预估值计算。</p>
+        <p>完整路径需从买入日至第 5 个交易日的连续收盘行情。只有终点涨跌可用时，仍统计涨跌，不推算最大回撤。已结批次按先进先出分摊两端费用，仅纳入全部卖出且费用已核算的买入批次。</p>
         <p class="warning" v-if="!report.groups.some(g=>g.count>=10)">每组有效样本均不足 10 笔，暂不判断哪类行为表现更好。</p>
         <details><summary>行为分组与回撤口径</summary>
           <p>早盘指北京时间 10 点前。补仓按买价低于该股原有含费成本识别。重仓按成交后股数 × 买价占买入时已保存的上一交易日完整快照总资产至少 40% 估算。弱市按前一交易日上涨家数占涨跌家数不足 40% 识别。</p>
@@ -90,11 +95,14 @@
             <td>{{ status(r.short) }} / {{ status(r.value) }}<small v-if="r.direction==='buy'">{{ r.signal_day }}</small></td>
             <td v-if="r.direction==='buy'">
               {{ tags(r) }}<small>前日上涨占比 {{ fmt(r.breadth) }} · 估算仓位 {{ fmt(r.weight) }}</small>
+              <small v-if="r.progress">{{ stages[r.progress] }}{{ r.progress==='waiting' ? ' · '+r.sessions+'/5 日' : '' }}</small>
               <small v-if="r.repair">{{ repairs[r.repair] || '价值修复待核实' }}</small>
             </td><td v-else>—</td>
             <td>{{ fmt(r.peak) }} / {{ fmt(r.trough) }}</td><td>{{ fmt(r.net_return) }}</td>
             <td v-for="(change,i) in r.after" :key="i" :class="tone(change)">{{ fmt(change) }}</td>
-            <td>{{ fmt(r.days,' 天') }}</td><td :class="tone(r.pnl)">{{ fmt(r.pnl,' 元') }}</td>
+            <td>{{ fmt(r.days,' 天') }}</td><td :class="tone(r.pnl)">{{ fmt(r.pnl,' 元') }}
+              <small v-if="r.direction==='sell'">{{ r.settlement==='estimated'?'含预估费用':r.settlement==='pending'?'费用待补':r.settlement==='confirmed'?'已核算':'成本缺失' }}</small>
+            </td>
             <td>{{ fmt(r.giveback,' 个百分点') }}</td>
           </tr></tbody>
         </table></div>
@@ -111,6 +119,7 @@ type Group = TradeAnalysis['groups'][number]
 const details = ref<HTMLElement>(), filter = ref<Group | null>(null)
 const auditLabels={counter_evidence:'反证',supporting_evidence:'支持',uncertainties:'疑点',next_checks:'待查'}
 const labels = { entry_move:'买入位置', short:'短线', value:'价值', early:'早盘', average_down:'下跌补仓', heavy:'重仓', after_loss:'亏损后买入', weak:'弱市买入' }
+const stages = {ready:'5 日路径完整',waiting:'观察中',missing:'行情或因子缺失',calendar:'日历待核对'}
 const repairs:Record<string,string>={started:'价值修复启动',confirmed:'价值修复确认',tracking:'修复跟踪中',risk:'修复依据转弱',insufficient:'资料不足'}
 function tags(r:TradeAnalysis['items'][number]){
   return [(r.entry_move??0)>=5 && '追高', r.early && '早盘', r.average_down && '下跌补仓', r.heavy && '重仓', r.weak && '弱市', r.after_loss && '亏损后'].filter(Boolean).join(' · ') || '—'
@@ -154,6 +163,7 @@ small { display: block; }
 .metrics div { padding: 14px; background: #1a2b42; border-radius: 7px; }
 .metrics b { display: block; font-size: 19px; margin-top: 5px; }
 .metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.progress { margin-top:12px; }
 .analysis p { margin: 9px 0; }
 @media (max-width: 1100px) {
   .metrics { grid-template-columns: repeat(2, minmax(0,1fr)); }

@@ -1,22 +1,21 @@
 """复盘日志与交易台账服务：笔记 CRUD、交易 CRUD、FIFO 持仓与盈亏统计。"""
 
 import json
-import logging
-from collections import defaultdict, deque
+from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from math import isfinite
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Dict, List, Optional
 
-from sqlmodel import Session, select, delete
+from sqlmodel import Session, select
 
 from . import trade_fees as fees
 from .trade_fees import PENDING_FEE, dec, money
 from ..models import TradeFeeRecord, ReviewNote, Stock, StockDailyQuote, TradeJournal
 
 
-logger = logging.getLogger(__name__)
-
+class Oversold(ValueError):
+    pass
 
 
 class JournalService:
@@ -25,6 +24,13 @@ class JournalService:
     @staticmethod
     def _utc(value):
         return value.astimezone(timezone.utc).replace(tzinfo=None) if value.tzinfo else value
+
+    def _checked_time(self, value):
+        from .runtime_state import utc_now
+        stamp = self._utc(value)
+        if stamp > self._utc(utc_now()):
+            raise ValueError('成交时间不能晚于当前时间，请核对北京时间')
+        return stamp
 
     @staticmethod
     def _lock_history(session):
@@ -47,11 +53,12 @@ class JournalService:
                 raise ValueError("交易方向、正价格/数量和非负费用必须有效")
             qty += row.quantity if row.direction == 'buy' else -row.quantity
             if qty < 0:
-                raise ValueError(f"该操作会使历史持仓出现超卖，差 {-qty} 股，请先补齐真实买入记录")
+                raise Oversold(f"该操作会使历史持仓出现超卖，差 {-qty} 股，请先补齐真实买入记录")
 
-    def import_fills(self, session, items, allow_pending_fees=False):
-        """One transaction for all checked fills. A retry cannot double-count a fill."""
+    def import_fills(self, session, items, allow_pending_fees=False, defer_oversells=False):
+        """One transaction. Opt-in clients can quarantine a whole stock on oversell."""
         from .runtime_state import utc_now
+        from . import trade_drafts as drafts
         self._lock_history(session)
         codes = {item.stock_code for item in items}
         if codes - set(self._stock_names(session, codes)):
@@ -59,14 +66,13 @@ class JournalService:
         existing = defaultdict(list)
         seen = set()
 
-        def key(row):
-            return (row.stock_code, self._utc(row.traded_at).replace(microsecond=0),
-                    row.direction, row.price, row.quantity)
-
         for trade in session.exec(select(TradeJournal).where(TradeJournal.stock_code.in_(codes))):
             existing[trade.stock_code].append(trade)
-            seen.add(key(trade))
-        pending, skipped, meta = [], [], []
+            seen.add(drafts.signature(trade))
+        waiting = drafts.signatures(session, codes)
+        seen.update(waiting)
+        deferred = set(waiting.values())
+        skipped, meta = [], []
         rates = fees.profile()
         now = self._utc(utc_now())
         for index, item in enumerate(items, 1):
@@ -79,7 +85,7 @@ class JournalService:
             trade = TradeJournal(stock_code=item.stock_code, direction=item.direction, price=item.price,
                                  quantity=item.quantity, fee=item.fee or 0, traded_at=self._utc(item.traded_at),
                                  note=PENDING_FEE if item.fee is None else '成交截图核对导入')
-            signature = key(trade)
+            signature = drafts.signature(trade)
             if signature in seen:
                 skipped.append(index)
                 continue
@@ -88,19 +94,36 @@ class JournalService:
             if (item.fee is None) != (mode == 'pending'):
                 raise ValueError('请核对费用和费用状态')
             meta.append((trade, mode, fees.prepare(trade, mode, rates)))
-            pending.append(trade)
             existing[trade.stock_code].append(trade)
-        for code in {trade.stock_code for trade in pending}:
+        for code in {trade.stock_code for trade, _, _ in meta}:
             try:
                 self._validate_rows(existing[code])
+            except Oversold as error:
+                if not defer_oversells:
+                    raise ValueError(f'{code} {error}，本批未写入') from None
+                deferred.add(code)
             except ValueError as error:
                 raise ValueError(f'{code} {error}，本批未写入') from None
-        session.add_all(sorted(pending, key=lambda row: row.traded_at))
-        session.flush()
-        for trade, mode, parts in meta:
-            self._save_fee(session, trade, mode, parts)
+        pending = []
+        for entry in meta:
+            if entry[0].stock_code in deferred:
+                if not defer_oversells:
+                    raise ValueError('此股有待补成交，请先核对待补箱')
+                session.add(drafts.pack(*entry))
+            else:
+                pending.append(entry)
+        self._insert_fills(session, pending)
         session.commit()
-        return {'inserted': len(pending), 'skipped': skipped}
+        result = {'inserted': len(pending), 'skipped': skipped}
+        if defer_oversells:
+            result['deferred'] = len(meta) - len(pending)
+        return result
+
+    def _insert_fills(self, session, pending):
+        session.add_all(sorted([row for row, _, _ in pending], key=lambda row: row.traded_at))
+        session.flush()
+        for trade, mode, parts in pending:
+            self._save_fee(session, trade, mode, parts)
 
     # ==================== 复盘笔记 ====================
 
@@ -209,7 +232,7 @@ class JournalService:
             price=price,
             quantity=quantity,
             fee=fee,
-            traded_at=self._utc(traded_at),
+            traded_at=self._checked_time(traded_at),
             note=note,
         )
         self._validate_history(session, stock_code, candidate=trade)
@@ -221,7 +244,7 @@ class JournalService:
         session.commit()
         session.refresh(trade)
         names = self._stock_names(session, {stock_code})
-        return self._trade_item(trade, names.get(stock_code, ""))
+        return self._trade_item(trade, names.get(stock_code, ""), session.get(TradeFeeRecord, trade.id))
 
     def update_trade(self, trade_id: int, session: Session, **fields) -> Optional[dict]:
         self._lock_history(session)
@@ -232,7 +255,7 @@ class JournalService:
         for k in ("stock_code", "direction", "price", "quantity", "fee", "traded_at", "note"):
             if k in fields and (fields[k] is not None or k == "note"):
                 setattr(candidate, k, fields[k])
-        candidate.traded_at = self._utc(candidate.traded_at)
+        candidate.traded_at = self._checked_time(candidate.traded_at)
         record = session.get(TradeFeeRecord, trade_id)
         current = fees.state(trade, record)
         mode = fields.get('fee_mode') or ('confirmed' if candidate.fee != trade.fee else current)
@@ -281,41 +304,6 @@ class JournalService:
 
     # ==================== 持仓与盈亏（FIFO） ====================
 
-    def _fifo_compute(self, trades: List[TradeJournal]):
-        """FIFO 计算：返回 (各代码剩余持仓, 各代码已实现盈亏, 逐笔卖出盈亏列表)。
-
-        剩余持仓成本含买入费用摊薄；卖出盈亏 = 卖价-成本 乘数量 - 卖出费用。
-        """
-        lots: Dict[str, deque] = defaultdict(deque)
-        realized = defaultdict(Decimal)
-        sell_pnls = []
-
-        for t in sorted(trades, key=lambda x: (x.traded_at, x.id)):
-            if t.direction == "buy":
-                # 每手成本 = 价格 + 费用摊薄到每股
-                per_share_cost = dec(t.price) + (dec(t.fee) / t.quantity if t.quantity else 0)
-                lots[t.stock_code].append([t.quantity, per_share_cost])
-            else:
-                remain = t.quantity
-                pnl = -dec(t.fee)
-                while remain > 0 and lots[t.stock_code]:
-                    lot = lots[t.stock_code][0]
-                    take = min(remain, lot[0])
-                    pnl += (dec(t.price) - lot[1]) * take
-                    lot[0] -= take
-                    remain -= take
-                    if lot[0] == 0:
-                        lots[t.stock_code].popleft()
-                if remain > 0:
-                    # 数据不完整（历史买入未录入），超出部分按 0 成本计
-                    realized[t.stock_code] = None
-                    pnl = None
-                    logger.warning("交易台账 %s 卖出超出已记录持仓 %d 股", t.stock_code, remain)
-                if realized[t.stock_code] is not None and pnl is not None:
-                    realized[t.stock_code] += pnl
-                sell_pnls.append(money(pnl) if pnl is not None else None)
-        return lots, realized, sell_pnls
-
     def _position_before(self, session: Session, code: str, before: datetime) -> int:
         trades = session.exec(
             select(TradeJournal).where(
@@ -332,18 +320,24 @@ class JournalService:
         """各代码当前持仓（FIFO 成本），供自选股等模块合并展示"""
         cutoff = before or datetime.now(timezone.utc)
         cutoff = self._utc(cutoff)
-        trades = session.exec(select(TradeJournal).where(TradeJournal.traded_at < cutoff)).all()
-        lots, realized, _ = self._fifo_compute(trades)
+        trades = session.exec(select(TradeJournal).where(TradeJournal.traded_at < cutoff)
+                              .order_by(TradeJournal.traded_at, TradeJournal.id)).all()
+        metadata = fees.records(session)
+        lots, sales, invalid = fees.match_fifo(trades, metadata)
+        confirmed = defaultdict(list)
+        for row in trades:
+            if row.id in sales and sales[row.id][1] == 'confirmed':
+                confirmed[row.stock_code].append(dec(sales[row.id][2]))
         result = {}
         for code, q in lots.items():
-            qty = sum(l[0] for l in q)
-            if qty > 0:
-                basis = sum(l[0] * l[1] for l in q)
+            qty = sum(n for _, n in q)
+            if qty > 0 and code not in invalid:
+                basis = sum((dec(b.price) + dec(b.fee) / b.quantity) * n for b, n in q)
                 result[code] = {
                     "quantity": qty,
                     "basis": basis,
                     "cost_price": float((basis / qty).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)),
-                    "realized_pnl": money(realized.get(code, 0.0)) if realized.get(code, 0.0) is not None else None,
+                    "realized_pnl": money(sum(confirmed[code])) if confirmed[code] else None,
                 }
         return result
 
@@ -373,24 +367,33 @@ class JournalService:
 
     def get_stats(self, session: Session) -> dict:
         """整体盈亏统计"""
-        trades = session.exec(select(TradeJournal)).all()
-        _, realized, sell_pnls = self._fifo_compute(trades)
-        total_realized = sum(realized.values()) if all(v is not None for v in realized.values()) else None
-        valid = [p for p in sell_pnls if p is not None]
-        wins = sum(1 for p in valid if p > 0)
-        losses = sum(1 for p in valid if p <= 0)
+        from .runtime_state import utc_now
+        trades = session.exec(select(TradeJournal).where(TradeJournal.traded_at <= self._utc(utc_now()))
+                              .order_by(TradeJournal.traded_at, TradeJournal.id)).all()
         total_fee = sum(dec(t.fee) for t in trades)
         records = fees.records(session)
         states = [fees.state(t, records.get(t.id)) for t in trades]
+        _, sales, _ = fees.match_fifo(trades, records)
+        count = sum(t.direction == 'sell' for t in trades)
+        valid = [p for _, mode, p in sales.values() if mode == 'confirmed']
+        estimates = [p for _, mode, p in sales.values() if mode == 'estimated']
+        wins = sum(p > 0 for p in valid)
+        losses = sum(p < 0 for p in valid)
         return {
-            "total_realized": money(total_realized) if total_realized is not None else None,
+            "total_realized": money(sum(map(dec, valid))) if valid or not count else None,
+            "estimated_realized": money(sum(map(dec, estimates))) if estimates else None,
+            "estimated_sells": len(estimates),
+            "pending_sells": len(sales) - len(valid) - len(estimates),
+            "confirmed_sells": len(valid),
+            "legacy_fees": states.count("legacy"),
+            "flat_count": valid.count(0),
             "pending_fees": states.count("pending"),
             "estimated_fees": states.count("estimated"),
-            "incomplete_sell_count": len(sell_pnls) - len(valid),
+            "incomplete_sell_count": count - len(sales),
             "win_count": wins,
             "loss_count": losses,
             "win_rate": round(wins / len(valid) * 100, 1) if valid else None,
-            "sell_count": len(sell_pnls),
+            "sell_count": count,
             "buy_count": sum(1 for t in trades if t.direction == "buy"),
             "total_fee": money(total_fee),
         }

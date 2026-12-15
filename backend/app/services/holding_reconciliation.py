@@ -1,6 +1,7 @@
 """Compare confirmed single-account holdings with dated trades and published strategy lists."""
 import hashlib
 import json
+from datetime import datetime, time, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 
 from sqlalchemy import func
@@ -8,7 +9,7 @@ from sqlalchemy.dialects.sqlite import insert
 from sqlmodel import select
 
 from ..models import (HoldingReconciliationSnapshot as Snapshot, HoldingSnapshotContext as Context,
-                      Stock, StrategyShortSnapshot, TradeJournal)
+                      HoldingSnapshotTime as Clock, Stock, StrategyShortSnapshot, TradeJournal)
 from .journal_service import JournalService
 from .holding_scope import cutoff_for
 from . import trade_fees as fees
@@ -60,13 +61,29 @@ def validate_amounts(rows, complete, account):
         raise ValueError('持仓市值或可用资金超过总资产，请核对普通证券账户金额')
 
 
+def observed(day, clock):
+    return datetime.combine(day, time.fromisoformat(clock), tzinfo=SH)
+
+
+def snapshot_cutoff(day, clock):
+    cutoff = cutoff_for(day)
+    if not clock:
+        return cutoff
+    step = timedelta(minutes=1) if len(clock) == 5 else timedelta(seconds=1)
+    return min(cutoff, utc(observed(day, clock) + step).replace(tzinfo=None))
+
+
+def snapshot_order():
+    return Snapshot.snapshot_date.desc(), Clock.clock.desc(), Snapshot.id.desc()
+
+
 def snapshot_summaries(session):
     records = session.exec(select(Snapshot.id, Snapshot.snapshot_date, Snapshot.created_at,
-        func.json_array_length(Snapshot.rows_json), Context).outerjoin(Context, Context.snapshot_id == Snapshot.id)
-        .order_by(Snapshot.snapshot_date.desc(), Snapshot.id.desc()))
+        func.json_array_length(Snapshot.rows_json), Context, Clock.clock).outerjoin(Context, Context.snapshot_id == Snapshot.id)
+        .outerjoin(Clock, Clock.snapshot_id == Snapshot.id).order_by(*snapshot_order()))
     return [{'id': identifier, 'date': str(day), 'saved_at': utc(created_at).isoformat(), 'count': count,
-             'account': account_fields(context), 'complete': bool(context and context.complete)}
-            for identifier, day, created_at, count, context in records]
+             'captured_time': clock, 'account': account_fields(context), 'complete': bool(context and context.complete)}
+            for identifier, day, created_at, count, context, clock in records]
 
 
 def account_fields(context):
@@ -141,17 +158,24 @@ def snapshot_view(session, snapshot):
     complete = bool(context and context.complete)
     account = account_fields(context)
     saved = {row['code']: row for row in json.loads(snapshot.rows_json)}
-    previous = session.exec(select(Snapshot).where(Snapshot.snapshot_date < day)
-                            .order_by(Snapshot.snapshot_date.desc(), Snapshot.id.desc()).limit(1)).first()
+    clock = session.get(Clock, snapshot.id)
+    previous = session.exec(select(Snapshot).outerjoin(Clock, Clock.snapshot_id == Snapshot.id)
+                            .where(Snapshot.snapshot_date < day).order_by(*snapshot_order()).limit(1)).first()
     prior = {row['code']: row for row in json.loads(previous.rows_json)} if previous else {}
     prior_context = session.get(Context, previous.id) if previous else None
     prior_complete = bool(prior_context and prior_context.complete)
-    ledger = positions(session, day, include_manual=False)
-    cutoff = cutoff_for(day)
+    cutoff = snapshot_cutoff(day, clock.clock if clock else None)
+    ledger = positions(session, day, now=cutoff, include_manual=False)
     basis = JournalService().get_position_map(session, cutoff)
     trades = {}
-    for trade in session.exec(select(TradeJournal).where(TradeJournal.traded_at < cutoff)):
-        trades.setdefault(trade.stock_code, []).append(trade)
+    running = {}
+    for trade in session.exec(select(TradeJournal).where(TradeJournal.traded_at < cutoff)
+                              .order_by(TradeJournal.traded_at, TradeJournal.id)):
+        code = trade.stock_code
+        if not running.get(code):
+            trades[code] = []
+        trades[code].append(trade)
+        running[code] = running.get(code, 0) + (trade.quantity if trade.direction == 'buy' else -trade.quantity)
     records = fees.records(session)
     invalid = set(ledger['invalid_codes'])
     codes = set(saved) | {code for code, row in prior.items() if row['quantity']}
@@ -187,13 +211,16 @@ def snapshot_view(session, snapshot):
                      if market is not None and account.get('total_assets') else None,
                      'signals': signals.get(code), 'previous_signals': earlier.get(code)})
     return {'id': snapshot.id, 'date': str(day), 'saved_at': utc(snapshot.created_at).isoformat(),
+            'captured_time': clock.clock if clock else None,
             'account': account, 'complete': complete, 'count': len(saved), 'value_version': version,
             'previous_date': str(previous.snapshot_date) if previous else None, 'items': rows}
 
 
-def save_snapshot(session, day, items, complete=False, account=None):
+def save_snapshot(session, day, items, complete=False, account=None, captured_time=None):
     if day > utc_now().astimezone(SH).date():
         raise ValueError('截图日期不能晚于今天')
+    if captured_time and observed(day, captured_time) > utc_now():
+        raise ValueError('截图时间不能晚于当前北京时间')
     codes = {item.code for item in items}
     if len(codes) != len(items):
         raise ValueError('同一股票只保存一行，请核对截图范围或合计数量')
@@ -208,6 +235,8 @@ def save_snapshot(session, day, items, complete=False, account=None):
     validate_amounts(payload, complete, amounts)
     # Preserve the original fingerprint for old clients and partial snapshots without account data.
     key = [str(day), payload]
+    if captured_time:
+        key.append(captured_time)
     if amounts or complete:
         key.append({'complete': complete, 'account': amounts})
     fingerprint = hashlib.sha256(json.dumps(key, sort_keys=True, allow_nan=False).encode()).hexdigest()
@@ -216,6 +245,9 @@ def save_snapshot(session, day, items, complete=False, account=None):
         rows_json=json.dumps(rows, ensure_ascii=False, allow_nan=False))
     session.exec(statement.on_conflict_do_nothing(index_elements=['fingerprint']))
     snapshot = session.exec(select(Snapshot).where(Snapshot.fingerprint == fingerprint)).one()
+    if captured_time:
+        session.exec(insert(Clock).values(snapshot_id=snapshot.id, clock=captured_time)
+                     .on_conflict_do_nothing(index_elements=['snapshot_id']))
     if amounts or complete:
         session.exec(insert(Context).values(snapshot_id=snapshot.id, complete=complete, **amounts)
                      .on_conflict_do_nothing(index_elements=['snapshot_id']))
