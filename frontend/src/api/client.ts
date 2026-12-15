@@ -1548,6 +1548,7 @@ export type ImportedFill = Omit<JournalTradeInput,'fee'|'note'> & { amount: numb
 export type LedgerIssue = {code?:string; name?:string; trade_id?:number; snapshot_id?:number;
   action:'edit'|'ledger'|'snapshot'|'drafts'|'sync'; text:string}
 export interface JournalChecks {
+  quote_state:'waiting'|'ready'|'empty'|'failed'|'missing'; ready_hour:number
   issues:Record<'fills'|'fees'|'snapshot'|'quotes',LedgerIssue[]>
   trades:number; held:number; date:string; expected_close:string|null; snapshot_date:string|null
 }
@@ -1602,6 +1603,41 @@ export interface TradeAnalysis {
     average_down?:boolean|null; after_loss?:boolean|null; early?:boolean; weak?:boolean|null; heavy?:boolean|null; repair?:string|null
     giveback: number | null; entry_move: number | null; short: boolean | null; value: boolean | null; signal_day: string | null
   }[]
+}
+
+export interface AccountDay {
+  day:string; source:'missing'|'unverified'|'manual'|'snapshot'; revision?:string; clock?:string
+  flow:number|null; assets:number|null; pnl:number|null; change:number|null; nav?:number
+  break_reason?:'flow'|'unusable'|'baseline'; cumulative?:number; sh?:number|null; csi?:number|null
+}
+export interface AccountPerformance {
+  through:string; mark_day:string|null; missing_years:number[]; unverified_dates:string[]
+  days:AccountDay[]
+  segments:{start:string; end:string; count:number; pnl:number; change:number; drawdown:number
+    peak:string; trough:string; recovered:string|null; recovery_days:number|null}[]
+  contributions:{code:string;name:string|null;quantity:number;reason:string|null;estimated:boolean;legacy:boolean;pnl:number|null}[]
+}
+export async function fetchAccountPerformance(signal:AbortSignal):Promise<AccountPerformance>{
+  return (await api.get('/journal/account-returns',{signal})).data
+}
+export async function saveAccountClose(day:string, total_assets:number, net_transfer:number, revision?:string) {
+  await api.put('/journal/account-close/'+day,{total_assets,net_transfer,revision})
+}
+export async function revertAccountClose(day:string, revision:string) {
+  await api.delete('/journal/account-close/'+day,{params:{revision}})
+}
+export interface StockDossier {
+  code:string; invalid:boolean
+  trades:(TradeAnalysis['items'][number]&{fee_mode:string;fee:number;note?:string;remaining?:number;cost?:number|null;estimated?:boolean})[]
+  periods:{start:string;end:string|null;realized:number|null;high:number|null;low:number|null;high_day:string|null;low_day:string|null
+    samples:number;expected:number;incomplete:boolean;estimated:boolean;pending:boolean;legacy:boolean;factor_change:boolean}[]
+  audits:NonNullable<TradeAnalysis['audits']>
+  risks:{id:number;day:string;detected_at:string;mode:string;title:string;active:boolean;action:string;level:number
+    rule:string;actual?:string;unit?:string;observed_at?:string}[]
+  snapshots:{id:number;day:string;clock:string|null;quantity:number;weight:number|null}[]
+}
+export async function fetchStockDossier(code:string,signal:AbortSignal):Promise<StockDossier> {
+  return (await api.get('/journal/stocks/'+code,{signal})).data
 }
 
 export async function fetchTradeAnalysis(signal: AbortSignal): Promise<TradeAnalysis> {

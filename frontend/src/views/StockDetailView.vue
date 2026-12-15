@@ -80,10 +80,14 @@
         </div>
       </aside>
 
-      <section class="chart-wrapper">
-        <ChartPanel :bars="bars" :current-index="currentIndex" />
+      <section ref="chart" class="chart-wrapper">
+        <ChartPanel :bars="bars" :current-index="currentIndex" :markers="markers" />
       </section>
     </div>
+    <template v-if="!auth.isGuest">
+      <p v-if="journalError" class="error">交易档案加载失败 <button @click="loadJournal">重试</button></p>
+      <StockJournal v-if="journal" :key="code" :data="journal" :bars="bars" @locate="locate" />
+    </template>
   </div>
 </template>
 
@@ -94,6 +98,10 @@ const auth=useAuthStore()
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
 import ChartPanel from '../components/ChartPanel.vue'
+import StockJournal from '../components/StockJournal.vue'
+import { createLatestLoader } from '../utils/latestLoader'
+import { fetchStockDossier, type StockDossier } from '../api/client'
+import type { SeriesMarker } from 'lightweight-charts'
 import { fetchBars, syncBars, fetchStock, recordRecentView } from '../api/client'
 import { useReplayStore } from '../stores/replay'
 import type { Bar, StockListItem } from '../api/client'
@@ -116,6 +124,41 @@ const speed = ref(4)
 const loading = ref(false)
 const error = ref('')
 const timer = ref<ReturnType<typeof setInterval> | null>(null)
+const chart=ref<HTMLElement>()
+const journal=ref<StockDossier>(), journalError=ref(false)
+const journalLoader=createLatestLoader<StockDossier>({
+  resolve:result=>{journal.value=result},
+  reject:()=>{journalError.value=true}
+})
+function loadJournal(){
+  journalLoader.cancel()
+  journal.value=undefined
+  journalError.value=false
+  if(auth.isAuthenticated && !auth.isGuest && /^\d{6}$/.test(code.value))
+    journalLoader.load(signal=>fetchStockDossier(code.value,signal))
+}
+watch([code,()=>auth.token],loadJournal,{immediate:true})
+const markers=computed<SeriesMarker<string>[]>(()=>{
+  const data=journal.value
+  if(!data || data.code!==code.value || auth.isGuest)return []
+  const counts=new Map<string,number>()
+  function add(day:string,key:string){counts.set(day+key,(counts.get(day+key)||0)+1)}
+  data.trades.forEach(t=>add(t.day,t.direction==='buy'?'买':'卖'))
+  data.risks.filter(r=>r.active && r.action!=='降级').forEach(r=>add(r.day,'险'))
+  return [...counts].sort(([a],[b])=>a.localeCompare(b)).map(([id,count])=>{
+    const label=id.slice(10)
+    return {time:id.slice(0,10),text:label+(count>1?'×'+count:''),
+      color:label==='险'?'#f7bf65':label==='买'?'#ff858c':'#4bdbb2',
+      position:label==='买'?'belowBar':'aboveBar',shape:label==='险'?'circle':label==='买'?'arrowUp':'arrowDown'}
+  })
+})
+function locate(day:string){
+  const index=bars.value.findIndex(b=>b.timestamp.slice(0,10)===day)
+  if(index<0)return
+  pause()
+  currentIndex.value=index
+  chart.value?.scrollIntoView({block:'center',behavior:'smooth'})
+}
 
 const currentBar = computed(() => {
   if (currentIndex.value < 0 || currentIndex.value >= bars.value.length) return null
@@ -123,38 +166,46 @@ const currentBar = computed(() => {
 })
 
 async function loadStockInfo() {
+  const symbol=code.value
+  stock.value={} as StockListItem
   try {
-    stock.value = await fetchStock(code.value)
+    const data=await fetchStock(symbol)
+    if(code.value===symbol)stock.value=data
   } catch {
-    stock.value = { code: code.value, name: '' } as StockListItem
+    if(code.value===symbol)stock.value = { code: symbol, name: '' } as StockListItem
   }
 }
 
+let request=0
 async function loadBars() {
+  const id=++request
+  pause()
   loading.value = true
   error.value = ''
   try {
     const data = await fetchBars(code.value, '1d', startDate.value, endDate.value)
+    if(id!==request)return
     bars.value = data
     store.setBars(data)
     currentIndex.value = data.length > 0 ? data.length - 1 : 0
   } catch (err: any) {
-    error.value = err?.response?.data?.detail || err.message || '加载失败'
+    if(id===request)error.value = err?.response?.data?.detail || err.message || '加载失败'
   } finally {
-    loading.value = false
+    if(id===request)loading.value = false
   }
 }
 
 async function forceSync() {
+  const id=++request
   loading.value = true
   error.value = ''
   try {
     await syncBars(code.value, '1d', startDate.value, endDate.value)
-    await loadBars()
+    if(id===request)await loadBars()
   } catch (err: any) {
-    error.value = err?.response?.data?.detail || err.message || '同步失败'
+    if(id===request)error.value = err?.response?.data?.detail || err.message || '同步失败'
   } finally {
-    loading.value = false
+    if(id===request)loading.value = false
   }
 }
 
@@ -220,11 +271,13 @@ watch(speed, () => {
 
 watch(code, () => {
   pause()
+  bars.value=[]
+  currentIndex.value=0
   loadStockInfo()
   loadBars()
 })
 
-onUnmounted(pause)
+onUnmounted(()=>{pause();request++;journalLoader.dispose()})
 
 onMounted(() => {
   loadStockInfo()
@@ -328,7 +381,7 @@ onMounted(() => {
 .detail-body {
   display: flex;
   flex: 1;
-  min-height: 0;
+  min-height: 420px;
   padding: 16px;
   gap: 16px;
 }
@@ -426,7 +479,7 @@ button:disabled {
   .info-panel { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px 6px; padding:12px; }
   .info-item { min-width:0; }
   .info-item .label { color:#99a9bd; font-size:12px; }
-  .detail-body { flex:none; flex-direction:column-reverse; padding:10px; gap:10px; }
+  .detail-body { flex:none; min-height:0; flex-direction:column-reverse; padding:10px; gap:10px; }
   .chart-wrapper { flex:none; height:clamp(270px,42vh,420px); padding:4px; }
   .replay-panel { width:100%; padding:12px; display:grid; gap:10px; grid-template-columns:1fr 1fr; align-items:center; }
   .replay-panel h3 { grid-column:1/-1; margin:0; }

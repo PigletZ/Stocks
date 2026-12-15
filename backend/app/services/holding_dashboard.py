@@ -108,7 +108,8 @@ def dashboard(session, now=None, etf=None, policy=None):
     days = calendar[0] if calendar else []
     cutoff = now.replace(tzinfo=None)
     closed = [d for d in days if rules.time_utc(d, time(15)) <= cutoff][-22:]
-    result['remind_snapshot'] = day in days and (not latest or not base or base.id != latest.id)
+    result['remind_snapshot'] = day in days and (not latest or not base or base.id != latest.id
+                                                or bool(rules.valuation_gaps(base)))
     selected = set(scope['codes'][:config.max_stocks]) & set(held) if config.enabled else set()
     series = rules.samples(session, selected, day, now, period) if period in (1, 30) else {}
     due = []

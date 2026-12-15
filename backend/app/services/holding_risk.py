@@ -173,6 +173,11 @@ def complete_snapshot(session, day):
         HoldingSnapshotContext.complete.is_(True), HoldingSnapshotContext.total_assets > 0).limit(1)).first()
 
 
+def valuation_gaps(snapshot):
+    return [r['code'] for r in json.loads(snapshot.rows_json)
+            if r['quantity'] and not row_value(r)]
+
+
 def trades_after(session, base, now):
     clock = session.get(HoldingSnapshotTime, base.id)
     start = snapshot_end(base.snapshot_date, clock.clock if clock else None)
@@ -193,7 +198,7 @@ def account_snapshot(session, day, now=None):
     context = session.get(HoldingSnapshotContext, latest.id)
     total = positive_decimal(context.total_assets) if context and context.complete else None
     weights = {}
-    if total:
+    if total and not valuation_gaps(latest):
         for row in json.loads(latest.rows_json):
             amount = row_value(row)
             if amount is not None:

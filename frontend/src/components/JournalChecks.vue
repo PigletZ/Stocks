@@ -10,7 +10,7 @@
         <button v-for="key in keys" :key="key" :aria-pressed="key===active" type="button"
           :class="{open:active===key}" @click="active=active===key?null:key">
           {{ labels[key] }}
-          <b :class="{warn:report.issues[key].length}">{{ report.issues[key].length ? report.issues[key].length+' 项待查' : '暂无异常' }}</b>
+          <b :class="{warn:report.issues[key].length}">{{ key==='quotes' ? quoteLabel[report.quote_state] : report.issues[key].length ? report.issues[key].length+' 项待查' : '暂无异常' }}</b>
         </button>
       </div>
       <p v-if="!active">点选上方项目查看明细。{{ summary }}</p>
@@ -36,7 +36,7 @@ const emit=defineEmits<{resolve:[issue:LedgerIssue]}>()
 type Key=keyof JournalChecks['issues']
 const labels={fills:'成交',fees:'费用',snapshot:'账户快照',quotes:'收盘行情'}
 const notes={
-  fills:'核对待补箱、交易时间、历史超卖和最近快照的股数差。未录入且无快照佐证的交易无法自动识别。',
+  fills:'核对待补箱、交易时间、历史超卖、最近完整快照和更新的局部截图。未录入且无快照佐证的交易无法自动识别。',
   fees:'按交割单补录或确认。历史未标记费用沿用原记录。',
   snapshot:'检查总资产、完整持仓和快照后成交。非交易日参照最近交易日。',
   quotes:'只检查在持股票最近已收盘交易日的收盘价和复权因子。停牌和数据尚未同步也可能造成缺口。'
@@ -45,7 +45,9 @@ const actions={edit:'修改交易',ledger:'查账',snapshot:'截图对账',draft
 const keys=Object.keys(labels) as Key[]
 const report=ref<JournalChecks|null>(null), active=ref<Key|null>(null)
 const error=ref(''), loading=ref(false), limit=ref(8)
-const summary=computed(()=> '最近快照 '+(report.value?.snapshot_date ?? '暂无')+' · 应有收盘日 '+(report.value?.expected_close ?? '待核对'))
+const quoteLabel={empty:'暂无持仓',waiting:'等待同步',ready:'已同步',missing:'行情待补',failed:'同步异常'}
+const summary=computed(()=> '最近快照 '+(report.value?.snapshot_date ?? '暂无')+' · 核对收盘日 '+(report.value?.expected_close ?? '待核对')+
+  (report.value?.quote_state==='waiting' ? ' · 今日收盘数据等待同步，'+report.value.ready_hour+':00 后仍缺失再提醒。':''))
 const loader=createLatestLoader<JournalChecks>({
   pending:v=>loading.value=v,
   resolve:data=>{ report.value=data; limit.value=8 },

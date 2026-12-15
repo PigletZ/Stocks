@@ -47,15 +47,16 @@ def summary(values):
             'positive': sum(v > 0 for v in known)}
 
 
-def analyze(session, now=None, calendar=None):
+def analyze(session, now=None, calendar=None, symbol=None):
     now = utc(now or utc_now())
     local = now.astimezone(SH)
     end = local.date() if local.time() >= time(15) else local.date() - timedelta(days=1)
     trades = session.exec(select(TradeJournal).where(TradeJournal.traded_at <= now.replace(tzinfo=None))
                           .order_by(TradeJournal.traded_at, TradeJournal.id)).all()
-    recent = trades[-LIMIT:]
-    reviews = session.exec(select(HoldingAuditHistory).where(HoldingAuditHistory.created_at <= now.replace(tzinfo=None))
-                           .order_by(HoldingAuditHistory.id.desc()).limit(20)).all()
+    recent = [t for t in trades if t.stock_code == symbol] if symbol else trades[-LIMIT:]
+    review_query = select(HoldingAuditHistory).where(HoldingAuditHistory.created_at <= now.replace(tzinfo=None)).order_by(
+        HoldingAuditHistory.id.desc())
+    reviews = session.exec(review_query.where(HoldingAuditHistory.code == symbol) if symbol else review_query.limit(20)).all()
     if not recent and not reviews:
         return {'total': 0, 'items': [], 'audits': []}
     metadata = records(session)

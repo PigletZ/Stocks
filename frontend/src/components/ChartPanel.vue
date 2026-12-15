@@ -54,6 +54,7 @@ import type { CSSProperties } from 'vue'
 import { createChart, CrosshairMode } from 'lightweight-charts'
 import type { ISeriesApi, IChartApi, CandlestickData, HistogramData, LineData, MouseEventParams } from 'lightweight-charts'
 import type { Bar } from '../api/client'
+import type { SeriesMarker } from 'lightweight-charts'
 
 export interface ChartTooltipExtra {
   amount?: number
@@ -67,6 +68,7 @@ const props = defineProps<{
   extraData?: Record<string, ChartTooltipExtra>
   displayStartIndex?: number
   displayEndIndex?: number
+  markers?: SeriesMarker<string>[]
 }>()
 
 const chartContainer = ref<HTMLDivElement | null>(null)
@@ -316,6 +318,7 @@ function updateChart() {
   const displayEnd = Math.min(props.displayEndIndex ?? total - 1, props.currentIndex, total - 1)
   const displayStart = Math.max(props.displayStartIndex ?? 0, 0)
   if (displayStart > displayEnd) {
+    candleSeries.setMarkers([])
     candleSeries.setData([])
     volumeSeries.setData([])
     ma5Series.setData([])
@@ -343,7 +346,10 @@ function updateChart() {
   const filterToDisplay = (data: LineData[]) =>
     firstDisplayTime ? data.filter((d) => (d.time as string) >= firstDisplayTime) : data
 
+  const visibleDays = new Set(candleData.map(d=>d.time))
+  candleSeries.setMarkers([])
   candleSeries.setData(candleData)
+  if (props.markers?.length) candleSeries.setMarkers(props.markers.filter(m=>visibleDays.has(m.time)))
   volumeSeries.setData(volumeData)
   ma5Series.setData(filterToDisplay(calculateMA(historyForMA, 5)))
   ma10Series.setData(filterToDisplay(calculateMA(historyForMA, 10)))
@@ -370,7 +376,7 @@ onUnmounted(() => {
   chart?.remove()
 })
 
-watch(() => [props.bars, props.currentIndex, props.displayStartIndex, props.displayEndIndex], updateChart, { deep: true })
+watch(() => [props.bars, props.currentIndex, props.displayStartIndex, props.displayEndIndex, props.markers], updateChart, { deep: true })
 </script>
 
 <style scoped>

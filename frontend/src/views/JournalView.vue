@@ -8,10 +8,12 @@
         <button class="tab-btn" :class="{ active: tab === 'trades' }" @click="switchTab('trades')">交易台账</button>
         <button class="tab-btn" :class="{ active: tab === 'positions' }" @click="switchTab('positions')">当前持仓</button>
         <button class="tab-btn" :class="{ active: tab === 'analysis' }" @click="switchTab('analysis')">交易分析</button>
+        <button class="tab-btn" :class="{ active: tab === 'returns' }" @click="switchTab('returns')">账户收益</button>
       </div>
     </div>
 
-    <!-- 统计卡 -->
+    <AccountReturns v-if="tab==='returns'" />
+    <template v-else>
     <p v-if="statsReady && (stats.estimated_fees || stats.pending_fees)" class="check">
       成交费用 · {{ stats.estimated_fees }} 笔预估，{{ stats.pending_fees }} 笔待补。持仓成本暂含预估，待补部分暂按零计。
       <template v-if="stats.estimated_sells">另有 {{ stats.estimated_sells }} 笔卖出预估盈亏 {{ fmtMoney(stats.estimated_realized ?? null) }} 元。</template>
@@ -43,6 +45,7 @@
       <template v-if="stats.legacy_fees">{{ stats.legacy_fees }} 笔历史费用沿用原记录，按已录金额核算。</template>
       <template v-if="stats.flat_count">持平卖出计入胜率分母，单独列为平局。</template>
     </p>
+    </template>
     <!-- 复盘笔记 -->
     <div v-show="tab === 'note'" class="note-layout">
       <div class="panel calendar-panel">
@@ -162,7 +165,7 @@
           <tbody>
             <tr v-for="t in trades" :key="t.id">
               <td class="time">{{ formatDateTime(t.traded_at) }}</td>
-              <td class="code">{{ t.code }}</td>
+              <td class="code"><RouterLink :to="'/stock/'+t.code">{{ t.code }}</RouterLink></td>
               <td>{{ t.name }}</td>
               <td>
                 <span class="status-tag" :class="t.direction === 'buy' ? 'tag-up' : 'tag-down'">
@@ -198,7 +201,7 @@
           </thead>
           <tbody>
             <tr v-for="p in positions" :key="p.code">
-              <td class="code">{{ p.code }}</td>
+              <td class="code"><RouterLink :to="'/stock/'+p.code">{{ p.code }}</RouterLink></td>
               <td>{{ p.name }}</td>
               <td data-label="持仓数量">{{ p.quantity }}</td>
               <td data-label="成本价">{{ p.cost_price }}</td>
@@ -227,6 +230,7 @@ import TradeDraftBox from '../components/TradeDraftBox.vue'
 import JournalChecks from '../components/JournalChecks.vue'
 import type { LedgerIssue } from '../api/client'
 import TradeAnalysisPanel from '../components/TradeAnalysisPanel.vue'
+import AccountReturns from '../components/AccountReturns.vue'
 import { useRoute, useRouter, onBeforeRouteLeave } from 'vue-router'
 import {
   createJournalTrade,
@@ -244,7 +248,7 @@ import {
   type PositionItem,
 } from '../api/client'
 
-type Tab = 'note' | 'trades' | 'positions' | 'analysis'
+type Tab = 'note' | 'trades' | 'positions' | 'analysis' | 'returns'
 const tab = ref<Tab>('note')
 const dataError = ref('')
 const statsReady = ref(false)
@@ -559,7 +563,7 @@ function switchTab(t: Tab) {
   router.replace({ query: { ...route.query, tab: t === 'note' ? undefined : t } })
 }
 watch(() => route.query.tab, value => {
-  tab.value = value === 'trades' || value === 'positions' || value === 'analysis' ? value : 'note'
+  tab.value = value === 'trades' || value === 'positions' || value === 'analysis' || value === 'returns' ? value : 'note'
   if (tab.value === 'trades') loadTrades()
   if (tab.value === 'positions') loadPositions().catch(() => { dataError.value = '持仓加载失败，请刷新重试。' })
 }, { immediate: true })
@@ -602,6 +606,7 @@ onUnmounted(() => { noteRequest++; statsRequest++; monthLoader.dispose(); trades
 <style scoped>
 .trade-scroll { overflow-x: auto; }
 .trade-scroll table { white-space: nowrap; }
+.code a { color:#80c6ff; }
 .check { color: #f2ca8d; line-height: 1.8; font-size: 13px; margin-bottom: 12px; }
 .page-header, .tab-nav { flex-wrap: wrap; }
 .error-message { padding:10px 14px; color:#fca5a5; background:#35232c; border:1px solid #6a3547; border-radius:6px; font-size:12px; line-height:1.8; }
@@ -935,7 +940,7 @@ onUnmounted(() => { noteRequest++; statsRequest++; monthLoader.dispose(); trades
 @media (max-width: 760px) {
   .page { padding: 12px; }
   .page-header { gap: 12px; }
-  .tab-nav { display: grid; width: 100%; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 4px; }
+  .tab-nav { display: grid; width: 100%; grid-template-columns: repeat(5, minmax(0,1fr)); gap: 4px; }
   .tab-btn { padding: 9px 0; font-size: 12px; }
   .panel { min-width: 0; padding: 12px; overflow-x: auto; }
   .panel-title { flex-wrap: wrap; }

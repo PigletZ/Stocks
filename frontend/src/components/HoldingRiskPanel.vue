@@ -21,7 +21,7 @@
       <p v-if="board.invalid.length" class="warn">台账缺少有效买入记录，未纳入 {{ board.invalid.join('、') }}</p>
       <p v-if="board.unmatched.length" class="warn">快照股数与持仓不符，请核对 {{ board.unmatched.join('、') }}</p>
       <div class="reminder" v-if="noticeDay===board.date && board.remind_snapshot" role="status">
-        <span>今天还没有包含总资产的完整快照。<router-link to="/review/journal?tab=trades">去截图对账</router-link></span>
+        <span>今日仓位待核对，请检查成交后的完整快照、总资产和各股市值或现价。<router-link to="/review/journal?tab=trades">去截图对账</router-link></span>
         <button @click="noticeDay=''">知道了</button>
       </div>
       <p v-if="board.last_complete">最近完整快照 · {{ board.last_complete }} {{ board.captured_time || '按日' }}</p>

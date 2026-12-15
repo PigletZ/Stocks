@@ -562,6 +562,15 @@ class TradeJournal(SQLModel, table=True):
     created_at: datetime = Field(default_factory=datetime.utcnow)
 
 
+class JournalAccountClose(SQLModel, table=True):
+    """User-confirmed closing assets and external cash flow, separate from broker snapshots."""
+    __tablename__ = 'journal_account_close'
+    trade_date: date = Field(primary_key=True)
+    total_assets: float
+    net_transfer: float
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
+
+
 class TradeImportDraft(SQLModel, table=True):
     """Only checked fields, never the screenshot. Not part of the ledger."""
     __tablename__ = 'trade_import_draft'

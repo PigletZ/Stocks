@@ -9,7 +9,7 @@ sys.path.append(str(Path(__file__).resolve().parent.parent))
 
 from app.config import settings
 from app.models import (HoldingReconciliationSnapshot, HoldingSnapshotContext, ReviewNote, TradeJournal,
-                        TradeFeeRecord, HoldingAuditHistory, HoldingSnapshotTime, TradeImportDraft)
+                        TradeFeeRecord, HoldingAuditHistory, HoldingSnapshotTime, TradeImportDraft, JournalAccountClose)
 
 
 def main():
@@ -18,7 +18,7 @@ def main():
         engine,
         tables=[ReviewNote.__table__, TradeJournal.__table__, HoldingReconciliationSnapshot.__table__,
                 HoldingSnapshotContext.__table__, TradeFeeRecord.__table__, HoldingAuditHistory.__table__,
-                HoldingSnapshotTime.__table__, TradeImportDraft.__table__],
+                HoldingSnapshotTime.__table__, TradeImportDraft.__table__, JournalAccountClose.__table__],
     )
     print("Journal and holding reconciliation tables ready.")
 

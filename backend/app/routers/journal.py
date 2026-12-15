@@ -9,7 +9,7 @@ from ..database import get_session
 from ..models import HoldingReconciliationSnapshot, Stock
 from ..validation import parse_iso_date
 from ..services.journal_service import JournalService
-from ..services import holding_reconciliation, trade_drafts, trade_fees as fees
+from ..services import account_returns, holding_reconciliation, trade_drafts, trade_fees as fees
 
 router = APIRouter()
 
@@ -226,6 +226,36 @@ def confirm_drafts(body: ConfirmDrafts, session: Session = Depends(get_session))
 @router.delete('/trade-drafts/{signature}')
 def discard_draft(signature: str, session: Session = Depends(get_session)):
     return trade_drafts.discard(session, signature)
+
+
+class CloseIn(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    total_assets: FiniteFloat = Field(strict=True, gt=0, lt=1e13)
+    net_transfer: FiniteFloat = Field(strict=True, gt=-1e13, lt=1e13)
+    revision: Optional[datetime] = None
+
+
+@router.get('/account-returns')
+def account_performance(session: Session = Depends(get_session)):
+    return account_returns.report(session)
+
+
+@router.put('/account-close/{day}')
+def confirm_close(day: date, body: CloseIn, session: Session = Depends(get_session)):
+    return account_returns.edit_close(session, day, body.revision, body.model_dump(exclude={'revision'}))
+
+
+@router.delete('/account-close/{day}')
+def revert_close(day: date, revision: datetime, session: Session = Depends(get_session)):
+    return account_returns.edit_close(session, day, revision)
+
+
+@router.get('/stocks/{code}')
+def stock_history(code: str, session: Session = Depends(get_session)):
+    from ..services.stock_journal import dossier
+    if len(code) != 6 or not code.isascii() or not code.isdigit():
+        raise HTTPException(422, '股票代码应为六位数字')
+    return dossier(session, code)
 
 
 @router.get('/checks')
