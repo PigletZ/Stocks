@@ -335,7 +335,7 @@ class ReliabilityTests(unittest.TestCase):
             now=self.now-timedelta(days=offset)
             name=f'auto-stocks-{now.strftime("%Y%m%d-%H%M%S")}-{offset:06x}.sqlite3'
             (automatic/name).write_bytes(b'own')
-            records.append({'filename':name,'subdirectory':'automatic','created_at':now.isoformat(),'size_bytes':3,'check':'ok'})
+            records.append({'filename':name,'subdirectory':'automatic','created_at':now.isoformat(),'size_bytes':3,'check':'ok','sha256':backups.sha256(automatic/name)})
         manual=root/'stocks-manual.sqlite3';manual.write_bytes(b'manual')
         unregistered=automatic/'auto-stocks-20000101-000000-abcdef.sqlite3';unregistered.write_bytes(b'unknown')
         pinned=records[-1]['filename'];self.store.write('backup-restore',{'filename':pinned,'subdirectory':'automatic','check':'ok'})

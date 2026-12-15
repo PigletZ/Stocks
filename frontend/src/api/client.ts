@@ -1735,6 +1735,20 @@ export interface SystemPreferences {
   minute_daily_limit: number
 }
 
+export type BackupGroup = 'manual' | 'automatic' | 'compressed' | 'other'
+export type BackupStorage = { state: 'unknown' } | {
+  state: 'ok' | 'warning' | 'blocked'
+  groups: Record<BackupGroup, { count: number; size_bytes: number }>
+  total_bytes: number
+  saved_bytes: number
+  free_bytes: number
+  required_bytes: number | null
+  eligible: number | null
+  keep_count: number
+  keep_days: number
+  last_archive_at: string | null
+}
+
 export interface SystemStatus {
   generated_at: string
   timezone: string
@@ -1747,7 +1761,7 @@ export interface SystemStatus {
   price_coverage: PriceCoverage[]
   diagnostics: DataSourceReport
   cache: { status: SystemState; snapshots: number; latest_date: string | null; factor_snapshots: number; latest_factor_date: string | null; size_bytes: number; basic_available: boolean; note: string }
-  backup: { status: SystemState; created_at: string | null; verified_at: string | null; size_bytes: number | null; filename: string | null; message: string; policy?:{note:string}; restore?:{restored_at:string;table_count:number;row_count:number;note:string;check:string}|null;restore_is_latest?:boolean }
+  backup: { storage?: BackupStorage | null; status: SystemState; created_at: string | null; verified_at: string | null; size_bytes: number | null; filename: string | null; message: string; policy?:{note:string}; restore?:{restored_at:string;table_count:number;row_count:number;note:string;check:string}|null;restore_is_latest?:boolean }
   configuration: { tushare_configured: boolean; authentication_configured: boolean; public_host_configured: boolean; preferences_status: string; preferences_saved_at: string | null; note: string }
   preferences: SystemPreferences
   runtime: { status: SystemState; started_at: string; version: string | null }

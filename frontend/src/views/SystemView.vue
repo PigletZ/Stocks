@@ -48,6 +48,7 @@
 
       <DataRevisions v-if="tab === 'revisions'" />
       <div v-if="tab === 'settings'" class="section-stack">
+        <BackupStoragePanel v-if="status.backup.storage" :storage="status.backup.storage" />
         <FeeSettings />
         <SystemMaintenance @completed="load" />
         <section class="panel"><div class="section-heading"><div><h2>配置状态</h2><p>{{ status.configuration.note }}</p></div><small>版本 {{ status.runtime.version || '未知' }} · 服务启动 {{ formatTime(status.runtime.started_at) }}</small></div><div class="configuration-grid"><div><span>Tushare 凭据</span><strong>{{ status.configuration.tushare_configured ? '已配置，权限见诊断' : '未配置' }}</strong></div><div><span>登录验证</span><strong>{{ status.configuration.authentication_configured ? '已配置' : '未配置' }}</strong></div><div><span>公网访问白名单</span><strong>{{ status.configuration.public_host_configured ? '已配置' : '使用本地开发默认值' }}</strong></div></div></section>
@@ -61,6 +62,7 @@
 </template>
 
 <script setup lang="ts">
+import BackupStoragePanel from '../components/system/BackupStoragePanel.vue'
 import FeeSettings from "../components/system/FeeSettings.vue"
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute,useRouter } from 'vue-router'

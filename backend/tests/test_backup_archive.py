@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 
 import test_system as fixtures
 from app.services import backup_archive as archive
-from app.services.backup_service import sha256
+from app.services.backup_service import sha256, backup_database, automatic_backup, required_space
 
 
 class ArchiveTests(unittest.TestCase):
@@ -81,6 +81,66 @@ class ArchiveTests(unittest.TestCase):
         self.store.write('backup-restore', {})
         with self.assertRaises(RuntimeError):
             archive.archive_manual(**self.opts,apply=True)
+
+    def test_inventory_preview_and_reserve_are_read_only(self):
+        self.prepare()
+        self.disk.return_value.total = 40 * 1024**3
+        original_size = self.db.stat().st_size
+        saved = archive.archive_manual(**self.opts, apply=True, limit=2)['saved_bytes']
+        view = archive.storage_summary(**self.opts, source_bytes=original_size)
+        self.assertEqual(view['groups']['compressed']['count'], 2)
+        self.assertEqual(view['groups']['manual']['count'], 7)
+        self.assertEqual(view['eligible'], 2)
+        self.assertEqual(view['saved_bytes'], saved)
+        self.assertEqual(view['total_bytes'] + saved, original_size * len(self.files))
+        self.assertEqual(view['state'], 'ok')
+        self.disk.return_value.free = required_space(original_size) - 1
+        self.assertEqual(archive.storage_summary(**self.opts, source_bytes=original_size)['state'], 'blocked')
+        with self.assertRaises(RuntimeError):
+            backup_database(self.opts['database_url'], self.dir, self.store)
+        self.assertEqual(len(list(self.dir.iterdir())), len(self.files))
+
+    def test_tampered_automatic_backup_is_not_reused_or_deleted(self):
+        self.prepare()
+        first = automatic_backup(**self.opts)['manifest']
+        path = self.dir/'automatic'/first['filename']
+        path.write_bytes(b'x' * first['size_bytes'])
+        second = automatic_backup(**self.opts)
+        self.assertTrue(second['created'])
+        self.assertEqual(second['unverified'], 1)
+        self.assertTrue(path.exists())
+        self.assertTrue((path.parent/second['manifest']['filename']).exists())
+        self.assertFalse(automatic_backup(**self.opts)['created'])
+
+    def test_archive_refuses_sidecars_and_changed_sources_during_verification(self):
+        self.prepare()
+        original = self.files[-1]
+        verify = archive._unpack
+
+        def change(*args, **kwargs):
+            count = verify(*args, **kwargs)
+            Path(str(original)+'-journal').touch()
+            return count
+
+        with patch.object(archive, '_unpack', side_effect=change):
+            with self.assertRaises(RuntimeError):
+                archive.archive_manual(**self.opts, apply=True)
+        self.assertTrue(original.exists())
+        self.assertEqual(sha256(original), sha256(self.db))
+
+    def test_nightly_run_limits_archive_work_and_preserves_backup_on_error(self):
+        self.prepare()
+        from scripts import backup_database as script
+        with patch.object(script, 'archive_manual', side_effect=OSError('failed')) as convert, \
+                patch.object(script, 'record_progress') as record, \
+                patch.object(script, 'automatic_backup') as run:
+            run.return_value = {'created': True, 'unverified': 0}
+            script.main.__wrapped__(True)
+            convert.assert_called_once_with(apply=True,limit=1)
+            self.assertEqual(record.call_args.kwargs['failed'], 1)
+            run.return_value = {'created': False, 'unverified': 0}
+            script.main.__wrapped__(True)
+            self.assertEqual(convert.call_count, 1)
 
     def test_always_keeps_three_newest_even_across_long_gaps(self):
         self.prepare()

@@ -58,6 +58,9 @@ class SystemService:
         jobs = job_statuses(self.now, self.log_dir, self.store, self.discovered)
         diagnostics = SystemDiagnostics(self.store).get_report(self.now)
         database, backup = self._db_info(session), self._backup_info()
+        from .backup_archive import storage_summary
+        storage = storage_summary(self.store, self.now, database['size_bytes'])
+        backup['storage'] = storage
         alerts = []
         if expected is None:
             alerts.append(self._alert("calendar", "warning", "交易日历尚未确认", "数据的最新记录仍可查看，时效暂不判为正常", "点击“检查数据源”，获取覆盖完整的官方日历"))
@@ -103,6 +106,14 @@ class SystemService:
             alerts.append(self._alert("source", "error" if diagnostics["status"] == "error" else "warning", "数据源需要检查", detail or "部分接口未返回可核验的样本", "点击“检查数据源”；单接口可用不代表所有模块均已同步"))
         if database["status"] == "warning":
             alerts.append(self._alert("disk", "warning", "磁盘空间偏低", "磁盘余量低于 2 GB 或 5%", "检查日志和备份占用，保留可恢复的备份"))
+        if storage and storage['state'] != 'ok':
+            reasons = {
+                'blocked': ('error', '备份盘空间不足', '剩余容量无法同时容纳新备份、隔离恢复及 2 GiB 余量'),
+                'warning': ('warning', '备份盘空间偏低', '余量低于 15% 或接近下一次备份的空间要求'),
+                'unknown': ('warning', '备份占用暂未核实', '请检查备份目录、权限和校验记录'),
+            }
+            severity, title, message = reasons[storage['state']]
+            alerts.append(self._alert('backup-space', severity, title, message, '在配置与维护中查看本机备份占用'))
         if backup["status"] != "ok":
             alerts.append(self._alert("backup", "warning", "备份状态需要关注", backup["message"], "通过备份脚本生成并校验 SQLite 一致性备份"))
         config = self._configuration()

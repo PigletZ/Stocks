@@ -11,14 +11,13 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .backup_service import artifact_lock, backup_root, source_path
+from .backup_service import AUTO_PATTERN, RESERVE, artifact_lock, backup_root, required_space, source_path
 from .runtime_state import RuntimeStore, utc_now
 
 MANUAL = re.compile(r'stocks-(\d{8}-\d{6})-[a-f0-9]{6}\.sqlite3')
-ARCHIVE = re.compile(r'(' + MANUAL.pattern + r')\.([a-f0-9]{64})\.gz')
+ARCHIVE = re.compile(r'(?P<source>' + MANUAL.pattern + r')\.(?P<digest>[a-f0-9]{64})\.gz')
 KEEP_COUNT = 3
 KEEP_DAYS = 7
-RESERVE = 2 * 1024**3
 CHUNK = 1024**2
 
 
@@ -53,7 +52,7 @@ def candidates(root, store, now, live):
     for path in root.iterdir():
         archived = ARCHIVE.fullmatch(path.name)
         if archived:
-            protected.add(archived[1])
+            protected.add(archived['source'])
         match = MANUAL.fullmatch(path.name)
         if not match:
             continue
@@ -175,7 +174,7 @@ def extract(name, output, directory=None):
     with tempfile.TemporaryDirectory(prefix='.extract-', dir=target.parent) as temp:
         part = Path(temp) / 'copy.sqlite3'
         with part.open('xb') as dst:
-            size = _unpack(path, match[3], dst, shutil.disk_usage(target.parent).free - RESERVE)
+            size = _unpack(path, match['digest'], dst, shutil.disk_usage(target.parent).free - RESERVE)
             dst.flush()
             os.fsync(dst.fileno())
         os.chmod(part, 0o600)
@@ -185,3 +184,55 @@ def extract(name, output, directory=None):
         os.link(part, target)
         _sync_directory(target.parent)
     return size
+
+
+def storage_summary(store, now, source_bytes, directory=None, database_url=None):
+    """Read metadata only. Never compress files or checksum whole backups on a page view."""
+    root = backup_root(directory)
+    groups = {name: {'count': 0, 'size_bytes': 0}
+              for name in ('manual', 'automatic', 'compressed', 'other')}
+    saved = 0
+    try:
+        if not root.is_dir():
+            return None
+        auto = root / 'automatic'
+        if auto.is_symlink():
+            raise ValueError('自动备份目录异常')
+        for folder in (root, auto):
+            if not folder.is_dir():
+                continue
+            for path in folder.iterdir():
+                st = path.lstat()
+                if not stat.S_ISREG(st.st_mode):
+                    continue
+                key = 'other'
+                if folder == auto:
+                    if AUTO_PATTERN.fullmatch(path.name):
+                        key = 'automatic'
+                elif MANUAL.fullmatch(path.name):
+                    key = 'manual'
+                elif ARCHIVE.fullmatch(path.name):
+                    key = 'compressed'
+                    # gzip stores the original length modulo 2**32. This is a lower
+                    # bound for larger files, not a substitute for the restore check.
+                    if st.st_size >= 18:
+                        with path.open('rb') as handle:
+                            if handle.read(2) == b'\x1f\x8b':
+                                handle.seek(-4, 2)
+                                saved += max(0, int.from_bytes(handle.read(4), 'little') - st.st_size)
+                groups[key]['count'] += 1
+                groups[key]['size_bytes'] += st.st_size
+        usage = shutil.disk_usage(root)
+        needed = required_space(source_bytes) if source_bytes else None
+        low = needed is not None and usage.free < needed
+        pressure = usage.free < max(RESERVE, usage.total * .15, (needed or 0) + (source_bytes or 0))
+        pending = None
+        if source_bytes:
+            pending = len(candidates(root, store, now, source_path(database_url)))
+        return {'groups': groups, 'total_bytes': sum(g['size_bytes'] for g in groups.values()),
+                'saved_bytes': saved, 'eligible': pending, 'free_bytes': usage.free,
+                'required_bytes': needed, 'state': 'blocked' if low else 'warning' if pressure else 'ok',
+                'keep_count': KEEP_COUNT, 'keep_days': KEEP_DAYS,
+                'last_archive_at': (store.read('backup-archive') or {}).get('updated_at')}
+    except (OSError, RuntimeError, ValueError):
+        return {'state': 'unknown'}
