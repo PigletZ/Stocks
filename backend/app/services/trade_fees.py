@@ -66,6 +66,25 @@ def state(row, record):
     return 'pending' if row.note == PENDING_FEE else 'legacy'
 
 
+def allocated(row, offset, shares):
+    """Difference of cumulative cents. The final slice absorbs any rounding remainder."""
+    def through(n):
+        return (dec(row.fee) * n / row.quantity).quantize(CENT, rounding=ROUND_HALF_UP)
+    return through(offset + shares) - through(offset)
+
+
+def lot_cost(row, offset, shares):
+    return dec(row.price) * shares + allocated(row, offset, shares)
+
+
+def inventory(queue):
+    quantity = sum(n for _, n in queue)
+    basis = sum((lot_cost(b, b.quantity - n, n) for b, n in queue), Decimal(0))
+    return {'quantity': quantity, 'basis': basis,
+            'cost_price': float((basis / quantity).quantize(Decimal('0.001'), rounding=ROUND_HALF_UP))
+            if quantity else None}
+
+
 def match_fifo(trades, metadata):
     """Chronological FIFO. The least certain fee on either side governs the exit."""
     lots, invalid, sales = defaultdict(deque), set(), {}
@@ -77,13 +96,15 @@ def match_fifo(trades, metadata):
             continue
         needed, parts = row.quantity, []
         modes = {state(row, metadata.get(row.id))}
-        pnl = -dec(row.fee)
+        pnl = Decimal(0)
         while needed and queue:
             entry, remaining = queue[0]
             used = min(needed, remaining)
-            parts.append((entry, used))
+            cost = lot_cost(entry, entry.quantity - remaining, used)
+            net = dec(row.price) * used - allocated(row, row.quantity - needed, used) - cost
+            parts.append((entry, used, cost, net))
             modes.add(state(entry, metadata.get(entry.id)))
-            pnl += (dec(row.price) - (dec(entry.price) + dec(entry.fee) / entry.quantity)) * used
+            pnl += net
             needed -= used
             queue[0][1] -= used
             if remaining == used:

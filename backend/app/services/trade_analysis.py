@@ -64,7 +64,7 @@ def analyze(session, now=None, calendar=None):
     codes = {row.stock_code for row in recent} | {r.code for r in reviews}
     names = JournalService()._stock_names(session, codes)
     review_days = [utc(r.created_at).astimezone(SH).date() for r in reviews]
-    first = min(review_days + [local_day(row) for row in recent[:1]] + [local_day(buy) for parts in sales.values() for buy, _ in parts])
+    first = min(review_days + [local_day(row) for row in recent[:1]] + [local_day(buy) for parts in sales.values() for buy, *_ in parts])
     start = max(first - timedelta(days=30), date(1990, 1, 1))
     calendar = calendar or EtfService().cached_trade_dates
     sessions, missing = [], set()
@@ -94,7 +94,7 @@ def analyze(session, now=None, calendar=None):
                                                               quote.trade_date.between(start, end)))}
     factors = load_stock_factors(session, codes, start, local.date())
     signal_days = {offset(local_day(row), -1) for row in recent if row.direction == 'buy'} - {None}
-    describe = buy_evidence(session, trades, signal_days, metadata)
+    describe = buy_evidence(session, trades, signal_days, metadata, matched)
     short = archive(session, StrategyShortSnapshot, signal_days, codes)
     value = archive(session, StrategyValueSnapshot, signal_days, codes)
 
@@ -154,11 +154,9 @@ def analyze(session, now=None, calendar=None):
         elif row.id in sales:
             _, mode, pnl = matched[row.id]
             duration, retreats = 0, []
-            for buy, shares in sales[row.id]:
+            for buy, shares, cost, net in sales[row.id]:
                 days = (day - local_day(buy)).days
                 duration += days * shares
-                cost = shares * (dec(buy.price) + dec(buy.fee) / buy.quantity)
-                net = (dec(row.price) - dec(row.fee) / row.quantity) * shares - cost
                 sold[buy.id] += shares
                 proceeds[buy.id] += net
                 if mode != 'confirmed':

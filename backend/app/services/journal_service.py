@@ -4,7 +4,7 @@ import json
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from math import isfinite
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal
 from typing import Dict, List, Optional
 
 from sqlmodel import Session, select
@@ -55,13 +55,13 @@ class JournalService:
             if qty < 0:
                 raise Oversold(f"该操作会使历史持仓出现超卖，差 {-qty} 股，请先补齐真实买入记录")
 
-    def import_fills(self, session, items, allow_pending_fees=False, defer_oversells=False):
-        """One transaction. Opt-in clients can quarantine a whole stock on oversell."""
+    def plan_fills(self, session, items, allow_pending_fees, defer_oversells):
+        """A read-only plan for both the preview and the locked commit."""
         from .runtime_state import utc_now
         from . import trade_drafts as drafts
-        self._lock_history(session)
         codes = {item.stock_code for item in items}
-        if codes - set(self._stock_names(session, codes)):
+        names = self._stock_names(session, codes)
+        if codes - set(names):
             raise ValueError('有股票代码未匹配，请核对后再导入')
         existing = defaultdict(list)
         seen = set()
@@ -71,8 +71,9 @@ class JournalService:
             seen.add(drafts.signature(trade))
         waiting = drafts.signatures(session, codes)
         seen.update(waiting)
-        deferred = set(waiting.values())
-        skipped, meta = [], []
+        deferred = {code: '该股已有草稿，合并后请在待补箱核对' for code in waiting.values()}
+        skipped, meta = [], defaultdict(list)
+        records = fees.records(session)
         rates = fees.profile()
         now = self._utc(utc_now())
         for index, item in enumerate(items, 1):
@@ -93,30 +94,47 @@ class JournalService:
             mode = item.fee_mode or ('pending' if item.fee is None else 'confirmed')
             if (item.fee is None) != (mode == 'pending'):
                 raise ValueError('请核对费用和费用状态')
-            meta.append((trade, mode, fees.prepare(trade, mode, rates)))
-            existing[trade.stock_code].append(trade)
-        for code in {trade.stock_code for trade, _, _ in meta}:
+            meta[trade.stock_code].append((trade, mode, fees.prepare(trade, mode, rates)))
+
+        pending, held, groups = [], [], []
+        for code in sorted(meta):
+            history, additions = existing[code], meta[code]
             try:
-                self._validate_rows(existing[code])
+                self._validate_rows(history + [t for t, _, _ in additions])
             except Oversold as error:
                 if not defer_oversells:
                     raise ValueError(f'{code} {error}，本批未写入') from None
-                deferred.add(code)
+                deferred.setdefault(code, str(error))
             except ValueError as error:
                 raise ValueError(f'{code} {error}，本批未写入') from None
-        pending = []
-        for entry in meta:
-            if entry[0].stock_code in deferred:
+            change = drafts.impact(code, history, additions, records)
+            if code in deferred:
                 if not defer_oversells:
                     raise ValueError('此股有待补成交，请先核对待补箱')
-                session.add(drafts.pack(*entry))
+                held.extend(additions)
+                change['after'] = change['before']
             else:
-                pending.append(entry)
+                pending.extend(additions)
+            groups.append(dict(code=code, name=names[code], count=len(additions),
+                               reason=deferred.get(code), impact=change))
+        plan = dict(groups=groups, skipped=skipped, inserted=len(pending), deferred=len(held))
+        plan['revision'] = drafts.revision(plan, [i.model_dump(mode='json') for i in items],
+            drafts.ledger_key([t for rows in existing.values() for t in rows], records), waiting,
+            [parts for entries in meta.values() for _, _, parts in entries])
+        return plan, pending, held
+
+    def import_fills(self, session, items, allow_pending_fees, defer_oversells, expected):
+        from . import trade_drafts as drafts
+        self._lock_history(session)
+        plan, pending, held = self.plan_fills(session, items, allow_pending_fees, defer_oversells)
+        if plan['revision'] != expected:
+            raise ValueError('成交、费率或台账已变化，本次未写入，请重新预览')
+        session.add_all([drafts.pack(*entry) for entry in held])
         self._insert_fills(session, pending)
         session.commit()
-        result = {'inserted': len(pending), 'skipped': skipped}
+        result = {'inserted': len(pending), 'skipped': plan['skipped']}
         if defer_oversells:
-            result['deferred'] = len(meta) - len(pending)
+            result['deferred'] = len(held)
         return result
 
     def _insert_fills(self, session, pending):
@@ -124,6 +142,14 @@ class JournalService:
         session.flush()
         for trade, mode, parts in pending:
             self._save_fee(session, trade, mode, parts)
+        if pending:
+            self._check_weights(session)
+
+    @staticmethod
+    def _check_weights(session):
+        from .holding_risk import expire_weights
+        session.flush()
+        expire_weights(session)
 
     # ==================== 复盘笔记 ====================
 
@@ -241,6 +267,7 @@ class JournalService:
         session.add(trade)
         session.flush()
         self._save_fee(session, trade, mode, parts)
+        self._check_weights(session)
         session.commit()
         session.refresh(trade)
         names = self._stock_names(session, {stock_code})
@@ -271,6 +298,7 @@ class JournalService:
         for k in ("stock_code", "direction", "price", "quantity", "fee", "traded_at", "note"):
             setattr(trade, k, getattr(candidate, k))
         session.add(trade)
+        self._check_weights(session)
         session.commit()
         session.refresh(trade)
         names = self._stock_names(session, {trade.stock_code})
@@ -287,6 +315,7 @@ class JournalService:
             session.delete(record)
             session.flush()
         session.delete(trade)
+        self._check_weights(session)
         session.commit()
         return True
 
@@ -330,13 +359,9 @@ class JournalService:
                 confirmed[row.stock_code].append(dec(sales[row.id][2]))
         result = {}
         for code, q in lots.items():
-            qty = sum(n for _, n in q)
-            if qty > 0 and code not in invalid:
-                basis = sum((dec(b.price) + dec(b.fee) / b.quantity) * n for b, n in q)
+            if q and code not in invalid:
                 result[code] = {
-                    "quantity": qty,
-                    "basis": basis,
-                    "cost_price": float((basis / qty).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)),
+                    **fees.inventory(q),
                     "realized_pnl": money(sum(confirmed[code])) if confirmed[code] else None,
                 }
         return result

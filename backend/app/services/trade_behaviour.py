@@ -8,10 +8,10 @@ from ..models import (HoldingReconciliationSnapshot as Snapshot, HoldingSnapshot
                       HoldingSnapshotTime as Clock, MarketDailyStat)
 from .holding_reconciliation import snapshot_order
 from .holding_scope import SH, utc
-from .trade_fees import dec, money, state
+from .trade_fees import dec, money, state, lot_cost
 
 
-def before_buys(trades, meta):
+def before_buys(trades, meta, matched):
     """FIFO inventory before each trade. Never use a later buy or snapshot."""
     lots = defaultdict(deque)
     invalid = set()
@@ -24,30 +24,29 @@ def before_buys(trades, meta):
         fee_known = state(t, meta.get(t.id)) not in ('pending', 'estimated')
         if t.direction == 'buy':
             qty = sum(lot[0] for lot in queue)
-            basis = sum(n * cost for n, cost, _ in queue)
+            basis = sum(lot_cost(b, b.quantity - n, n) for n, b, _ in queue)
             result[t.id] = (qty if code not in invalid else None,
                             basis / qty if qty and code not in invalid and all(l[2] for l in queue) else None,
                             last_sale[1] if last_sale and last_sale[0] == day else False)
-            queue.append([t.quantity, dec(t.price) + dec(t.fee) / t.quantity, fee_known])
+            queue.append([t.quantity, t, fee_known])
             continue
-        remaining, pnl = t.quantity, -dec(t.fee)
+        remaining = t.quantity
         while remaining and queue:
             lot = queue[0]
             n = min(lot[0], remaining)
-            pnl += n * (dec(t.price) - lot[1])
-            fee_known = fee_known and lot[2]
             remaining -= n
             lot[0] -= n
             if not lot[0]:
                 queue.popleft()
         if remaining:
             invalid.add(code)
-        last_sale = day, money(pnl) < 0 if fee_known and code not in invalid else None
+        sale = matched.get(t.id)
+        last_sale = day, sale[2] < 0 if sale and sale[1] == 'confirmed' else None
     return result
 
 
-def buy_evidence(session, trades, days, metadata):
-    previous = before_buys(trades, metadata)
+def buy_evidence(session, trades, days, metadata, matched):
+    previous = before_buys(trades, metadata, matched)
     markets = {r.stat_date: r for r in session.exec(select(MarketDailyStat).where(MarketDailyStat.stat_date.in_(days)))}
     assets = defaultdict(list)
     for snap, total in session.exec(select(Snapshot, Account.total_assets).join(

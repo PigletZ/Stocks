@@ -110,13 +110,14 @@ import HoldingSnapshotReport from './HoldingSnapshotReport.vue'
 
 const props = defineProps<{ journalVersion: number }>()
 const panel = ref<HTMLDetailsElement>()
-const emit = defineEmits<{ correct: [code: string, day: string, difference: number | null] }>()
+const emit = defineEmits<{ correct: [code: string, day: string, difference: number | null]; saved:[] }>()
 function correct(code: string, day: string, difference: number | null) {
   if (panel.value) panel.value.open = false
   emit('correct', code, day, difference)
 }
-defineExpose({ show: () => {
+defineExpose({ show: (id?:number) => {
   if (panel.value) {
+    if (id && !saving.value) { activated=true; refreshHistory(id) }
     panel.value.open = true
     panel.value.scrollIntoView({block: 'start'})
   }
@@ -394,8 +395,9 @@ async function save() {
     summaries.value = [{ id: snapshot.id, date: snapshot.date, saved_at: snapshot.saved_at, count: snapshot.count,
       account: snapshot.account, complete: snapshot.complete, captured_time: snapshot.captured_time },
       ...summaries.value.filter(row => row.id !== snapshot.id)].sort((a, b) => b.date.localeCompare(a.date) ||
-        (b.captured_time || '').localeCompare(a.captured_time || '') || b.id - a.id)
+        through(b).localeCompare(through(a)) || b.id - a.id)
     notice.value = '持仓快照已保存。'
+    emit('saved')
   } catch (failure) {
     if (disposed) return
     const detail = (failure as { response?: { data?: { detail?: unknown } } }).response?.data?.detail
@@ -403,6 +405,10 @@ async function save() {
   } finally { saving.value = false }
 }
 
+function through(row:HoldingSnapshotSummary) {
+  const clock=row.captured_time || ''
+  return clock.length===5?clock+':59':clock
+}
 onUnmounted(() => {
   disposed = true
   imageVersion++

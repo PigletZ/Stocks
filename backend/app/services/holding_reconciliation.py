@@ -4,7 +4,7 @@ import json
 from datetime import datetime, time, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 
-from sqlalchemy import func
+from sqlalchemy import case, func
 from sqlalchemy.dialects.sqlite import insert
 from sqlmodel import select
 
@@ -65,16 +65,21 @@ def observed(day, clock):
     return datetime.combine(day, time.fromisoformat(clock), tzinfo=SH)
 
 
-def snapshot_cutoff(day, clock):
-    cutoff = cutoff_for(day)
+def snapshot_end(day, clock):
+    """Exclusive UTC boundary for the last unit visible in a screenshot."""
     if not clock:
-        return cutoff
+        return utc(datetime.combine(day + timedelta(days=1), time.min, tzinfo=SH)).replace(tzinfo=None)
     step = timedelta(minutes=1) if len(clock) == 5 else timedelta(seconds=1)
-    return min(cutoff, utc(observed(day, clock) + step).replace(tzinfo=None))
+    return utc(observed(day, clock) + step).replace(tzinfo=None)
+
+
+def snapshot_cutoff(day, clock):
+    return min(cutoff_for(day), snapshot_end(day, clock))
 
 
 def snapshot_order():
-    return Snapshot.snapshot_date.desc(), Clock.clock.desc(), Snapshot.id.desc()
+    through = case((func.length(Clock.clock) == 5, Clock.clock + ':59'), else_=Clock.clock)
+    return Snapshot.snapshot_date.desc(), through.desc(), Snapshot.id.desc()
 
 
 def snapshot_summaries(session):

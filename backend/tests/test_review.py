@@ -14,7 +14,7 @@ with patch.dict(os.environ, {'AUTH_USERNAME':'test-user', 'AUTH_PASSWORD':'test-
     from app.services.review_service import ReviewService
     from app.services.journal_service import JournalService
     from app.routers.journal import HoldingSnapshotIn, create_holding_snapshot, holding_snapshots
-    from app.routers.journal import FillBatch, import_fills
+    from app.routers.journal import FillBatch, FillCommit, preview_fills, import_fills
     from app.models import StockAdjustmentFactor
     from app.services.trade_analysis import analyze
     from app.routers.review import create_observation, get_strategy_draft, verify_observation, ObservationIn, VerificationIn
@@ -144,18 +144,21 @@ class ReviewTests(unittest.TestCase):
                    traded_at='2026-01-05T10:00:32+08:00', fee=None)
         sell = dict(buy, direction='sell', traded_at='2026-01-06T09:48:18+08:00', quantity=300, amount=3300)
         with self.assertRaisesRegex(HTTPException, '100 股'):
-            import_fills(FillBatch(items=[sell, buy], allow_pending_fees=True), self.session)
+            preview_fills(FillBatch(items=[sell, buy], allow_pending_fees=True), self.session)
         with self.assertRaisesRegex(HTTPException, '费用'):
-            import_fills(FillBatch(items=[buy]), self.session)
+            preview_fills(FillBatch(items=[buy]), self.session)
         for changes in ({'amount': 100}, {'stock_code':'600999'}, {'traded_at':'2099-01-01T00:00:00Z'},
                         {'traded_at': '2026-01-01T00:00:00'}):
             with self.assertRaises(HTTPException):
-                import_fills(FillBatch(items=[dict(buy,**changes)],allow_pending_fees=True),self.session)
+                preview_fills(FillBatch(items=[dict(buy,**changes)],allow_pending_fees=True),self.session)
         self.assertEqual(self.session.exec(select(TradeJournal)).all(), [])
         sell.update(quantity=100,amount=1100,fee=1)
         body = FillBatch(items=[sell, buy, buy], allow_pending_fees=True)
-        self.assertEqual(import_fills(body, self.session), {'inserted':2,'skipped':[3]})
-        self.assertEqual(import_fills(body, self.session), {'inserted':0,'skipped':[1,2,3]})
+        def submit():
+            plan = preview_fills(body, self.session)
+            return import_fills(FillCommit(**body.model_dump(), revision=plan['revision']), self.session)
+        self.assertEqual(submit(), {'inserted':2,'skipped':[3]})
+        self.assertEqual(submit(), {'inserted':0,'skipped':[1,2,3]})
         service = JournalService()
         self.assertEqual(service.get_stats(self.session)['pending_fees'], 1)
         purchase = self.session.exec(select(TradeJournal).order_by(TradeJournal.id)).first()

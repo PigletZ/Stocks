@@ -1545,18 +1545,38 @@ export async function editJournalTrade(id: number, trade: JournalTradeInput): Pr
 }
 
 export type ImportedFill = Omit<JournalTradeInput,'fee'|'note'> & { amount: number; fee: number | null }
-export async function importJournalFills(items: ImportedFill[], allow_pending_fees: boolean): Promise<{ inserted: number; skipped: number[]; deferred:number }> {
-  return (await api.post('/journal/trade-import', { items, allow_pending_fees, defer_oversells:true })).data
+export type LedgerIssue = {code?:string; name?:string; trade_id?:number; snapshot_id?:number;
+  action:'edit'|'ledger'|'snapshot'|'drafts'|'sync'; text:string}
+export interface JournalChecks {
+  issues:Record<'fills'|'fees'|'snapshot'|'quotes',LedgerIssue[]>
+  trades:number; held:number; date:string; expected_close:string|null; snapshot_date:string|null
+}
+export async function fetchJournalChecks(signal:AbortSignal):Promise<JournalChecks> {
+  return (await api.get('/journal/checks',{signal})).data
+}
+type Inventory = {quantity:number; cost_price:number|null; provisional:boolean}
+export interface FillImpact {
+  before:Inventory|null; after:Inventory|null; fee:number; pending:number; estimated:number
+}
+export interface FillPlan {
+  revision:string; inserted:number; deferred:number; skipped:number[]
+  groups:{code:string; name:string; count:number; reason:string|null; impact:FillImpact}[]
+}
+export async function previewJournalFills(items: ImportedFill[], allow_pending_fees: boolean): Promise<FillPlan> {
+  return (await api.post('/journal/trade-import/preview',{items,allow_pending_fees,defer_oversells:true})).data
+}
+export async function importJournalFills(items: ImportedFill[], allow_pending_fees: boolean, revision:string): Promise<{ inserted: number; skipped: number[]; deferred:number }> {
+  return (await api.post('/journal/trade-import', { items, allow_pending_fees, defer_oversells:true, revision })).data
 }
 export interface DraftGroup {
-  code:string; name:string|null; problem:string; count:number
+  code:string; name:string|null; problem:string; count:number; revision:string; impact?:FillImpact
   items: (Pick<JournalTrade,'price'|'quantity'|'direction'|'traded_at'|'fee'|'fee_mode'> & {id:string; duplicate:boolean})[]
 }
 export async function fetchTradeDrafts(signal: AbortSignal):Promise<DraftGroup[]> {
   return (await api.get('/journal/trade-drafts',{signal})).data
 }
 export async function confirmTradeDrafts(group:DraftGroup):Promise<{inserted:number; duplicates:number}> {
-  return (await api.post('/journal/trade-drafts/confirm',{code:group.code,ids:group.items.map(i=>i.id)})).data
+  return (await api.post('/journal/trade-drafts/confirm',{code:group.code,ids:group.items.map(i=>i.id),revision:group.revision})).data
 }
 export async function deleteTradeDraft(id:string) {
   await api.delete('/journal/trade-drafts/'+id)

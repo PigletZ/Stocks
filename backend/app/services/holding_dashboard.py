@@ -89,7 +89,7 @@ def dashboard(session, now=None, etf=None, policy=None):
     booked = positions(session, day, now)
     policy = policy or capability(session, now=now)
     period = policy.get('period_minutes')
-    latest, weights = rules.account_snapshot(session, day)
+    latest, weights = rules.account_snapshot(session, day, now)
     account = session.get(HoldingSnapshotContext, latest.id) if latest else None
     broker_rows = {r['code']: r for r in json.loads(latest.rows_json)} if latest else {}
     result = {'date': str(day), 'enabled': config.enabled, 'include_holdings': config.include_holdings,
@@ -108,7 +108,7 @@ def dashboard(session, now=None, etf=None, policy=None):
     days = calendar[0] if calendar else []
     cutoff = now.replace(tzinfo=None)
     closed = [d for d in days if rules.time_utc(d, time(15)) <= cutoff][-22:]
-    result['remind_snapshot'] = day in days and (not base or base.snapshot_date != day)
+    result['remind_snapshot'] = day in days and (not latest or not base or base.id != latest.id)
     selected = set(scope['codes'][:config.max_stocks]) & set(held) if config.enabled else set()
     series = rules.samples(session, selected, day, now, period) if period in (1, 30) else {}
     due = []

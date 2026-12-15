@@ -103,9 +103,10 @@
 
     <!-- 交易台账 -->
     <div v-show="tab === 'trades'">
-      <HoldingScreenshotPanel ref="snapshots" :journal-version="journalVersion" @correct="correctTrade" />
+      <JournalChecks v-if="tab==='trades'" :journal-version="journalVersion" @resolve="resolveIssue" />
+      <HoldingScreenshotPanel ref="snapshots" :journal-version="journalVersion" @correct="correctTrade" @saved="journalVersion++" />
       <TradeScreenshotPanel :rates="rates" @imported="afterImport" />
-      <TradeDraftBox v-if="tab==='trades'" :journal-version="journalVersion" @imported="afterImport" />
+      <div ref="draftBox"><TradeDraftBox v-if="tab==='trades'" :journal-version="journalVersion" @imported="afterImport" /></div>
       <div ref="editor" class="panel">
         <div v-if="correction" class="check">
           {{ correction }}
@@ -223,6 +224,8 @@ import HoldingRiskPanel from '../components/HoldingRiskPanel.vue'
 import HoldingScreenshotPanel from '../components/HoldingScreenshotPanel.vue'
 import TradeScreenshotPanel from '../components/TradeScreenshotPanel.vue'
 import TradeDraftBox from '../components/TradeDraftBox.vue'
+import JournalChecks from '../components/JournalChecks.vue'
+import type { LedgerIssue } from '../api/client'
 import TradeAnalysisPanel from '../components/TradeAnalysisPanel.vue'
 import { useRoute, useRouter, onBeforeRouteLeave } from 'vue-router'
 import {
@@ -380,6 +383,7 @@ const trades = ref<JournalTrade[]>([])
 const journalVersion = ref(0)
 const snapshots = ref<InstanceType<typeof HoldingScreenshotPanel>>()
 const editor = ref<HTMLElement>()
+const draftBox = ref<HTMLElement>()
 const editingId = ref<number | null>(null)
 const correction = ref('')
 const filterCode = ref('')
@@ -437,6 +441,21 @@ function edit(trade: JournalTrade) {
   Object.assign(form, {code: trade.code, direction: trade.direction, price: trade.price, quantity: trade.quantity,
     fee: trade.fee, traded_at: beijingInput(new Date(trade.traded_at)), note: trade.note ?? ''})
   editor.value?.scrollIntoView({block:'center'})
+}
+async function resolveIssue(issue: LedgerIssue) {
+  if (issue.action==='snapshot') { snapshots.value?.show(issue.snapshot_id); return }
+  if (issue.action==='drafts') { draftBox.value?.scrollIntoView({block:'start'}); return }
+  if (!issue.code || adding.value) return
+  if (editingId.value && !confirm('放弃当前未保存的修改并切换交易？')) return
+  if (issue.action==='ledger') { correctTrade(issue.code,'历史成交',null); return }
+  filterCode.value=issue.code
+  await loadTrades()
+  if (filterCode.value!==issue.code || adding.value) return
+  if (issue.action==='edit') {
+    const trade=trades.value.find(t=>t.id===issue.trade_id)
+    if (trade) { correction.value=''; edit(trade) }
+    else dataError.value='记录已变化，请重新检查台账。'
+  }
 }
 function correctTrade(code: string, day: string, diff: number | null) {
   if (adding.value) return

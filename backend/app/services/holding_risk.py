@@ -8,7 +8,8 @@ from sqlmodel import select
 
 from ..models import (Bar, HoldingReconciliationSnapshot, HoldingSnapshotContext, HoldingSnapshotTime, IndexDaily,
                       ShortTermMinute, ShortTermPeriod, Stock, StockDailyQuote, TradeJournal)
-from .holding_reconciliation import observed, row_value, scenarios, snapshot_order
+from .holding_reconciliation import observed, row_value, scenarios, snapshot_order, snapshot_end
+from .runtime_state import utc_now
 from .trade_fees import dec, money
 from .holding_scope import SH, utc
 from .price_basis import positive_decimal
@@ -172,11 +173,22 @@ def complete_snapshot(session, day):
         HoldingSnapshotContext.complete.is_(True), HoldingSnapshotContext.total_assets > 0).limit(1)).first()
 
 
-def account_snapshot(session, day):
+def trades_after(session, base, now):
+    clock = session.get(HoldingSnapshotTime, base.id)
+    start = snapshot_end(base.snapshot_date, clock.clock if clock else None)
+    # A date-only snapshot cannot describe a subsequent trade made after it was saved.
+    if not clock:
+        start = min(start, utc(base.created_at).replace(tzinfo=None))
+    return session.exec(select(TradeJournal.id).where(TradeJournal.traded_at >= start,
+        TradeJournal.traded_at <= utc(now).replace(tzinfo=None)).limit(1)).first() is not None
+
+
+def account_snapshot(session, day, now=None):
     latest = complete_snapshot(session, day)
     if not latest or latest.snapshot_date != day:
         latest = session.exec(snapshot_query().where(HoldingReconciliationSnapshot.snapshot_date == day).limit(1)).first()
-    if not latest:
+    until = min(utc(now or utc_now()), utc(snapshot_end(day, None)) - timedelta(microseconds=1))
+    if not latest or trades_after(session, latest, until):
         return None, {}
     context = session.get(HoldingSnapshotContext, latest.id)
     total = positive_decimal(context.total_assets) if context and context.complete else None
@@ -198,12 +210,10 @@ def projected_weights(session, base, booked, series, now, due, prior):
     clock = session.get(HoldingSnapshotTime, base.id)
     if not clock and base.snapshot_date == day:
         return {}, '今日快照缺少截图时间，仅显示截图仓位'
-    start = (utc(observed(base.snapshot_date, clock.clock)).replace(tzinfo=None) if clock
-             else time_utc(base.snapshot_date + timedelta(days=1), time.min))
+    start = snapshot_end(base.snapshot_date, clock.clock if clock else None)
     if booked['invalid_codes'] or any(h['source'] != 'journal' for h in held.values()):
         return {}, '存在手工持仓或台账异常'
-    if session.exec(select(TradeJournal.id).where(TradeJournal.traded_at >= start,
-            TradeJournal.traded_at <= now.replace(tzinfo=None)).limit(1)).first():
+    if trades_after(session, base, now):
         return {}, '快照后有成交，请重新核对账户'
     rows = {r['code']: r for r in json.loads(base.rows_json) if r['quantity']}
     if not rows or {k: v['quantity'] for k,v in rows.items()} != {k: v['quantity'] for k,v in held.items()}:
@@ -213,15 +223,16 @@ def projected_weights(session, base, booked, series, now, due, prior):
     for other in session.exec(select(snap).where(snap.snapshot_date.between(base.snapshot_date, day), snap.id != base.id)):
         other_clock = session.get(HoldingSnapshotTime, other.id)
         if other.snapshot_date == base.snapshot_date:
-            if clock and other_clock and other_clock.clock < clock.clock:
-                continue
-            if (not clock or not other_clock or other_clock.clock == clock.clock) and other.id < base.id:
+            if clock and other_clock:
+                if (snapshot_end(other.snapshot_date, other_clock.clock), other.id) < (start, base.id):
+                    continue
+            elif other.id < base.id:
                 continue
         return {}, '另有待核对快照，请重新确认完整账户'
     if not all(series.get(code) for code in rows):
         return {}, '等待全部持仓取得同一时点的行情'
     stamps = {series[code][-1].bar_time for code in rows}
-    if len(stamps) != 1 or min(stamps) <= start or (due and min(stamps) < due[-1]):
+    if len(stamps) != 1 or min(stamps) < start or (due and min(stamps) < due[-1]):
         return {}, '等待快照后同一时点的最新采样'
     account = session.get(HoldingSnapshotContext, base.id)
     values = [row_value(r) for r in rows.values()]
@@ -237,7 +248,8 @@ def projected_weights(session, base, booked, series, now, due, prior):
 def concentration(session, scope, day, *, account=None):
     if not scope['holdings']:
         return []
-    latest, weights = account or account_snapshot(session, day)
+    stamp = scope.get('captured_at')
+    latest, weights = account or account_snapshot(session, day, datetime.fromisoformat(stamp) if stamp else None)
     if not latest or not weights:
         return []
     output = []
@@ -254,6 +266,29 @@ def concentration(session, scope, day, *, account=None):
         item['snapshot'].update(source='已核对的持仓快照', snapshot_id=latest.id)
         output.append(item)
     return output
+
+
+def expire_weights(session):
+    """Keep the original evidence but withdraw today's obsolete alert after a ledger edit."""
+    from .short_term import current_events, persist
+    from .holding_scope import positions
+    now = utc_now()
+    day = now.astimezone(SH).date()
+    active = [r for r in current_events(session, day, 'close') if r.kind == 'risk_weight' and r.active]
+    if not active:
+        return
+    _, weights = account_snapshot(session, day, now)
+    held = positions(session, day, now)['positions']
+    updates = []
+    for row in active:
+        if row.subject in weights and weights[row.subject][0] == held.get(row.subject, {}).get('quantity'):
+            continue
+        evidence = json.loads(row.snapshot_json)
+        evidence.update(rule='台账已变化，旧仓位提醒已撤回。请重新核对完整快照。', observed_at=now.isoformat())
+        updates.append(dict(key=row.event_key, day=day, mode=row.mode, category=row.category,
+            subject=row.subject, kind=row.kind, title=row.title, level=row.level, active=False, snapshot=evidence))
+    if updates:
+        persist(session, updates, now, notify=False, commit=False)
 
 
 def refresh_weight(session, day, now):

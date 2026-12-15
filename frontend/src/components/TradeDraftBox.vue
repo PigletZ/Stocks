@@ -10,6 +10,7 @@
     <article v-for="group in groups" :key="group.code">
       <b>{{ group.name || group.code }} · {{ group.code }}</b>
       <p :class="group.problem ? 'warn' : 'ready'">{{ group.problem || (group.count ? '股数已匹配，核对明细后可入账' : '已全部匹配台账，可以清理草稿') }}</p>
+      <TradeImpact v-if="group.count && group.impact" :impact="group.impact" />
       <div class="fill" v-for="row in group.items" :key="row.id">
         <div>
           <small>{{ time(row.traded_at) }} · 北京时间</small>
@@ -29,6 +30,7 @@ import { onUnmounted, ref, watch } from 'vue'
 import { fetchTradeDrafts, confirmTradeDrafts, deleteTradeDraft, type DraftGroup } from '../api/client'
 import { createLatestLoader } from '../utils/latestLoader'
 import { feeLabels } from '../utils/tradeFees'
+import TradeImpact from './TradeImpact.vue'
 
 const props = defineProps<{journalVersion:number}>()
 const emit = defineEmits<{imported:[]}>()
@@ -54,6 +56,7 @@ async function apply(group:DraftGroup) {
     emit('imported')
   } catch(e:any) {
     const reason=e.response?.data?.detail
+    if (e.response?.status===400) await refresh()
     error.value=typeof reason==='string' ? reason : '入账结果未确认，请刷新核对台账和待补箱。'
   } finally { busy.value=false }
 }
@@ -61,7 +64,7 @@ async function discard(id:string) {
   if (busy.value || !confirm('仅移除这一笔待补草稿？已入账的成交不受影响。')) return
   busy.value=true
   message.value=error.value=''
-  try { await deleteTradeDraft(id); await refresh() }
+  try { await deleteTradeDraft(id); await refresh(); emit('imported') }
   catch { error.value='移除结果未确认，请重新核对。' }
   finally { busy.value=false }
 }

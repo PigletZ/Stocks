@@ -60,9 +60,14 @@ class FillBatch(BaseModel):
     defer_oversells: StrictBool = False
 
 
+class FillCommit(FillBatch):
+    revision: str = Field(pattern=r'^[a-f0-9]{64}$')
+
+
 class ConfirmDrafts(BaseModel):
     code: str = Field(pattern=r'^[0-9]{6}$')
     ids: list[str] = Field(min_length=1)
+    revision: str = Field(pattern=r'^[a-f0-9]{64}$')
 
 
 class TradeUpdate(BaseModel):
@@ -186,10 +191,19 @@ def create_trade(body: TradeIn, session: Session = Depends(get_session)):
         raise HTTPException(status_code=400, detail=str(e))
 
 
-@router.post('/trade-import')
-def import_fills(body: FillBatch, session: Session = Depends(get_session)):
+@router.post('/trade-import/preview')
+def preview_fills(body: FillBatch, session: Session = Depends(get_session)):
     try:
-        return JournalService().import_fills(session, body.items, body.allow_pending_fees, body.defer_oversells)
+        return JournalService().plan_fills(session, body.items, body.allow_pending_fees, body.defer_oversells)[0]
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from None
+
+
+@router.post('/trade-import')
+def import_fills(body: FillCommit, session: Session = Depends(get_session)):
+    try:
+        return JournalService().import_fills(session, body.items, body.allow_pending_fees, body.defer_oversells,
+                                             body.revision)
     except ValueError as error:
         session.rollback()
         raise HTTPException(400, str(error)) from None
@@ -203,7 +217,7 @@ def list_drafts(session: Session = Depends(get_session)):
 @router.post('/trade-drafts/confirm')
 def confirm_drafts(body: ConfirmDrafts, session: Session = Depends(get_session)):
     try:
-        return trade_drafts.confirm(session, body.code, body.ids)
+        return trade_drafts.confirm(session, body.code, body.ids, body.revision)
     except ValueError as error:
         session.rollback()
         raise HTTPException(400, str(error)) from None
@@ -212,6 +226,12 @@ def confirm_drafts(body: ConfirmDrafts, session: Session = Depends(get_session))
 @router.delete('/trade-drafts/{signature}')
 def discard_draft(signature: str, session: Session = Depends(get_session)):
     return trade_drafts.discard(session, signature)
+
+
+@router.get('/checks')
+def journal_checks(session: Session = Depends(get_session)):
+    from ..services.journal_checks import check
+    return check(session)
 
 
 @router.get('/trade-analysis')
