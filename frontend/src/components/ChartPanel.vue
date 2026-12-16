@@ -1,60 +1,41 @@
 <template>
-  <div ref="chartContainer" class="chart-panel">
-    <div
-      v-if="tooltipVisible"
-      ref="tooltipEl"
-      class="custom-tooltip"
-      :style="tooltipStyle"
-    >
-      <div class="tooltip-date">{{ tooltipData?.time }}</div>
-      <div class="tooltip-row">
-        <span>开</span><span>{{ formatPrice(tooltipData?.open) }}</span>
+  <div class="chart-panel" :class="{ small: !detailed }">
+    <div v-if="selected" class="readout">
+      <div class="values">
+        <time :datetime="selected.time" :class="{ inspecting: pointed }">{{ selected.time }}</time>
+        <div class="ohlc">
+          <span v-for="field in fields" :key="field.id">{{ field.label }}
+            <b :class="tone(selected.bar[field.id])">{{ priceText(selected.bar[field.id]) }}</b>
+          </span>
+        </div>
+        <b class="change" :class="change==null?'':change>0?'rise':change<0?'fall':''"
+          :title="extra?.change_pct==null?'相对上一根日线收盘价，未复权':'当日涨跌幅'">{{ changeText(change) }}</b>
+        <span v-if="extra?.amount!=null">额 <b>{{compactNumber(extra.amount)}}</b></span>
+        <span v-if="extra?.turnover_rate!=null">换手 <b>{{priceText(extra.turnover_rate)}}%</b></span>
       </div>
-      <div class="tooltip-row">
-        <span>高</span><span>{{ formatPrice(tooltipData?.high) }}</span>
+      <div class="lines" aria-label="叠加指标">
+        <component v-for="line in overlays" :key="line.id" :is="detailed?'button':'span'"
+          :type="detailed?'button':undefined" :aria-pressed="detailed?enabled[line.id]:undefined"
+          :class="{muted:!enabled[line.id]}" :style="{'--ink':line.color}"
+          :title="detailed?(enabled[line.id]?'隐藏':'显示')+line.label:undefined"
+          @click="detailed && toggle(line.id)">
+          <i aria-hidden="true"></i>{{ line.label }}
+          <b v-if="line.id!=='open'">{{priceText(selected.lines[line.id])}}</b>
+        </component>
       </div>
-      <div class="tooltip-row">
-        <span>低</span><span>{{ formatPrice(tooltipData?.low) }}</span>
-      </div>
-      <div class="tooltip-row">
-        <span>收</span><span :class="tooltipChangeClass">{{ formatPrice(tooltipData?.close) }}</span>
-      </div>
-      <div class="tooltip-row">
-        <span>涨跌</span><span :class="tooltipChangeClass">{{ formatPct(tooltipData?.changePct) }}</span>
-      </div>
-      <div class="tooltip-row">
-        <span>成交量</span><span>{{ formatVolume(tooltipData?.volume) }}</span>
-      </div>
-      <div v-if="tooltipData?.amount != null" class="tooltip-row">
-        <span>成交额</span><span>{{ formatAmount(tooltipData?.amount) }}</span>
-      </div>
-      <div v-if="tooltipData?.turnoverRate != null" class="tooltip-row">
-        <span>换手率</span><span>{{ tooltipData?.turnoverRate.toFixed(2) }}%</span>
-      </div>
-      <div class="tooltip-divider"></div>
-      <div class="tooltip-row">
-        <span class="open-line">开盘价线</span><span class="open-line">{{ formatPrice(tooltipData?.openLine) }}</span>
-      </div>
-      <div class="tooltip-row">
-        <span class="ma5">MA5</span><span class="ma5">{{ formatPrice(tooltipData?.ma5) }}</span>
-      </div>
-      <div class="tooltip-row">
-        <span class="ma10">MA10</span><span class="ma10">{{ formatPrice(tooltipData?.ma10) }}</span>
-      </div>
-      <div class="tooltip-row">
-        <span class="ma20">MA20</span><span class="ma20">{{ formatPrice(tooltipData?.ma20) }}</span>
-      </div>
+    </div>
+    <div ref="container" class="plot" aria-label="日 K 线与成交量">
+      <div v-if="selected" class="volume" :style="axisSize"><span>成交量</span> {{compactNumber(selected.bar.volume)}}</div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, nextTick, onMounted, onUnmounted, watch, computed } from 'vue'
-import type { CSSProperties } from 'vue'
-import { createChart, CrosshairMode } from 'lightweight-charts'
-import type { ISeriesApi, IChartApi, CandlestickData, HistogramData, LineData, MouseEventParams } from 'lightweight-charts'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { createChart, CrosshairMode, LineStyle } from 'lightweight-charts'
+import type { ISeriesApi, IChartApi, MouseEventParams, SeriesMarker } from 'lightweight-charts'
 import type { Bar } from '../api/client'
-import type { SeriesMarker } from 'lightweight-charts'
+import { candleRows, changeText, closeChange, compactNumber, overlays, priceText, visibleRows, type OverlayId } from '../utils/candleSeries'
 
 export interface ChartTooltipExtra {
   amount?: number
@@ -69,389 +50,187 @@ const props = defineProps<{
   displayStartIndex?: number
   displayEndIndex?: number
   markers?: SeriesMarker<string>[]
+  detailed?: boolean
 }>()
+const fields = [
+  {id:'open',label:'开'}, {id:'high',label:'高'}, {id:'low',label:'低'}, {id:'close',label:'收'}
+] as const
+const container = ref<HTMLDivElement>()
+const axisSize = ref<Record<string,string>>({})
+const enabled = reactive<Record<OverlayId,boolean>>({ma5:true, ma10:true, ma20:true, open:!props.detailed})
+const rows = computed(()=>candleRows(props.bars))
+const visible = computed(()=>visibleRows(rows.value,props.currentIndex,props.displayStartIndex,props.displayEndIndex))
+const byDate = computed(()=>new Map(visible.value.map(r=>[r.time,r])))
+const pointed = ref('')
+const selected = computed(()=>byDate.value.get(pointed.value) ?? visible.value[visible.value.length-1])
+const extra = computed(()=>selected.value && props.extraData?.[selected.value.time])
+const change = computed(()=>selected.value && closeChange(selected.value.bar, selected.value.previous, extra.value?.change_pct))
+const series = new Map<OverlayId, ISeriesApi<'Line'>>()
+let chart:IChartApi | undefined
+let candles:ISeriesApi<'Candlestick'> | undefined
+let volume:ISeriesApi<'Histogram'> | undefined
+let resize:ResizeObserver | undefined
 
-const chartContainer = ref<HTMLDivElement | null>(null)
-let chart: IChartApi | null = null
-let candleSeries: ISeriesApi<'Candlestick'> | null = null
-let volumeSeries: ISeriesApi<'Histogram'> | null = null
-let ma5Series: ISeriesApi<'Line'> | null = null
-let ma10Series: ISeriesApi<'Line'> | null = null
-let ma20Series: ISeriesApi<'Line'> | null = null
-let openLineSeries: ISeriesApi<'Line'> | null = null
+function tone(price:number) {
+  const base = selected.value?.previous?.close
+  return base == null || base===price ? '' : price>base?'rise':'fall'
+}
+function toggle(id:OverlayId) {
+  enabled[id]=!enabled[id]
+  series.get(id)?.applyOptions({visible:enabled[id]})
+}
+function inspect(event:MouseEventParams) {
+  // Logical indices are local to this displayed slice. All series share candle dates.
+  const i=event.logical
+  pointed.value=event.point && i!=null ? visible.value[Number(i)]?.time ?? '' : ''
+}
+function clearPointer(){ pointed.value='' }
+function updateMarkers(){
+  candles?.setMarkers((props.markers||[]).filter(m=>byDate.value.has(m.time)))
+}
+function measureAxes(){
+  if(!chart)return
+  axisSize.value={'--axis':chart.priceScale('right').width()+'px','--dates':chart.timeScale().height()+'px'}
+}
+function resetView(){
+  if(!chart || !visible.value.length)return
+  const count=visible.value.length
+  // Leave space for the first date and the last wick, even with a dense series.
+  const margin=Math.max(1, count*16/Math.max(180,chart.timeScale().width()))
+  chart.timeScale().setVisibleLogicalRange({from:Math.min(-margin,count-12),to:count+margin-.5})
+  candles?.priceScale().applyOptions({autoScale:true})
+}
+defineExpose({resetView})
 
-const tooltipEl = ref<HTMLElement>()
-const tooltipVisible = ref(false)
-function hideTooltip() { tooltipVisible.value = false }
-const tooltipStyle = ref<CSSProperties>({ left: '0px', top: '0px' })
-const tooltipData = ref<{
-  time?: string
-  open?: number
-  high?: number
-  low?: number
-  close?: number
-  changePct?: number
-  volume?: number
-  amount?: number
-  turnoverRate?: number
-  ma5?: number
-  ma10?: number
-  ma20?: number
-  openLine?: number
-} | null>(null)
+function draw() {
+  if(!chart || !candles || !volume)return
+  clearPointer()
+  const slice=visible.value
+  candles.setMarkers([])
+  candles.setData(slice.map(({time,bar})=>({time,open:bar.open,high:bar.high,low:bar.low,close:bar.close})))
+  volume.setData(slice.map(({time,bar})=>({
+    time,value:bar.volume,color:bar.close>=bar.open?'rgba(255,101,116,.65)':'rgba(49,203,158,.65)'
+  })))
+  for(const [id,line] of series){
+    line.setData(slice.flatMap(({time,lines})=>{
+      const value=lines[id]
+      return value==null?[]:[{time,value}]
+    }))
+  }
+  updateMarkers()
+  resetView()
+}
 
-const tooltipChangeClass = computed(() => {
-  const pct = tooltipData.value?.changePct
-  if (pct == null) return ''
-  return pct > 0 ? 'up' : pct < 0 ? 'down' : ''
+onMounted(()=>{
+  if(!container.value)return
+  chart=createChart(container.value,{
+    autoSize:true,
+    layout:{background:{color:'#0e1828'},textColor:'#90a5bf',fontSize:11,
+      fontFamily:'-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif'},
+    grid:{vertLines:{color:'#172538'},horzLines:{color:'#1e2d41',style:LineStyle.Dotted}},
+    rightPriceScale:{borderVisible:false,entireTextOnly:true,scaleMargins:{top:.085,bottom:.325}},
+    timeScale:{borderColor:'#243347',ticksVisible:false,minBarSpacing:0.05},
+    localization:{locale:'zh-CN',dateFormat:'yyyy-MM-dd'},
+    crosshair:{mode:CrosshairMode.Magnet,
+      vertLine:{color:'#69869c',labelBackgroundColor:'#35546a',style:LineStyle.Dashed},
+      horzLine:{color:'#69869c',labelBackgroundColor:'#35546a',style:LineStyle.Dashed}},
+    handleScroll:{vertTouchDrag:false}
+  })
+  const up='#ff6574',down='#2acb9b'
+  candles=chart.addCandlestickSeries({
+    upColor:up,downColor:down,borderVisible:false,wickUpColor:up,wickDownColor:down,
+    priceLineColor:'#60758e',priceLineStyle:LineStyle.Dotted,priceLineWidth:1
+  })
+  volume=chart.addHistogramSeries({priceFormat:{type:'volume'},priceScaleId:'volume',
+    lastValueVisible:false,priceLineVisible:false})
+  volume.priceScale().applyOptions({scaleMargins:{top:.805,bottom:.01}})
+  for(const {id,color} of overlays){
+    series.set(id,chart.addLineSeries({
+      color,lineWidth:1,priceLineVisible:false,lastValueVisible:false,visible:enabled[id],
+      crosshairMarkerVisible:false,lineStyle:id==='open'?LineStyle.Dashed:LineStyle.Solid
+    }))
+  }
+  chart.subscribeCrosshairMove(inspect)
+  chart.subscribeClick(inspect)
+  chart.timeScale().subscribeSizeChange(measureAxes)
+  draw()
+  measureAxes()
+  resize=new ResizeObserver(()=>resetView())
+  resize.observe(container.value)
 })
-
-function formatPrice(price?: number | null) {
-  if (price == null) return '-'
-  return price.toFixed(2)
-}
-
-function formatPct(pct?: number | null) {
-  if (pct == null) return '-'
-  const sign = pct > 0 ? '+' : ''
-  return `${sign}${pct.toFixed(2)}%`
-}
-
-function formatVolume(vol?: number | null) {
-  if (vol == null) return '-'
-  if (vol >= 1e8) return `${(vol / 1e8).toFixed(2)}亿`
-  if (vol >= 1e4) return `${(vol / 1e4).toFixed(2)}万`
-  return `${Math.round(vol)}`
-}
-
-function formatAmount(amount?: number | null) {
-  if (amount == null) return '-'
-  if (amount >= 1e8) return `${(amount / 1e8).toFixed(2)}亿`
-  if (amount >= 1e4) return `${(amount / 1e4).toFixed(2)}万`
-  return `${Math.round(amount)}`
-}
-
-function toChartData(bar: Bar): CandlestickData {
-  return {
-    time: bar.timestamp.split('T')[0] as string,
-    open: bar.open,
-    high: bar.high,
-    low: bar.low,
-    close: bar.close,
-  }
-}
-
-function calculateMA(data: CandlestickData[], period: number): LineData[] {
-  const result: LineData[] = []
-  for (let i = period - 1; i < data.length; i++) {
-    let sum = 0
-    for (let j = 0; j < period; j++) {
-      sum += data[i - j].close
-    }
-    result.push({
-      time: data[i].time,
-      value: sum / period,
-    })
-  }
-  return result
-}
-
-function updateTooltip(param: MouseEventParams) {
-  if (!param.point || !param.time || !candleSeries) {
-    tooltipVisible.value = false
-    return
-  }
-
-  const seriesData = param.seriesData.get(candleSeries)
-  if (!seriesData) {
-    tooltipVisible.value = false
-    return
-  }
-
-  const candle = seriesData as CandlestickData
-  const timeStr = candle.time as string
-  const bar = props.bars.find((b) => b.timestamp.split('T')[0] === timeStr)
-  if (!bar) {
-    tooltipVisible.value = false
-    return
-  }
-
-  const ma5Data = param.seriesData.get(ma5Series!) as LineData | undefined
-  const ma10Data = param.seriesData.get(ma10Series!) as LineData | undefined
-  const ma20Data = param.seriesData.get(ma20Series!) as LineData | undefined
-  const openLineData = param.seriesData.get(openLineSeries!) as LineData | undefined
-
-  const extra = props.extraData?.[timeStr]
-  tooltipData.value = {
-    time: timeStr,
-    open: candle.open,
-    high: candle.high,
-    low: candle.low,
-    close: candle.close,
-    changePct: extra?.change_pct,
-    volume: bar.volume,
-    amount: extra?.amount,
-    turnoverRate: extra?.turnover_rate,
-    ma5: ma5Data?.value,
-    ma10: ma10Data?.value,
-    ma20: ma20Data?.value,
-    openLine: openLineData?.value,
-  }
-
-  tooltipVisible.value = true
-  const point = param.point
-  nextTick(() => {
-    const rect = chartContainer.value?.getBoundingClientRect()
-    const box = tooltipEl.value
-    if (!rect || !box) return
-    const x = rect.left + point.x
-    const y = rect.top + point.y
-    const maxX = window.innerWidth - box.offsetWidth - 8
-    const maxY = window.innerHeight - box.offsetHeight - 8
-    const left = x + 12 <= maxX ? x + 12 : x - box.offsetWidth - 12
-    const top = y + 12 <= maxY ? y + 12 : y - box.offsetHeight - 12
-    tooltipStyle.value = {
-      left: Math.max(8, Math.min(maxX, left)) + 'px',
-      top: Math.max(8, Math.min(maxY, top)) + 'px',
-    }
-  })
-}
-
-function initChart() {
-  if (!chartContainer.value) return
-
-  chart = createChart(chartContainer.value, {
-    layout: {
-      background: { color: '#1a2230' },
-      textColor: '#e0e6ed',
-    },
-    grid: {
-      vertLines: { color: '#2a3441' },
-      horzLines: { color: '#2a3441' },
-    },
-    rightPriceScale: {
-      borderColor: '#2a3441',
-    },
-    timeScale: {
-      borderColor: '#2a3441',
-    },
-    crosshair: {
-      mode: CrosshairMode.Magnet,
-      vertLine: {
-        color: 'rgba(117, 134, 150, 0.5)',
-        labelBackgroundColor: '#758696',
-        style: 2,
-      },
-      horzLine: {
-        color: 'rgba(117, 134, 150, 0.5)',
-        labelBackgroundColor: '#758696',
-        style: 2,
-      },
-    },
-    autoSize: true,
-    handleScroll: { vertTouchDrag: false },
-  })
-
-  candleSeries = chart.addCandlestickSeries({
-    upColor: '#ef4444',
-    downColor: '#22c55e',
-    borderUpColor: '#ef4444',
-    borderDownColor: '#22c55e',
-    wickUpColor: '#ef4444',
-    wickDownColor: '#22c55e',
-    priceLineVisible: false,
-  })
-  candleSeries.priceScale().applyOptions({
-    scaleMargins: { top: 0.02, bottom: 0.28 },
-  })
-
-  volumeSeries = chart.addHistogramSeries({
-    color: '#3b82f6',
-    priceFormat: { type: 'volume' },
-    priceScaleId: 'left',
-    priceLineVisible: false,
-  })
-  volumeSeries.priceScale().applyOptions({
-    scaleMargins: { top: 0.74, bottom: 0.02 },
-  })
-  // 隐藏左侧成交量坐标轴刻度与边框，只保留图形区域
-  chart.priceScale('left').applyOptions({
-    visible: false,
-  })
-
-  ma5Series = chart.addLineSeries({
-    color: '#f59e0b',
-    lineWidth: 2,
-    priceLineVisible: false,
-    lastValueVisible: false,
-  })
-
-  ma10Series = chart.addLineSeries({
-    color: '#60a5fa',
-    lineWidth: 2,
-    priceLineVisible: false,
-    lastValueVisible: false,
-  })
-
-  ma20Series = chart.addLineSeries({
-    color: '#c084fc',
-    lineWidth: 2,
-    priceLineVisible: false,
-    lastValueVisible: false,
-  })
-
-  openLineSeries = chart.addLineSeries({
-    color: '#22d3ee',
-    lineWidth: 1,
-    priceLineVisible: false,
-    lastValueVisible: false,
-  })
-
-  chart.subscribeCrosshairMove(updateTooltip)
-  chart.timeScale().fitContent()
-}
-
-function updateChart() {
-  if (!candleSeries || !volumeSeries || !ma5Series || !ma10Series || !ma20Series || !openLineSeries || !chart) return
-
-  const total = props.bars.length
-  const displayEnd = Math.min(props.displayEndIndex ?? total - 1, props.currentIndex, total - 1)
-  const displayStart = Math.max(props.displayStartIndex ?? 0, 0)
-  if (displayStart > displayEnd) {
-    candleSeries.setMarkers([])
-    candleSeries.setData([])
-    volumeSeries.setData([])
-    ma5Series.setData([])
-    ma10Series.setData([])
-    ma20Series.setData([])
-    openLineSeries.setData([])
-    return
-  }
-
-  // MA 需要基于到 displayEnd 为止的全部数据计算，这样显示区域开头的 MA20 才有值
-  const historyForMA = props.bars.slice(0, displayEnd + 1).map(toChartData)
-  const displayBars = props.bars.slice(displayStart, displayEnd + 1)
-  const candleData = displayBars.map(toChartData)
-  const firstDisplayTime = candleData[0]?.time as string
-  const volumeData: HistogramData[] = displayBars.map((bar) => ({
-    time: bar.timestamp.split('T')[0] as string,
-    value: bar.volume,
-    color: bar.close >= bar.open ? '#ef4444' : '#22c55e',
-  }))
-  const openLineData: LineData[] = displayBars.map((bar) => ({
-    time: bar.timestamp.split('T')[0] as string,
-    value: bar.open,
-  }))
-
-  const filterToDisplay = (data: LineData[]) =>
-    firstDisplayTime ? data.filter((d) => (d.time as string) >= firstDisplayTime) : data
-
-  const visibleDays = new Set(candleData.map(d=>d.time))
-  candleSeries.setMarkers([])
-  candleSeries.setData(candleData)
-  if (props.markers?.length) candleSeries.setMarkers(props.markers.filter(m=>visibleDays.has(m.time)))
-  volumeSeries.setData(volumeData)
-  ma5Series.setData(filterToDisplay(calculateMA(historyForMA, 5)))
-  ma10Series.setData(filterToDisplay(calculateMA(historyForMA, 10)))
-  ma20Series.setData(filterToDisplay(calculateMA(historyForMA, 20)))
-  openLineSeries.setData(openLineData)
-
-  // 当调用方明确指定了显示范围时，强制锁定可见区域，避免 fitContent
-  // 把未传入 series 的历史空白也展示出来（表现为左侧无 K 线）。
-  if (props.displayStartIndex !== undefined || props.displayEndIndex !== undefined) {
-    chart.timeScale().setVisibleLogicalRange({ from: 0, to: Math.max(0, displayBars.length - 1) })
-  } else {
-    chart.timeScale().fitContent()
-  }
-}
-
-onMounted(() => {
-  initChart()
-  updateChart()
-  window.addEventListener('scroll', hideTooltip, true)
-})
-
-onUnmounted(() => {
-  window.removeEventListener('scroll', hideTooltip, true)
+onUnmounted(()=>{
+  resize?.disconnect()
   chart?.remove()
+  series.clear()
+  chart=undefined
 })
-
-watch(() => [props.bars, props.currentIndex, props.displayStartIndex, props.displayEndIndex, props.markers], updateChart, { deep: true })
+watch(visible,draw)
+watch(()=>props.markers,updateMarkers)
 </script>
 
 <style scoped>
 .chart-panel {
-  flex: 1;
-  min-height: 0;
-  border-radius: 4px;
-  overflow: hidden;
-  position: relative;
+  --label:#91a7c3;
+  display:flex; flex-direction:column; flex:1; min-width:0; min-height:0; width:100%;
+  background:#0e1828; color:#dce9f7; font-variant-numeric:tabular-nums;
 }
-
-.custom-tooltip {
-  position: fixed;
-  z-index: 300;
-  min-width: 140px;
-  padding: 8px 10px;
-  background: rgba(17, 24, 39, 0.95);
-  border: 1px solid #374151;
-  border-radius: 6px;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
-  pointer-events: none;
-  font-size: 12px;
-  color: #e5e7eb;
+.plot { flex:1; position:relative; min-height:0; min-width:0; overflow:hidden; }
+.volume {
+  position:absolute; z-index:2; pointer-events:none; bottom:var(--dates,28px);
+  height:calc((100% - var(--dates,28px)) * .21 + 17px);
+  left:0; right:0; padding:5px 16px 0; border-top:1px solid #243347;
+  font-weight:600; font-size:12px; line-height:1.2; color:#c6d8eb;
 }
-
-.tooltip-date {
-  font-weight: 600;
-  margin-bottom: 6px;
-  color: #fff;
-  border-bottom: 1px solid #374151;
-  padding-bottom: 4px;
+/* The volume series has its own scale. Keep price ticks out of the volume pane. */
+.volume::after {
+  content:""; position:absolute; right:0; top:-18px; bottom:0; width:var(--axis,0);
+  background:linear-gradient(transparent,#0e1828 14px);
 }
-
-.tooltip-row {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  line-height: 1.6;
+.volume span { font-weight:400; color:var(--label); margin-right:4px; }
+.readout,.values,.ohlc,.lines,.lines>* { display:flex; align-items:center; }
+.readout { padding:10px 16px; flex-wrap:wrap; justify-content:space-between; gap:5px 14px; font-size:13px; }
+.values { gap:5px 15px; flex-wrap:wrap; color:var(--label); }
+.ohlc { gap:inherit; flex-wrap:wrap; }
+.values>* { white-space:nowrap; }
+.values time { color:#d3e2f3; font-weight:500; }
+.values .inspecting { color:#65dfd5; }
+.values b { color:#e1e9f4; font-weight:550; }
+.values .rise { color:#ff7c87; }
+.values .fall { color:#44d7ac; }
+.lines { gap:12px; }
+.lines>* { gap:5px; color:var(--ink); white-space:nowrap; }
+.lines button { background:none; font-size:12px; border:none; border-radius:6px; padding:5px 3px; }
+.lines button:hover { background:#19283b; }
+.lines i { width:12px; height:2px; background:currentColor; border-radius:2px; }
+.lines .muted { color:#8294aa; text-decoration:line-through; }
+.lines b { font-weight:500; }
+.small .readout { padding:5px 6px 7px; font-size:11px; gap:6px; }
+.small .lines,.small .values { flex-wrap:wrap; gap:3px 8px; }
+.small .lines>* { gap:3px; }
+.small .lines i { display:none; }
+.small .volume { font-size:10px; padding:2px 7px 0; }
+@media(max-width:1050px){
+  .readout { padding:9px 12px 2px; font-size:12px; }
+  .values { gap:4px 10px; }
+  .lines { justify-content:space-between; gap:4px; flex-wrap:wrap; }
+  .lines button { padding:3px; font-size:12px; gap:4px; }
+  .lines i { width:8px; }
 }
-
-.tooltip-row span:first-child {
-  color: #9ca3af;
+@media(max-width:680px){
+  .chart-panel:not(.small) .values { width:100%; justify-content:space-between; gap:5px; }
+  .chart-panel:not(.small) .ohlc { order:1; width:100%; justify-content:space-between; font-size:13px; }
+  .chart-panel:not(.small) .change::before { content:"涨跌幅"; margin-right:6px; color:var(--label); font-weight:400; }
+  .chart-panel:not(.small) .lines { width:100%; }
+  .lines i { display:none; }
+  .lines button { min-height:39px; padding:0; gap:3px; }
+  .volume { padding:3px 10px 0; font-size:11px; }
 }
-
-.tooltip-divider {
-  height: 1px;
-  background: #374151;
-  margin: 6px 0;
-}
-
-.ma5 {
-  color: #f59e0b;
-}
-
-.ma10 {
-  color: #60a5fa;
-}
-
-.ma20 {
-  color: #c084fc;
-}
-
-.open-line {
-  color: #22d3ee;
-}
-
-.up {
-  color: #ef4444;
-}
-
-.down {
-  color: #22c55e;
-}
-@media (max-height:500px) {
-  .custom-tooltip { font-size:11px; padding:5px 8px; }
-  .tooltip-row { line-height:1.28; }
+@media(max-width:960px) and (max-height:500px) {
+  .readout { flex-wrap:nowrap; gap:5px; padding:0 8px; font-size:11px; }
+  .values { gap:4px 7px; }
+  .lines button { min-height:36px; font-size:11px; padding:0 3px; }
+  .lines i { display:none; }
+  .volume { font-size:10px; padding:1px 8px 0; }
+  .small .readout { flex-wrap:wrap; }
 }
 </style>

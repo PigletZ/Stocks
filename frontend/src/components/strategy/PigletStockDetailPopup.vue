@@ -9,7 +9,7 @@
             <span v-if="asOf" class="stock-code">截至 {{ asOf }}</span>
             <span v-if="industry" class="industry-tag">{{ industry }}</span>
           </div>
-          <button class="close-btn" @click="$emit('close')">×</button>
+          <button class="close-btn" aria-label="关闭行情" @click="$emit('close')">×</button>
         </div>
 
         <div class="popup-body">
@@ -148,8 +148,8 @@ watch(() => [props.visible, props.code, props.asOf], ([visible]) => {
   width: 900px;
   max-width: 95vw;
   max-height: 90vh;
-  background: #111827;
-  border: 1px solid #374151;
+  background: #0e1828;
+  border: 1px solid #2c405b;
   border-radius: 12px;
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5);
   display: flex;
@@ -208,7 +208,7 @@ watch(() => [props.visible, props.code, props.asOf], ([visible]) => {
 .popup-body {
   flex: 1;
   min-height: 0;
-  padding: 16px;
+  padding: 8px;
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -254,7 +254,7 @@ watch(() => [props.visible, props.code, props.asOf], ([visible]) => {
   .popup-header { padding:6px 10px; }
   .popup-title { flex-wrap:wrap; gap:6px; }
   .popup-body { padding:6px; overflow:auto; }
-  .chart-section { height:clamp(220px,52vh,480px); min-height:210px; }
+  .chart-section { height:clamp(230px,58vh,510px); min-height:215px; }
   .close-btn { min-width:44px; }
 }
 </style>

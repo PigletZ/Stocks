@@ -10,6 +10,7 @@
         v-if="bars.length > 0"
         :bars="bars"
         :current-index="bars.length - 1"
+        :display-start-index="Math.max(0, bars.length - 30)"
       />
       <div v-else-if="!loading" class="empty">暂无 K 线数据</div>
     </div>
@@ -45,7 +46,7 @@ async function loadBars() {
   try {
     const end = props.endDate || formatDate(new Date())
     const start = formatDate(new Date(new Date(`${end}T12:00:00`).getTime() - 90 * 24 * 60 * 60 * 1000))
-    bars.value = (await fetchIndexBars(props.code, start, end)).slice(-30)
+    bars.value = await fetchIndexBars(props.code, start, end)
   } catch (err: any) {
     error.value = '加载失败'
     console.error('Failed to load index bars', err)
@@ -63,9 +64,9 @@ onMounted(() => {
 .index-chart-popup {
   width: 420px;
   max-width: 100%;
-  background: #1f2937;
-  border: 1px solid #374151;
-  border-radius: 10px;
+  background: #0e1828;
+  border: 1px solid #2c405b;
+  border-radius: 12px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
   overflow: hidden;
   z-index: 100;
@@ -101,8 +102,8 @@ onMounted(() => {
 }
 
 .popup-body {
-  height: 260px;
-  padding: 8px;
+  height: 314px;
+  padding: 4px;
   display: flex;
   flex-direction: column;
 }

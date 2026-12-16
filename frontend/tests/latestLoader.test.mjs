@@ -3,6 +3,36 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import ts from 'typescript'
 
+const chartSource = await readFile(new URL('../src/utils/candleSeries.ts', import.meta.url), 'utf8')
+const chartJs = ts.transpileModule(chartSource, {compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.ESNext}})
+const {candleRows,visibleRows,closeChange,changeText,compactNumber}=await import(
+  'data:text/javascript;base64,'+Buffer.from(chartJs.outputText).toString('base64'))
+
+test('chart keeps MA history before the visible window and excludes future prices',()=>{
+  const bars=Array.from({length:28},(_,i)=>({timestamp:'2026-01-'+String(i+1).padStart(2,'0')+'T00:00:00',open:9,close:i+1}))
+  bars[23].close=800
+  const rows=candleRows(bars)
+  assert.equal(rows[18].lines.ma20,undefined)
+  assert.equal(rows[19].lines.ma20,10.5)
+  const view=visibleRows(rows,22,20,26)
+  assert.deepEqual(view.map(row=>row.time),['2026-01-21','2026-01-22','2026-01-23'])
+  assert.deepEqual(view[0].lines,{open:9,ma5:19,ma10:16.5,ma20:11.5})
+  assert.equal(view[2].lines.ma20,13.5)
+  assert.equal(visibleRows(rows,22,21,21).length,1)
+  assert.deepEqual(visibleRows(rows,2,4),[])
+  assert.deepEqual(visibleRows([],0),[])
+})
+test('daily readout distinguishes absent prices and flat moves',()=>{
+  assert.equal(closeChange({close:21},undefined),null)
+  assert.equal(closeChange({close:21},{close:0}),null)
+  assert.equal(changeText(closeChange({close:21},{close:20})),'+5.00%')
+  assert.equal(changeText(closeChange({close:21},{close:20},0)),'0.00%')
+  assert.equal(changeText(null),'—')
+  assert.equal(compactNumber(0),'0')
+  assert.equal(compactNumber(null),'—')
+  assert.equal(compactNumber(1234500),'123.45万')
+})
+
 const source = await readFile(new URL('../src/utils/latestLoader.ts', import.meta.url), 'utf8')
 const { outputText } = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.ESNext } })
 const { createLatestLoader } = await import('data:text/javascript;base64,' + Buffer.from(outputText).toString('base64'))
