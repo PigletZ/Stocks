@@ -8,7 +8,12 @@
           {{ stock.close?.toFixed(2) }} {{ formatChange(stock.change_pct) }}
         </span>
       </div>
-      <div class="controls">
+      <nav class="mobile-tools" aria-label="K 线显示范围">
+        <button v-for="n in [30,60,120,0]" :key="n" type="button" :aria-pressed="windowSize===n" @click="windowSize=n; custom=false">{{ n?n+'日':'全部' }}</button>
+        <button :aria-expanded="custom" type="button" @click="custom=!custom">日期</button>
+        <button v-if="!auth.isGuest && journal" class="jump" type="button" @click="jumpToJournal">档案 ↓</button>
+      </nav>
+      <div class="controls" :class="{custom}">
         <input aria-label="K 线开始日期" type="date" v-model="startDate" />
         <input aria-label="K 线结束日期" type="date" v-model="endDate" />
         <button class="btn-primary" @click="loadBars" :disabled="loading">
@@ -19,7 +24,12 @@
     </div>
 
     <div v-if="error" class="error">{{ error }}</div>
-    <p style="font-size:12px;color:#94a3b8;line-height:1.8">K 线和回放显示原始未复权价格。跨日比较使用概览或复盘中的复权指标；成交价格与区间分析口径分别保留。</p>
+    <p class="chart-note">K 线和回放显示原始未复权价格。跨日比较使用概览或复盘中的复权指标。</p>
+    <div class="range-note">
+      <span v-if="currentBar">{{ bars[displayStart ?? 0]?.timestamp.slice(0,10) }} 至 {{ currentBar.timestamp.slice(0,10) }}</span>
+      <span v-else>{{loading?'正在加载…':'所选范围暂无日线'}}</span>
+      <span>日线 · 未复权</span>
+    </div>
 
     <div class="info-panel" v-if="stock.code">
       <div class="info-item">
@@ -81,12 +91,14 @@
       </aside>
 
       <section ref="chart" class="chart-wrapper">
-        <ChartPanel :bars="bars" :current-index="currentIndex" :markers="markers" />
+        <ChartPanel :bars="bars" :current-index="currentIndex" :markers="markers" :display-start-index="displayStart" />
       </section>
     </div>
     <template v-if="!auth.isGuest">
       <p v-if="journalError" class="error">交易档案加载失败 <button @click="loadJournal">重试</button></p>
-      <StockJournal v-if="journal" :key="code" :data="journal" :bars="bars" @locate="locate" />
+      <div v-if="journal" ref="journalSection" class="journal-section">
+        <StockJournal :key="code" :data="journal" :bars="bars" @locate="locate" @chart="jumpToChart" />
+      </div>
     </template>
   </div>
 </template>
@@ -125,6 +137,19 @@ const loading = ref(false)
 const error = ref('')
 const timer = ref<ReturnType<typeof setInterval> | null>(null)
 const chart=ref<HTMLElement>()
+const journalSection=ref<HTMLElement>()
+const phone=window.matchMedia('(max-width:820px), (max-width:960px) and (max-height:500px)')
+const compact=ref(phone.matches)
+const windowSize=ref(60), custom=ref(false)
+const displayStart=computed(()=>compact.value && windowSize.value ? Math.max(0,currentIndex.value-windowSize.value+1) : undefined)
+function updateLayout(){compact.value=phone.matches}
+phone.addEventListener('change',updateLayout)
+onUnmounted(()=>phone.removeEventListener('change',updateLayout))
+function jumpToJournal(){
+  pause()
+  journalSection.value?.scrollIntoView({block:'start'})
+}
+function jumpToChart(){ chart.value?.scrollIntoView({block:'center'}) }
 const journal=ref<StockDossier>(), journalError=ref(false)
 const journalLoader=createLatestLoader<StockDossier>({
   resolve:result=>{journal.value=result},
@@ -157,7 +182,7 @@ function locate(day:string){
   if(index<0)return
   pause()
   currentIndex.value=index
-  chart.value?.scrollIntoView({block:'center',behavior:'smooth'})
+  jumpToChart()
 }
 
 const currentBar = computed(() => {
@@ -186,6 +211,7 @@ async function loadBars() {
     const data = await fetchBars(code.value, '1d', startDate.value, endDate.value)
     if(id!==request)return
     bars.value = data
+    if(data.length)custom.value=false
     store.setBars(data)
     currentIndex.value = data.length > 0 ? data.length - 1 : 0
   } catch (err: any) {
@@ -295,6 +321,9 @@ onMounted(() => {
   height: 100%;
   overflow-y: auto;
 }
+.journal-section { flex:none; }
+.mobile-tools,.range-note { display:none; }
+.chart-note { font-size:12px; color:#94a3b8; line-height:1.8; }
 
 .detail-header {
   display: flex;
@@ -473,22 +502,49 @@ button:disabled {
 @media (max-width:820px), (max-width:960px) and (max-height:500px) {
   .stock-detail { height:auto; overflow:visible; }
   .detail-header { padding:12px; gap:10px; }
+  .title { width:100%; align-items:baseline; gap:5px 10px; }
+  .title h1 { order:1; color:#94a9c6; font-size:13px; font-weight:400; }
+  .stock-name { order:0; font-size:19px; font-weight:650; color:#ecf3fb; }
+  .change-pct { order:2; margin-left:auto; font-size:17px; font-weight:600; }
+  .change-pct.up { color:#ff858b; }
+  .change-pct.down { color:#45d9a4; }
+  .mobile-tools { display:flex; width:100%; gap:4px; }
+  .mobile-tools button { flex:1; min-width:0; padding:5px 0; font-size:13px; border:1px solid #243950; background:#132034; color:#b6c9e4; white-space:nowrap; }
+  .mobile-tools button[aria-pressed=true],.mobile-tools button[aria-expanded=true] { color:#a4d1ff; background:#213e60; border-color:#4077a8; }
+  .mobile-tools button.jump { color:#75d7d2; flex:1.2; }
+  .chart-note,.controls:not(.custom) { display:none; }
+  .range-note { display:flex; justify-content:space-between; gap:6px; padding:9px 12px 0; font-size:12px; color:#a8bdd7; }
   .controls { display:grid; width:100%; grid-template-columns:repeat(2,minmax(0,1fr)) auto auto; gap:6px; }
   .controls input { width:100%; padding:6px; }
   .stock-detail>p { padding:8px 12px; }
-  .info-panel { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px 6px; padding:12px; }
+  .info-panel { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px 6px; padding:12px; order:1; }
+  .journal-section { order:2; margin-top:10px; }
   .info-item { min-width:0; }
   .info-item .label { color:#99a9bd; font-size:12px; }
   .detail-body { flex:none; min-height:0; flex-direction:column-reverse; padding:10px; gap:10px; }
   .chart-wrapper { flex:none; height:clamp(270px,42vh,420px); padding:4px; }
   .replay-panel { width:100%; padding:12px; display:grid; gap:10px; grid-template-columns:1fr 1fr; align-items:center; }
-  .replay-panel h3 { grid-column:1/-1; margin:0; }
+  .replay-panel h3 { display:none; }
   .replay-buttons,.speed-control { margin:0; }
   .replay-buttons { gap:4px; }
   .replay-buttons button { min-width:44px; flex:auto; }
   .speed-control input { width:100%; padding:0; display:block; height:26px; }
-  .current-bar { grid-column:1/-1; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
-  .current-bar h4 { grid-column:1/-1; margin-bottom:0; }
+  .current-bar { grid-column:1/-1; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:7px; }
+  .current-bar h4 { display:none; }
+  .info-row { margin:0; min-width:0; color:#bdd1e8; font-variant-numeric:tabular-nums; }
+  .info-row:last-of-type { grid-area:1/2; }
+  .info-row:first-of-type,.info-row:last-of-type { color:#91a8c5; font-size:12px; }
+}
+@media(max-width:960px) and (max-height:500px){
+  .detail-header { display:grid; grid-template-columns:minmax(0,1fr) minmax(322px,1.3fr); padding:5px 10px; }
+  .controls { grid-column:1/-1; }
+  /* Leave the time axis above the tab bar and home indicator in landscape. */
+  .chart-wrapper {
+    height:calc(var(--screen-height,100vh) - 135px - var(--safe-bottom) - var(--safe-top));
+    height:calc(100dvh - 135px - var(--safe-bottom) - var(--safe-top));
+    min-height:194px;
+  }
+  .range-note { padding-top:4px; }
 }
 @media (max-width:580px) {
   .controls { grid-template-columns:repeat(2,minmax(0,1fr)); }

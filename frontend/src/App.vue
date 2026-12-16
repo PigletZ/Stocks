@@ -8,7 +8,7 @@
       <router-view />
     </main>
     <nav class="mobile-tabs" :inert="menu || undefined" aria-label="常用页面">
-      <RouterLink v-for="item in items" :key="item.path" :to="item.path === '/review/journal' ? { path:item.path, query:{ tab:'trades' } } : item.path"
+      <RouterLink v-for="item in items" :key="item.path" :to="navTarget(item.path)"
         :class="{ current: current === item.path }" @click="toTop(item.path)">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="item.icon" /></svg>{{ item.text }}
       </RouterLink>
@@ -45,6 +45,10 @@ const items = computed(() => auth.isGuest ? [
   { path: '/review/journal', text: '台账', icon: 'M5 3h14v18H5zM3 7h4M3 12h4M3 17h4M10 8h6M10 12h6M10 16h4' },
 ])
 const current = computed(() => items.value.find(item => item.path === route.path)?.path)
+function navTarget(path:string){
+  if(path===route.path)return route.fullPath
+  return path==='/review/journal'?{path,query:{tab:'trades'}}:path
+}
 function toTop(path: string) {
   if (path === route.path) main.value?.scrollTo({ top: 0 })
 }
@@ -62,7 +66,9 @@ function closeLink(event: MouseEvent) {
   if ((event.target as HTMLElement).closest('a')) closeMenu()
 }
 watch(() => route.fullPath, closeMenu)
-watch(() => route.path, () => { if (!route.hash) main.value?.scrollTo({ top: 0 }) })
+watch([() => route.path, () => route.query.tab], ([path],[oldPath]) => {
+  if (!route.hash && (path!==oldPath || viewport.matches)) main.value?.scrollTo({top:0})
+})
 
 // Restore desktop navigation on rotation. Older iOS releases lack dvh.
 const viewport = window.matchMedia('(max-width:820px), (max-width:960px) and (max-height:500px)')
@@ -88,6 +94,7 @@ onUnmounted(() => window.removeEventListener('resize', resize))
     padding:var(--safe-top) var(--safe-right) 0 var(--safe-left);
   }
   .app .main-content { min-height:0; height:auto; overscroll-behavior-y:contain; scroll-padding-block:12px 24px; }
+  .app .main-content:has(>.discovery,>.page .tab-nav) { scroll-padding-top:62px; }
   .guest-notice { padding:8px 14px; line-height:1.5; }
   .app .sidebar { display:none; }
   .app .sidebar.nav-open {
@@ -106,7 +113,7 @@ onUnmounted(() => window.removeEventListener('resize', resize))
   }
   .mobile-tabs :is(a,button) {
     position:relative; display:flex; flex-direction:column; justify-content:center; align-items:center;
-    gap:3px; min-height:50px; color:#a9bad1; font-size:12px; padding:0; border:0;
+    gap:3px; min-height:50px; color:#bbcae0; font-size:12px; padding:0; border:0;
     background:none; border-radius:9px; text-decoration:none; font-weight:500;
   }
   .mobile-tabs svg { width:21px; height:21px; stroke:currentColor; fill:none; stroke-width:1.8; stroke-linejoin:round; stroke-linecap:round; }

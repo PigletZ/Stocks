@@ -110,7 +110,8 @@
       <HoldingScreenshotPanel ref="snapshots" :journal-version="journalVersion" @correct="correctTrade" @saved="journalVersion++" />
       <TradeScreenshotPanel :rates="rates" @imported="afterImport" />
       <div ref="draftBox"><TradeDraftBox v-if="tab==='trades'" :journal-version="journalVersion" @imported="afterImport" /></div>
-      <div ref="editor" class="panel">
+      <MobileSection ref="entrySection" :title="editingId?'修改交易':'手动录入交易'" :hint="editingId ? form.code : form.code || '买入 · 卖出'" :reveal="formError">
+      <div ref="editor" class="panel trade-editor">
         <div v-if="correction" class="check">
           {{ correction }}
           <button class="btn-link" @click="snapshots?.show()">返回对账</button>
@@ -148,6 +149,7 @@
         <FeeReceipt v-if="original" :key="original.id" :trade="original" @apply="applyReceipt" />
         <div v-if="formError" class="error-message">{{ formError }}</div>
       </div>
+      </MobileSection>
 
       <div class="panel">
         <div class="panel-title">
@@ -166,7 +168,7 @@
             <tr v-for="t in trades" :key="t.id">
               <td class="time">{{ formatDateTime(t.traded_at) }}</td>
               <td class="code"><RouterLink :to="'/stock/'+t.code">{{ t.code }}</RouterLink></td>
-              <td>{{ t.name }}</td>
+              <td><RouterLink class="stock-link" :to="'/stock/'+t.code">{{ t.name }}</RouterLink></td>
               <td>
                 <span class="status-tag" :class="t.direction === 'buy' ? 'tag-up' : 'tag-down'">
                   {{ t.direction === 'buy' ? '买入' : '卖出' }}
@@ -202,7 +204,7 @@
           <tbody>
             <tr v-for="p in positions" :key="p.code">
               <td class="code"><RouterLink :to="'/stock/'+p.code">{{ p.code }}</RouterLink></td>
-              <td>{{ p.name }}</td>
+              <td><RouterLink class="stock-link" :to="'/stock/'+p.code">{{ p.name }}</RouterLink></td>
               <td data-label="持仓数量">{{ p.quantity }}</td>
               <td data-label="成本价">{{ p.cost_price }}</td>
               <td data-label="最新价">{{ p.close ?? '-' }}</td>
@@ -218,7 +220,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import MobileSection from '../components/layout/MobileSection.vue'
 import { createLatestLoader } from '../utils/latestLoader'
 import FeeReceipt from '../components/FeeReceipt.vue'
 import { feeText, feeLabels, quoteFee } from '../utils/tradeFees'
@@ -387,6 +390,11 @@ const trades = ref<JournalTrade[]>([])
 const journalVersion = ref(0)
 const snapshots = ref<InstanceType<typeof HoldingScreenshotPanel>>()
 const editor = ref<HTMLElement>()
+const entrySection=ref<InstanceType<typeof MobileSection>>()
+function revealEntry(){
+  entrySection.value?.show()
+  nextTick(()=>editor.value?.scrollIntoView({block:'start'}))
+}
 const draftBox = ref<HTMLElement>()
 const editingId = ref<number | null>(null)
 const correction = ref('')
@@ -444,7 +452,7 @@ function edit(trade: JournalTrade) {
   formError.value = ''
   Object.assign(form, {code: trade.code, direction: trade.direction, price: trade.price, quantity: trade.quantity,
     fee: trade.fee, traded_at: beijingInput(new Date(trade.traded_at)), note: trade.note ?? ''})
-  editor.value?.scrollIntoView({block:'center'})
+  revealEntry()
 }
 async function resolveIssue(issue: LedgerIssue) {
   if (issue.action==='snapshot') { snapshots.value?.show(issue.snapshot_id); return }
@@ -470,7 +478,7 @@ function correctTrade(code: string, day: string, diff: number | null) {
   correction.value = `${code} · ${day} 对账时${hint}。下方显示该股全部成交，请按真实凭证修改或补录。`
   Object.assign(form, {code, direction: '', traded_at: ''})
   loadTrades()
-  editor.value?.scrollIntoView({block:'start'})
+  revealEntry()
 }
 function endCorrection() {
   correction.value = filterCode.value = ''
@@ -607,6 +615,7 @@ onUnmounted(() => { noteRequest++; statsRequest++; monthLoader.dispose(); trades
 .trade-scroll { overflow-x: auto; }
 .trade-scroll table { white-space: nowrap; }
 .code a { color:#80c6ff; }
+.stock-link { color:inherit; text-decoration:none; display:inline-block; }
 .check { color: #f2ca8d; line-height: 1.8; font-size: 13px; margin-bottom: 12px; }
 .page-header, .tab-nav { flex-wrap: wrap; }
 .error-message { padding:10px 14px; color:#fca5a5; background:#35232c; border:1px solid #6a3547; border-radius:6px; font-size:12px; line-height:1.8; }
@@ -939,15 +948,29 @@ onUnmounted(() => { noteRequest++; statsRequest++; monthLoader.dispose(); trades
 }
 @media (max-width: 760px) {
   .page { padding: 12px; }
-  .page-header { gap: 12px; }
-  .tab-nav { display: grid; width: 100%; grid-template-columns: repeat(5, minmax(0,1fr)); gap: 4px; }
-  .tab-btn { padding: 9px 0; font-size: 12px; }
+  .page-header { display:contents; }
+  .page-header h1 { margin:0 0 5px; }
+  .tab-nav { display:grid; width:100%; grid-template-columns:repeat(5,minmax(0,1fr)); gap:4px;
+    position:sticky; top:0; z-index:4; padding:5px 0 8px; background:#0b0f19; }
+  .tab-btn { padding:9px 0; font-size:13px; min-height:44px; }
+  .trade-editor { scroll-margin-top:6px; }
   .panel { min-width: 0; padding: 12px; overflow-x: auto; }
   .panel-title { flex-wrap: wrap; }
-  .stats-row { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; }
-  .stat-card { padding: 10px; overflow-wrap: anywhere; }
+  .stats-row { grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px; margin-bottom:10px; }
+  .stat-card { padding:8px 10px; overflow-wrap:anywhere; }
+  .stat-label { line-height:1.4; }
+  .check { font-size:12px; line-height:1.5; margin-bottom:8px; }
   .stat-value { font-size: 17px; }
   .note-layout { grid-template-columns: minmax(0,1fr); }
+}
+@media (min-width:761px) and (max-width:960px) and (max-height:500px) {
+  .page { padding:8px 12px; }
+  .page-header { gap:6px; margin-bottom:8px; }
+  .tab-nav { gap:4px; }
+  .tab-btn { padding:6px 10px; }
+  .stats-row { grid-template-columns:repeat(4,minmax(0,1fr)); gap:6px; margin-bottom:10px; }
+  .stat-card { min-width:0; padding:8px; }
+  .stat-value { font-size:16px; }
 }
 
 .fee-preview{align-self:center;color:#a5c9ed;font-size:14px}

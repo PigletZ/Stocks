@@ -13,7 +13,7 @@
           <b :class="{warn:report.issues[key].length}">{{ key==='quotes' ? quoteLabel[report.quote_state] : report.issues[key].length ? report.issues[key].length+' 项待查' : '暂无异常' }}</b>
         </button>
       </div>
-      <p v-if="!active">点选上方项目查看明细。{{ summary }}</p>
+      <p v-if="!active"><span class="hint">点选上方项目查看明细。</span>{{ summary }}</p>
       <template v-else>
         <p>{{ notes[active] }}</p>
         <p v-if="!report.issues[active].length">此范围内未发现异常。{{ summary }}</p>
@@ -76,7 +76,11 @@ b { margin-top:4px; display:block; color:#80dbc0; font-size:14px; }
 @media(max-width:680px){
   .health{padding:12px}
   h2 span{display:block;margin:3px 0}
-  .tabs{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .hint{display:none}
+  .tabs{grid-template-columns:repeat(4,minmax(0,1fr));gap:5px}
+  .tabs button{padding:7px 2px;text-align:center;font-size:12px}
+  .tabs b{font-size:12px;margin:2px 0 0}
+  .tabs .open{border-color:#77b4ef}
   button,a{min-height:44px}
 }
 </style>

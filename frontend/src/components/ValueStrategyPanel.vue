@@ -21,8 +21,10 @@
         <button :disabled="loading" @click="load(current?.page ?? 1)">刷新</button>
       </div>
     </header>
-    <ValueDiagnosis :date="selectedDate ?? current?.date ?? undefined" :code="diagnosisCode"
-      :version="selectedVersion ?? (current?.date === selectedDate || !selectedDate ? current?.version : undefined)" />
+    <MobileSection title="个股估值诊断" hint="估值依据与风险" :reveal="diagnosisCode">
+      <ValueDiagnosis :date="selectedDate ?? current?.date ?? undefined" :code="diagnosisCode"
+        :version="selectedVersion ?? (current?.date === selectedDate || !selectedDate ? current?.version : undefined)" />
+    </MobileSection>
     <p v-if="data?.update_failed && !selectedDate && !loading" class="panel error" role="status">
       最近一次生成未完成，页面显示已有的完整快照。
     </p>
@@ -46,8 +48,11 @@
       <p v-if="current.recovered" class="panel" role="status">这期估值快照于 {{ formatTime(current.generated_at) }} 补齐。</p>
       <ValueVersionComparison v-if="current.date && current.versions.length > 1" :key="current.date + '-' + current.versions[0].version"
         :date="current.date" :versions="current.versions" :initial-code="diagnosisCode" />
-      <ValueRepairPanel :key="current.date + '-' + current.version" :date="current.date ?? ''" :version="current.version"
-        :selected-code="selectedCode" v-bind="current.repair" />
+      <MobileSection title="估值修复跟踪" :reveal="selectedCode"
+        :hint="current.repair?.ready ? current.repair.items.length+' 只跟踪中' : '证据待补'">
+        <ValueRepairPanel :key="current.date + '-' + current.version" :date="current.date ?? ''" :version="current.version"
+          :selected-code="selectedCode" v-bind="current.repair" />
+      </MobileSection>
       <section class="panel results">
         <p v-if="!current.items.length" role="status">这期暂无通过财务和估值筛选的股票。</p>
         <div v-else class="table-wrap">
@@ -122,6 +127,7 @@ import { signed, strategyReviewLink, yuan } from '../utils/strategyDisplay'
 import ValueEvidenceReview from './ValueEvidenceReview.vue'
 import ValueRepairPanel from './ValueRepairPanel.vue'
 import ValueDiagnosis from './ValueDiagnosis.vue'
+import MobileSection from './layout/MobileSection.vue'
 import ValueVersionComparison from './ValueVersionComparison.vue'
 
 const route = useRoute()
@@ -213,10 +219,24 @@ td strong { color: #e8f0fa; }
 .paging { justify-content: center; margin-top: 14px; }
 .error { color: #fecaca; }
 summary { cursor: pointer; }
+@media (min-width:681px) and (max-width:960px) and (max-height:500px) {
+  .heading>div:first-child { display:none; }
+  .heading .controls { gap:6px; width:100%; }
+  .controls select { flex:1; }
+  .overview { padding:6px; margin:8px 0; }
+}
 @media (max-width:680px) {
   .panel { padding:12px; margin:12px 0; }
   h1 { font-size:22px; }
-  .controls { min-width:0; gap:8px; }
-  .controls select { max-width:70%; }
+  .heading>div:first-child { display:none; }
+  .controls { min-width:0; gap:6px; display:grid; grid-template-columns:auto minmax(0,1fr) auto; width:100%; }
+  .controls select { width:100%; }
+  .controls button { grid-area:1/3; }
+  #value-version { grid-column:2/-1; }
+  .overview { grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px; padding:8px; }
+  .overview div { padding:6px 8px; }
+  .overview strong { font-size:15px; }
+  .overview span { line-height:1.4; }
+  .panel.results { padding:0; border:0; background:none; }
 }
 </style>

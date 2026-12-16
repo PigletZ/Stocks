@@ -20,9 +20,11 @@
       </div>
     </header>
 
-    <StrategyDiagnosis :date="selectedDate ?? data?.date ?? undefined" />
-    <StrategyCalibration />
-    <ShortStrategyOutcomes :date="selectedDate" :show-status="route.query.archive_status === '1'" />
+    <MobileSection title="单股诊断与策略跟踪" hint="参数 · 榜单效果" :reveal="route.query.archive_status==='1'">
+      <StrategyDiagnosis :date="selectedDate ?? data?.date ?? undefined" />
+      <StrategyCalibration />
+      <ShortStrategyOutcomes :date="selectedDate" :show-status="route.query.archive_status === '1'" />
+    </MobileSection>
     <p v-if="error" class="state error" role="alert">{{ error }}</p>
     <p v-else-if="loading" class="state" role="status">正在核对日线与复权因子…</p>
     <template v-else-if="data">
@@ -191,6 +193,7 @@ import StrategyDiagnosis from '../components/StrategyDiagnosis.vue'
 import StrategyCalibration from '../components/StrategyCalibration.vue'
 import ShortStrategyOutcomes from '../components/ShortStrategyOutcomes.vue'
 import ValueStrategyPanel from '../components/ValueStrategyPanel.vue'
+import MobileSection from '../components/layout/MobileSection.vue'
 import { createLatestLoader } from '../utils/latestLoader'
 import { signed, strategyReviewLink, strategyViewLabels, yuan } from '../utils/strategyDisplay'
 
@@ -379,19 +382,41 @@ a, .signal { color: #9ac9fc; text-decoration: none; }
   .discovery { padding: 18px; }
   .overview { grid-template-columns: 1fr; }
 }
+@media (min-width:681px) and (max-width:960px) and (max-height:500px) {
+  .discovery { padding:8px 12px; }
+  .module-tabs { margin:0 0 6px; }
+  .page-header>div:first-child { display:none; }
+  .date-tools { width:100%; gap:6px; }
+  .date-tools input { flex:1; }
+  .overview,.results { padding:10px; margin:8px 0; }
+  .overview { grid-template-columns:minmax(140px,1fr) 2fr; gap:8px; }
+  .headline { gap:2px; }
+  .headline strong { font-size:19px; }
+  .coverage div { padding:6px 8px; }
+  .coverage b { font-size:14px; margin-bottom:2px; }
+}
 @media (max-width:680px) {
   .discovery { padding:12px; }
-  .module-tabs { margin-bottom:14px; }
+  .module-tabs { position:sticky; top:0; z-index:4; padding:5px 0 8px; background:#0b0f19; margin-bottom:2px; }
   .module-tabs button { flex:1; font-size:14px; }
   h1 { font-size:22px; }
-  .date-tools { display:grid; width:100%; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; text-align:center; }
-  .date-tools input { grid-column:span 2; width:100%; }
+  .page-header>div:first-child { display:none; }
+  .date-tools { display:grid; width:100%; grid-template-columns:minmax(135px,1fr) auto auto auto; gap:5px; text-align:center; }
+  .date-tools label { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+  .date-tools input { width:100%; padding:5px 2px; }
+  .date-tools button { font-size:13px; padding:5px 7px; }
   .overview,.results,.rules { padding:12px; margin:12px 0; }
-  .headline { grid-template-columns:auto 1fr; align-items:center; gap:4px 10px; }
-  .headline strong { font-size:23px; }
-  .headline span:last-child { grid-column:1/-1; }
+  .overview { gap:8px; padding:10px; }
+  .headline { grid-template-columns:auto auto 1fr; align-items:center; gap:4px 8px; }
+  .headline strong { font-size:20px; }
+  .headline span:last-child { text-align:right; }
+  .coverage { gap:6px; }
+  .coverage div { padding:6px 8px; }
+  .coverage b { font-size:14px; margin-bottom:1px; }
+  .coverage span { line-height:1.4; }
   .strategy-views { gap:4px; }
-  .strategy-views button { padding:6px; flex:1; }
+  .strategy-views button { padding:5px 2px; font-size:13px; flex:1; }
+  .strategy-views b { margin-left:2px; }
   .evidence-actions { max-width:none; }
   .index-metrics { grid-template-columns:1fr; }
   .index-metrics div { display:flex; flex-wrap:wrap; gap:6px; justify-content:space-between; }

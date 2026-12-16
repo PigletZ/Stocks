@@ -12,8 +12,8 @@
     </header>
     <div v-if="!isLiveAnomaly" class="data-status" aria-live="polite">
       <span class="badge" :class="dashboard?.status">{{ loading ? '加载中…' : statusText }}</span>
-      <span>数据日期 {{ selectedDate || '—' }} · 收盘数据</span>
-      <span>统计同步于 {{ updatedText }}</span>
+      <span class="status-date">数据日期 {{ selectedDate || '—' }} · 收盘数据</span>
+      <span :title="updatedText"><span class="status-date">统计</span>同步<span class="status-long">于 {{ updatedText }}</span><span class="status-short"> {{ shortTime }}</span></span>
       <span v-if="dashboard?.previous">对比 {{ dashboard.previous.date }}</span>
     </div>
     <div v-if="error" class="error" role="alert">{{ error }} <button @click="loadDashboard(selectedDate)">重试</button></div>
@@ -74,6 +74,15 @@ const nextDate = computed(() => dashboard.value?.available_dates.find(d => d > s
 const statusText = computed(() => ({ ready: '统计已就绪', partial: '部分数据待补齐', missing: '所选日期暂无统计' })[dashboard.value?.status || 'missing'])
 const updatedText = computed(() => dashboard.value?.updated_at
   ? new Date(dashboard.value.updated_at).toLocaleString('zh-CN', { hour12: false }) : '—')
+const shortTime = computed(() => {
+  const raw=dashboard.value?.updated_at
+  if(!raw)return '—'
+  const d=new Date(raw)
+  if(!Number.isFinite(+d))return '—'
+  const parts=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',
+    hour:'2-digit',minute:'2-digit',hour12:false}).format(d)
+  return parts.startsWith(selectedDate.value)?parts.slice(11):parts.slice(5)
+})
 
 async function loadDashboard(date?: string) {
   controller?.abort()
@@ -133,21 +142,41 @@ button:disabled { opacity:.4; cursor:default; }
 .unread-count{display:inline-block;margin-left:7px;background:#dc4848;color:#fff;padding:1px 5px;border-radius:9px;font-size:10px}
 .error { background:#7f1d1d; color:#fecaca; padding:12px; border-radius:6px; margin-bottom:16px; }
 .loading-panel { padding:64px; text-align:center; color:#9ca3af; }
+.status-short { display:none; }
 @media(max-width:600px) { .overview { padding:16px; } .date-controls { gap:6px; } button,input { padding:7px 8px; } }
 @media (max-width:600px) {
   .overview { padding:12px; }
-  .page-header { display:grid; gap:8px 6px; grid-template-columns:auto minmax(0,1fr) auto; }
-  .heading { grid-area:1 / 1 / 2 / 3; }
+  .page-header { display:grid; gap:6px; grid-template-columns:auto minmax(0,1fr) auto; }
+  .heading { grid-area:1 / 1 / 2 / 3; pointer-events:none; }
   .heading :is(.eyebrow,p) { display:none; }
   .heading h1 { margin:0; font-size:21px; }
   .date-controls { display:contents; }
   .date-controls input { width:100%; padding:6px; }
   .date-controls :nth-child(4) { grid-area:1 / 2; justify-self:end; }
   .date-controls :nth-child(5) { grid-area:1 / 3; }
-  .data-status { margin:10px 0; padding:8px 0; gap:5px 12px; line-height:1.5; }
-  .tab-nav { width:100%; gap:4px; padding:4px; margin-bottom:12px; }
-  .tab-nav button { flex:1 0 auto; padding:6px 9px; font-size:14px; }
-  .tab-nav.personal button { flex:1 0 22%; padding:6px 3px; }
-  .unread-count { margin-left:3px; }
+  .data-status { margin:7px 0; padding:0; border:0; gap:4px 10px; font-size:12px; color:#a8bbd1; }
+  .data-status>span:last-child { margin-left:auto; }
+  .status-date,.status-long { display:none; }
+  .status-short { display:inline; }
+  .badge { padding:4px 6px; }
+  .tab-nav { width:100%; gap:3px; padding:3px; margin:6px 0 10px; }
+  .tab-nav button { position:relative; flex:1 0 18%; padding:5px 1px; font-size:13px; color:#bdcee4; }
+  .tab-nav.personal button { flex-basis:22%; }
+  .tab-nav .active { color:white; font-weight:600; }
+  .unread-count { position:absolute; top:-4px; right:-3px; margin:0; }
+}
+@media (min-width:601px) and (max-width:960px) and (max-height:500px) {
+  .overview { padding:6px 12px 12px; }
+  .heading h1 { font-size:19px; margin:0; }
+  .heading :is(.eyebrow,p),.status-date,.status-long { display:none; }
+  .status-short { display:inline; }
+  .page-header,.date-controls { gap:6px; }
+  .date-controls input { width:160px; }
+  .date-controls button { padding:5px 10px; font-size:13px; }
+  .data-status { margin:4px 0; padding:0; border:0; }
+  .tab-nav { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); width:100%; padding:2px; gap:2px; margin:4px 0 6px; }
+  .tab-nav.personal { grid-template-columns:repeat(7,minmax(0,1fr)); }
+  .tab-nav button { padding:3px 0; font-size:13px; position:relative; }
+  .unread-count { position:absolute; top:-3px; right:-2px; }
 }
 </style>

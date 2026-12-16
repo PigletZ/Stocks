@@ -10,25 +10,25 @@
 
     <div v-for="group in groups" :key="group.id" class="group">
       <div class="group-title">
-        <span class="group-name" @click="toggleGroup(group.id)">
+        <button type="button" class="group-name" :aria-expanded="!collapsed[group.id]" @click="toggleGroup(group.id)">
           <span class="arrow" :class="{ expanded: !collapsed[group.id] }">▶</span>
           {{ group.name }}（{{ group.stocks.length }}）
-        </span>
+        </button>
         <div class="group-actions">
           <button class="btn-link" @click="openGroupModal('rename', group)">重命名</button>
           <button class="btn-link danger" @click="confirmDeleteGroup(group)">删除</button>
         </div>
       </div>
       <div v-show="!collapsed[group.id]" class="group-items">
-        <div v-for="item in group.stocks" :key="item.code" class="stock-card">
+        <div v-for="item in group.stocks" :key="item.code" class="stock-card" :class="{managing:activeActions===group.id+'-'+item.code}">
           <div class="stock-info">
-            <div class="stock-name">{{ item.name }} <span class="stock-code">{{ item.code }}</span></div>
+            <RouterLink class="stock-name" :to="'/stock/'+item.code">{{ item.name }} <span class="stock-code">{{ item.code }}</span></RouterLink>
             <div class="stock-meta">
               {{ item.exchange }} · {{ item.industry || '无行业' }}
             </div>
             <div v-if="item.close != null" class="stock-quote">
-              <span :class="{ up: (item.change_pct || 0) > 0, down: (item.change_pct || 0) < 0 }">
-                {{ item.close.toFixed(2) }} {{ formatChange(item.change_pct) }}
+              <span class="price" :class="{ up: (item.change_pct || 0) > 0, down: (item.change_pct || 0) < 0 }">
+                {{ item.close.toFixed(2) }} <span>{{ formatChange(item.change_pct) }}</span>
               </span>
               <span v-if="item.turnover_rate != null" class="turnover">换手 {{ item.turnover_rate.toFixed(2) }}%</span>
             </div>
@@ -41,6 +41,8 @@
               <span class="pos-source">{{ item.position.source === 'journal' ? '台账' : '手动' }}</span>
             </div>
           </div>
+          <button class="manage" type="button" :aria-label="item.name+' 操作'" :aria-expanded="activeActions===group.id+'-'+item.code"
+            @click="activeActions=activeActions===group.id+'-'+item.code?'':group.id+'-'+item.code">•••</button>
           <div class="stock-actions">
             <router-link :to="`/stock/${item.code}`" class="btn-link">复盘</router-link>
             <button class="btn-link" @click="openHoldingModal(item)">持仓</button>
@@ -156,6 +158,7 @@ import {
 import BaseModal from '../components/common/BaseModal.vue'
 
 const groups = ref<WatchlistGroup[]>([])
+const activeActions=ref('')
 const collapsed = reactive<Record<number, boolean>>({})
 
 async function load() {
@@ -405,7 +408,11 @@ onMounted(() => {
   align-items: center;
 }
 
+.manage { display:none; }
+button.group-name { background:none; border:0; text-align:left; padding:0; color:inherit; font:inherit; }
 .stock-name {
+  display:block;
+  text-decoration:none;
   font-size: 15px;
   font-weight: 500;
   color: #fff;
@@ -649,9 +656,23 @@ onMounted(() => {
   .group-name { min-height:44px; flex:1; }
   .group-actions { gap:14px; }
   .group-actions button { min-width:44px; }
-  .stock-card { display:block; padding:14px 14px 2px; }
-  .stock-quote,.stock-position { flex-wrap:wrap; }
-  .stock-actions { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); margin-top:10px; border-top:1px solid #36435a; }
+  .group-items { gap:6px; grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr)); }
+  .stock-card { display:grid; grid-template-columns:minmax(0,1fr) 44px; padding:10px 2px 10px 12px; background:#141f31; border:1px solid #24364e; font-variant-numeric:tabular-nums; }
+  .stock-info { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:3px 6px; align-items:center; }
+  .stock-name { font-weight:600; margin:0; font-size:16px; padding:8px 0 14px; margin-block:-8px -14px; z-index:1; }
+  .stock-code { display:inline-block; }
+  .stock-meta { grid-area:2/1; margin:0; color:#9db0cb; }
+  .stock-quote { grid-area:1/2/3/3; flex-direction:column; align-items:flex-end; gap:4px; }
+  .price { display:flex; align-items:center; font-size:16px; gap:5px; font-weight:600; white-space:nowrap; }
+  .price span { font-size:13px; }
+  .turnover { font-size:12px; }
+  .stock-card .up { color:#ff898e; }
+  .stock-card .down { color:#4bd6a3; }
+  .stock-position { grid-column:1/-1; gap:6px; }
+  .manage { align-self:start; display:block; padding:0; min-height:44px; color:#9fc3ed; border:0; background:none; letter-spacing:1px; }
+  .managing { border-color:#526f91; }
+  .stock-actions { display:none; }
+  .managing .stock-actions { display:grid; grid-column:1/-1; grid-template-columns:repeat(4,minmax(0,1fr)); margin:8px 10px -8px 0; border-top:1px solid #36435a; }
   .stock-actions .btn-link { display:grid; place-items:center; min-height:44px; font-size:14px; }
 }
 </style>

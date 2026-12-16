@@ -6,12 +6,12 @@
       <p v-if="data.missing_years.length" class="warn">{{ data.missing_years.join('、') }} 年交易日历缺失，相关日期暂停计算。<RouterLink to="/system?tab=data">查看数据任务</RouterLink></p>
       <p v-if="data.unverified_dates.length" class="warn">{{ data.unverified_dates.length }} 个快照或记录日期无法匹配交易日，未计入收益。</p>
       <section>
-        <header>
+        <header class="returns-head">
           <h2>账户收益</h2>
           <select v-if="periods.length" v-model="start" aria-label="连续收益区间">
             <option v-for="p in periods" :key="p.start" :value="p.start">{{ p.start }} 至 {{ p.end }}</option>
           </select>
-          <button class="primary" @click="edit(selectedDay || data.mark_day || data.through)">补录收盘</button>
+          <button class="primary" :disabled="saving" @click="showEditor">补录收盘</button>
         </header>
         <template v-if="period">
           <div class="metrics">
@@ -27,7 +27,6 @@
             <span>上证指数 {{ pct(tail?.sh) }}</span>
             <span>沪深 300 {{ pct(tail?.csi) }}</span>
           </div>
-          <p>每段从净值 1 开始，按日复合。仅连接连续可核对的交易日，指数缺少同日起点或收盘价时留空。</p>
           <p v-if="period.end!==data.mark_day" class="warn">此区间止于 {{ period.end }}。其他日期的记录见下方日历。</p>
         </template>
         <div v-else class="guide">
@@ -37,7 +36,11 @@
         <p v-if="pendingClose" class="warn">{{ pendingClose.day }} 的完整截图{{!pendingClose.clock?'缺少截图时间':pendingClose.clock<'15:00'?'来自收盘前':'缺少总资产'}}，未用作收盘记录。
           <button type="button" @click="edit(pendingClose.day)">核对这一天</button>
         </p>
-        <p>当日盈亏 = 收盘总资产 − 上一交易日收盘总资产 − 当日净转入。按资金在日末进出计算收益率，盘中大额转账会影响精度。</p>
+        <details class="method">
+          <summary>收益怎么算？</summary>
+          <p>当日盈亏 = 收盘总资产 − 上一交易日收盘总资产 − 当日净转入。按资金在日末进出计算收益率，盘中大额转账会影响精度。</p>
+          <p>每段从净值 1 开始，按日复合。仅连接连续可核对的交易日，指数缺少同日起点或收盘价时留空。</p>
+        </details>
       </section>
       <section class="calendar">
         <header>
@@ -56,7 +59,7 @@
             <button v-if="day.startsWith(month) && dates.has(day)" :class="[tone(dates.get(day)?.pnl),{chosen:selectedDay===day}]"
               :aria-label="day+' '+cell(day)" :disabled="saving" @click="edit(day)">
               <small>{{ Number(day.slice(-2)) }}</small>
-              <b>{{ cell(day) }}</b>
+              <b :class="{long:cell(day).length>7}">{{ cell(day) }}</b>
             </button>
             <span v-else class="blank">{{ day.startsWith(month) ? Number(day.slice(-2)) : '' }}</span>
           </template>
@@ -99,7 +102,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { fetchAccountPerformance, revertAccountClose, saveAccountClose, type AccountDay, type AccountPerformance } from '../api/client'
 import { createLatestLoader } from '../utils/latestLoader'
 import * as echarts from '../utils/charts'
@@ -157,6 +160,9 @@ const weeks=computed(()=>{
   }
   return out
 })
+function showEditor(){
+  nextTick(()=>editor.value?.scrollIntoView({block:'center',behavior:window.matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'}))
+}
 function edit(day:string,scroll=true,refresh=false){
   if(saving.value && !refresh)return
   selectedDay.value=day
@@ -164,7 +170,7 @@ function edit(day:string,scroll=true,refresh=false){
   assets.value=chosen.value?.assets??''
   flow.value=chosen.value?.flow??''
   message.value=''
-  if(scroll)editor.value?.scrollIntoView({block:'center',behavior:'smooth'})
+  if(scroll)showEditor()
 }
 const loader=createLatestLoader<AccountPerformance>({
   pending:v=>loading.value=v,
@@ -231,6 +237,8 @@ button:disabled{opacity:.5}button:hover,.week .chosen{border-color:#60c9ee;backg
 .metrics b,.guide strong{display:block;font-size:20px;color:#eef6ff;overflow-wrap:anywhere}
 .guide strong{font-size:16px}
 .chart{height:245px;margin-top:12px}.compare{justify-content:center;font-size:13px}
+.method{color:#9ccfff;font-size:13px;margin-top:8px}
+.method summary{cursor:pointer}
 .week{display:grid;grid-template-columns:repeat(5,minmax(0,1fr)) minmax(120px,1.4fr);gap:6px;margin-top:6px}
 .week>*{text-align:center;align-self:stretch;min-width:0;padding:6px 2px;overflow-wrap:anywhere}
 .headings,.blank,.subtotal{font-size:12px;color:#9bb1cd}.blank{opacity:.6}.subtotal{align-self:center}
@@ -241,6 +249,12 @@ input{width:100%;color-scheme:dark}
 a{color:#88ceff;text-decoration:none}.contribution{justify-content:space-between;padding:9px 0;border-bottom:1px solid #293b52}
 .returns .gain{color:#ff9195}.returns .loss{color:#51dfab}.returns .warn{color:#ffce87}
 @media(max-width:700px){
+  .returns-head { display:grid; grid-template-columns:1fr auto; }
+  .returns-head select { grid-column:1/-1; grid-row:2; width:100%; }
+  .method { margin-top:2px; }
+  .method summary { padding:12px 0; min-height:44px; }
+  form { scroll-margin-top:58px; }
+  .week button b.long { font-size:10px; letter-spacing:-.3px; }
   section{padding:12px}header{gap:8px}.months{gap:6px}.months button{font-size:20px;padding:3px 14px}
   .metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}.metrics div{padding:9px}.metrics b{font-size:16px}
   .week{grid-template-columns:repeat(5,minmax(0,1fr));gap:3px}.subtotal{grid-column:1/-1;text-align:right;padding:2px}

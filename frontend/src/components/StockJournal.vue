@@ -1,7 +1,8 @@
 <template>
   <section class="dossier">
-    <header>
+    <header class="journal-head">
       <h2>个股交易档案</h2>
+      <button type="button" class="back-chart" @click="emit('chart')">K 线 ↑</button>
       <RouterLink to="/review/journal?tab=trades">交易台账</RouterLink>
       <RouterLink to="/review/journal?tab=returns">账户收益</RouterLink>
     </header>
@@ -75,7 +76,7 @@
 import {computed,ref} from 'vue'
 import type {Bar,StockDossier} from '../api/client'
 const props=defineProps<{data:StockDossier;bars:Bar[]}>()
-const emit=defineEmits<{locate:[day:string]}>()
+const emit=defineEmits<{locate:[day:string];chart:[]}>()
 const filters=[{id:'all',title:'全部'},{id:'trade',title:'成交'},{id:'risk',title:'风险'},{id:'snapshot',title:'仓位'},{id:'audit',title:'复核'}] as const
 const sections=[{key:'counter_evidence',label:'反证'},{key:'supporting_evidence',label:'支持'},{key:'uncertainties',label:'不确定性'},{key:'next_checks',label:'后续核对'}] as const
 const filter=ref<string>('all'), limit=ref(12), expanded=ref(false)
@@ -112,10 +113,18 @@ button{color:#cbdff3;background:#192a40;border:1px solid #334a66;cursor:pointer;
 button[aria-pressed=true],button:hover{color:#8ad9ff;background:#1e3b53;border-color:#559abe}button:disabled{border-color:transparent;color:#b3c2d7;background:none;cursor:default}
 article{display:grid;grid-template-columns:125px minmax(0,1fr);gap:16px;padding:14px 0;align-items:start;border-top:1px solid #283b53}
 article small{display:block}article>div{min-width:0}
+.back-chart{display:none}
+@media(max-width:820px),(max-width:960px) and (max-height:500px){
+  .back-chart{display:block;min-width:56px;color:#7fdbd1}
+  .journal-head { display:grid; grid-template-columns:1fr 1fr; gap:0 12px; }
+  .journal-head button { justify-self:end; }
+  .journal-head a { display:flex; align-items:center; min-height:42px; }
+}
 @media(max-width:700px){
   .dossier{margin:0 10px 24px;padding:12px}.period{padding:10px}header{gap:8px}
   .metrics{grid-template-columns:1fr 1fr;gap:6px;font-size:12px}.metrics>div:first-child{grid-column:1/-1}.metrics b{font-size:15px}
   article{grid-template-columns:1fr;gap:6px}article small{display:inline}article button{justify-self:start}
-  button{padding:7px;font-size:12px}.filters{gap:4px}
+  button{padding:7px;font-size:12px}.filters{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px}
+  .filters button{padding:6px 1px;min-height:44px}
 }
 </style>

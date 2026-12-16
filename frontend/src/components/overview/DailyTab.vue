@@ -1,22 +1,28 @@
 <template>
   <div class="daily-tab">
-    <section class="panel summary">
-      <div class="panel-header"><h2>当日变化</h2><button v-if="!auth.isGuest" :disabled="syncing" @click="syncData">{{ syncing ? '同步中…' : '同步所选日期' }}</button></div>
+    <section class="panel summary" :class="{'summary-ok':current && dashboard.status==='ready'}">
+      <div class="panel-header"><h2>当日变化</h2>
+        <button v-if="current" class="show-summary" :aria-expanded="showSummary" @click="showSummary=!showSummary">{{ showSummary?'收起解读':'查看解读' }}</button>
+        <button v-if="!auth.isGuest" :disabled="syncing" @click="syncData">{{ syncing ? '同步中…' : '同步所选日期' }}</button></div>
       <p v-if="!current">所选日期尚无收盘统计。可选择已有数据日期，或在收盘数据发布后同步。</p>
-      <template v-else>
+      <div v-else class="summary-lines" :class="{shown:showSummary}">
         <p v-for="line in summaryLines" :key="line">{{ line }}</p>
         <p v-if="!previous" class="muted">暂无更早统计，暂不计算变化。</p>
-      </template>
+      </div>
       <p v-if="syncError" class="error" role="alert">{{ syncError }}</p>
       <p v-if="dashboard.status === 'partial'" class="notice">指数、市场广度或成交额尚未齐备。缺失指标显示 —，不会按零计算。</p>
     </section>
 
+    <section v-if="breadth" class="breadth" aria-label="上涨、平盘、下跌家数">
+      <div><span>上涨 <b>{{ number(current?.up) }}</b></span><span>平盘 {{ number(current?.flat) }}</span><span>下跌 <b>{{ number(current?.down) }}</b></span></div>
+      <div class="distribution" aria-hidden="true"><i v-for="(v,i) in breadth" :key="i" :style="{flexGrow:v}"></i></div>
+    </section>
     <section class="metrics-grid" aria-label="市场核心指标">
       <article v-for="metric in metrics" :key="metric.label" class="metric-card">
         <div class="label">{{ metric.label }}</div>
         <strong :class="metric.tone">{{ metric.value }}</strong>
         <div class="comparison">{{ metric.comparison }}</div>
-        <small>{{ metric.note }}</small>
+        <small :class="{summarized:!showSummary && (metric.label!=='上涨占比' || breadth)}">{{ metric.note }}</small>
       </article>
     </section>
 
@@ -91,6 +97,13 @@ import type { OverviewDashboard, DashboardSector } from '../../api/client'
 const props = defineProps<{ dashboard: OverviewDashboard }>()
 const emit = defineEmits<{ refresh: [] }>()
 const current = computed(() => props.dashboard.current)
+const showSummary=ref(false)
+const breadth=computed(()=>{
+  const c=current.value
+  if(!c || c.up==null || c.flat==null || c.down==null || c.up+c.flat+c.down===0)return null
+  if(![c.up,c.flat,c.down].every(n=>Number.isFinite(n) && n>=0))return null
+  return [c.up,c.flat,c.down]
+})
 const previous = computed(() => props.dashboard.previous)
 const shortTerm = computed(() => props.dashboard.short_term)
 const range = ref(20)
@@ -194,16 +207,51 @@ a { color:#60a5fa; text-decoration:none; font-size:13px; } a:hover { color:#93c5
 .up,.metric-card strong.up,.structure-grid strong.up { color:#ef4444; }.down,.metric-card strong.down,.structure-grid strong.down { color:#22c55e; }
 @media(max-width:800px) { .sector-grid { grid-template-columns:1fr; }.metrics-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }.panel { padding:16px; } }
 .index-card { cursor:pointer; }
-@media (max-width:600px) {
-  .daily-tab { gap:12px; }
+.breadth,.show-summary { display:none; }
+@media (max-width:600px), (max-width:960px) and (max-height:500px) {
+  .daily-tab { gap:10px; }
+  .summary-ok { order:0; }
+  .summary:not(.summary-ok) { order:-4; }
+  .breadth { display:grid; gap:7px; order:-3; padding:6px 2px 2px; }
+  .breadth>div { display:flex; justify-content:space-between; align-items:center; color:#a7bbd4; font-size:12px; }
+  .breadth b { font-size:16px; }
+  .breadth span:first-child { color:#ff898e; }
+  .breadth span:last-child { color:#48d6a6; }
+  .distribution { border-radius:6px; overflow:hidden; background:#29374d; }
+  .distribution i { flex-basis:0; height:6px; background:#71829a; }
+  .distribution i:first-child { background:#eb686d; }
+  .distribution i:last-child { background:#24b884; }
+  .metrics-grid { order:-2; }
+  .indices-grid { order:-1; }
+  .summary .show-summary { display:block; margin-left:auto; }
+  .summary .panel-header { margin:0; gap:4px; }
+  .summary button { font-size:13px; padding:5px 8px; }
+  .summary .summary-lines:not(.shown),.metric-card small.summarized { display:none; }
+  .summary p { margin-top:8px; }
   .panel { padding:14px; }
   .panel-header { gap:8px; margin-bottom:10px; }
   .metrics-grid,.indices-grid,.structure-grid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
-  .metric-card,.index-card { padding:12px; }
-  .metric-card strong { margin:8px 0; font-size:clamp(19px,5.4vw,24px); }
+  .metric-card,.index-card { padding:10px 11px; }
+  .metric-card strong { margin:4px 0; font-size:clamp(19px,5.4vw,24px); }
+  .metric-card .comparison { color:#b0c2d8; }
+  .metrics-grid .metric-card:nth-child(3) strong { color:#ff8b91; }
+  .metrics-grid .metric-card:nth-child(4) strong { color:#42d699; }
   .index-card { gap:6px; justify-content:space-between; }
   .index-card>strong { font-size:17px; }
   .index-card>span::after { content:' ↗'; color:#86b4e8; }
   .structure-grid>div { padding:10px; }
+}
+@media (min-width:601px) and (max-width:960px) and (max-height:500px) {
+  .daily-tab { gap:6px; }
+  .breadth { display:flex; gap:14px; padding:2px; align-items:center; }
+  .breadth>div:first-child { gap:14px; }
+  .distribution { flex:1; }
+  .metrics-grid { grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; }
+  .metric-card { display:grid; grid-template-columns:1fr auto; align-items:center; gap:4px; padding:9px; }
+  .metric-card strong { margin:0; font-size:17px; }
+  .metric-card :is(.comparison,small) { grid-column:1/-1; }
+  .indices-grid { grid-template-columns:repeat(auto-fit,minmax(120px,1fr)); }
+  .index-card>strong { font-size:15px; }
+  .index-card { gap:3px; padding:8px; }
 }
 </style>
