@@ -22,6 +22,7 @@
     </nav>
     <div v-if="loading" class="loading-panel">正在整理市场数据…</div>
     <div v-else-if="dashboard" :key="selectedDate">
+      <DailyBrief v-if="activeTab==='daily' && selectedDate && !auth.isGuest" :day="selectedDate" />
       <DailyTab v-if="activeTab === 'daily'" :dashboard="dashboard" @refresh="loadDashboard(selectedDate)" />
       <ShortTermTab v-if="activeTab==='short-term'" :date="selectedDate" :mode="anomalyMode" @mode-change="changeAnomalyMode" @changed="refreshUnread" />
       <LimitTab v-if="activeTab === 'limit-up'" title="涨停股票" type="up" :trade-date="selectedDate" @add-watchlist="addToWl" />
@@ -40,6 +41,7 @@ const auth=useAuthStore()
 import { ref, computed, defineAsyncComponent, onUnmounted, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import DailyTab from '../components/overview/DailyTab.vue'
+import DailyBrief from '../components/DailyBrief.vue'
 import LimitTab from '../components/overview/LimitTab.vue'
 import TopGainersTab from '../components/overview/TopGainersTab.vue'
 import { fetchOverviewDashboard, addToWatchlist,fetchShortTermUnread } from '../api/client'

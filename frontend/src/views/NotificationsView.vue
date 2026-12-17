@@ -1,6 +1,7 @@
 <template>
   <div class="notifications-page">
     <header class="page-heading"><div><span class="eyebrow">与你有关的变化</span><h1>提醒中心</h1><p>先处理重要变化，再打开原始依据核对。</p></div><div class="tools"><label>截至日期<input type="date" :value="date" :max="today" @change="change({date:input($event)})" /></label><button :disabled="loading" @click="refreshActive">{{ loading?'更新中…':'刷新' }}</button></div></header>
+    <PushSettings />
     <p v-if="error" class="message error" role="alert">{{ error }}</p><p v-if="notice" class="message success" role="status">{{ notice }}</p>
     <nav class="view-tabs" aria-label="提醒中心视图"><button :class="{active:!outcomeView&&!weeklyView}" @click="change({view:'inbox'})">待处理提醒</button><button :class="{active:outcomeView}" @click="change({view:'outcomes'})">效果回看</button><button :class="{active:weeklyView}" @click="change({view:'weekly'})">每周复盘</button></nav>
     <WeeklyReviewPanel v-if="weeklyView" :week="date" :refresh-token="weeklyRefresh" @week-change="change({date:$event})" />
@@ -29,6 +30,7 @@
   </div>
 </template>
 <script setup lang="ts">
+import PushSettings from '../components/PushSettings.vue'
 import {computed,defineAsyncComponent,onMounted,onUnmounted,ref,watch} from 'vue'
 import {useRoute,useRouter} from 'vue-router'
 import {fetchNotifications,saveHoldingMonitor,setShortTermState,updateReviewReminder,markRevisionReminder} from '../api/client'

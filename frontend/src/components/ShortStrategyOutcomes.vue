@@ -13,6 +13,18 @@
       <p v-if="!report.archive_days">完整收盘数据到齐后，自动保存当天榜单。到期后可查看前排和全榜表现。</p>
       <template v-else>
       <p>{{ report.from }} 至 {{ report.through }} · {{ report.archive_days }} 期榜单。次日开盘至第 {{ report.horizon }} 个交易日收盘，扣除 {{ report.cost_pct }}% 双边费用。</p>
+      <p v-if="(report.groups.top5?.days||0)<20" class="pending">前 5 仅 {{report.groups.top5?.days||0}} 个可模拟信号日，样本不足，持有期可能重叠。</p>
+      <p v-if="report.rolling?.length===2 && report.rolling.every(w=>w.state==='ready' && (w.excess??0)<0)" class="pending">表现预警 · 20 日和 60 日观察组合均落后基准，建议复核。未改变策略参数。</p>
+      <details>
+        <summary>策略稳定性 · 滚动表现与版本</summary>
+        <p>前 5 观察组合对比现有沪深基准，按连续日结计算，缺口不跨越。仅作模拟观察。</p>
+        <p v-for="w in report.rolling" :key="w.window">{{w.window}} 日 ·
+          <template v-if="w.state==='ready'">超额 {{signed(w.excess??null,' 个百分点')}} · 窗口回撤 {{signed(w.drawdown??null,'%')}} · 最长连亏 {{w.streak}} 日</template>
+          <template v-else>{{w.state==='short'?'仅积累 '+w.available+' 日':'日结待核对'}}</template>
+        </p>
+        <p>前 5 信号分组 · 上涨占比按信号日上涨与下跌家数计算，各版本所处市场不同。</p>
+        <p v-for="(g,k) in report.partitions" :key="k">{{k}} · {{g.days}} 个可比日 · 净超额 {{signed(g.net_excess_pct,' 个百分点')}} · 平均回撤 {{signed(g.drawdown_pct,'%')}}</p>
+      </details>
       <div class="controls" aria-label="效果分组">
         <button :aria-pressed="!byEvidence" @click="byEvidence = false">榜单排名</button>
         <button :aria-pressed="byEvidence" @click="byEvidence = true">指数与同行</button>
@@ -33,6 +45,10 @@
         </table>
       </div>
       <p v-if="byEvidence">同行对照使用当日创业板、科创板和北交所已保存的行业佐证。</p>
+      <p v-if="byEvidence && (report.rechecked?.aligned || report.rechecked?.inactive)">原榜指数待核对中，事后补核共振 {{report.rechecked?.aligned?.total || 0}} 条，未共振 {{report.rechecked?.inactive?.total || 0}} 条。上表仍保留冻结时的分组。</p>
+      <template v-if="byEvidence">
+        <p v-for="(g,k) in report.rechecked" :key="k">事后补核 · {{k==='aligned'?'共振':'未共振'}} · {{g?.days}} 个可比日 · {{g?.simulated}} 个可模拟样本 · 净超额 {{signed(g?.net_excess_pct??null,' 个百分点')}}</p>
+      </template>
       <p v-for="row in byEvidence ? [] : report.comparisons" :key="row.against">
         同日对照 前 5 对 {{ labels[row.against] }} · {{ row.days }} 个可比日
         <template v-if="row.difference_pct != null"> · 净超额差 {{ signed(row.difference_pct, ' 个百分点') }}</template>

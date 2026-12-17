@@ -16,7 +16,7 @@ from .price_basis import positive_decimal
 from .review_records import chunks
 from .runtime_state import utc_now
 from .stock_filters import is_cyb, is_delisted_stock, is_kcb, is_main_board, is_new_stock, is_st_stock
-from .strategy_index_confirmation import INDEX_RULES, confirmation, index_contexts
+from .strategy_index_confirmation import INDEX_RULES, confirmation, index_contexts, review_indices
 from .strategy_rules import DEFAULT_RULES as RULES, as_of, compile_rules, timeline, version_view
 
 
@@ -213,12 +213,14 @@ def _selection(session, target, now, calendar, *, history_days=RULES['history_da
     return result, sessions
 
 
-def archived_page(session, record, page):
+def archived_page(session, record, page, calendar=None):
     payload = json.loads(record.payload_json)
     pages = max(1, (len(payload['items']) + PAGE_SIZE - 1) // PAGE_SIZE)
     page = min(page, pages)
     start = (page - 1) * PAGE_SIZE
     rows = payload['items'][start:start + PAGE_SIZE]
+    review_indices(session, record.trade_date, rows, calendar or EtfService().cached_trade_dates,
+                   payload.get('index_rules'))
     watched = set(session.exec(select(WatchlistItem.stock_code).where(
         WatchlistItem.stock_code.in_([row['code'] for row in rows])))) if rows else set()
     return {**payload, 'page': page, 'pages': pages, 'snapshot_at': utc(record.captured_at).isoformat(),
@@ -236,7 +238,7 @@ def discover(session, target=None, page=1, now=None, calendar=None, view='candid
     if view == 'candidate' and not capture and archive_day:
         archive = session.get(StrategyShortSnapshot, archive_day)
         if archive is not None:
-            return {**result, **archived_page(session, archive, page),
+            return {**result, **archived_page(session, archive, page, calendar),
                     'dates': selection['dates'], 'latest_closed': selection['latest_closed'],
                     'latest_available': selection['latest_available']}
     if selection['status'] != 'ready':

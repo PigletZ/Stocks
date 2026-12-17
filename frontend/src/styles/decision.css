@@ -1,0 +1,34 @@
+.desk { color:#dce9f9; font-size:14px; line-height:1.65; font-variant-numeric:tabular-nums; margin:12px 0; overflow-wrap:anywhere; min-width:0; }
+.desk header,.desk .line { display:flex; flex-wrap:wrap; gap:6px 14px; align-items:center; margin:6px 0; }
+.desk header>div:first-child,.desk .line>span:first-of-type { margin-right:auto; }
+.desk h2 { font-size:20px; }
+.desk h3 { font-size:16px; }
+.desk p,.desk small { color:#a1b5d0; font-size:13px; margin:4px 0; }
+.desk .warn,.desk [role=alert] { color:#f7c371; }
+.desk .risk { color:#ff9098; }
+.desk .good { color:#6bdac5; }
+.desk section,.desk details { padding:16px; border-radius:12px; background:#0e1929; border:1px solid #26384e; margin:10px 0; scroll-margin-top:110px; }
+.desk details details { padding:8px 10px; background:#101e32; }
+.desk summary { cursor:pointer; color:#c8dcf6; font-weight:550; }
+.desk article { border-top:1px solid #293a50; margin-top:10px; padding-top:9px; }
+.desk .metrics,.desk .fields { display:grid; gap:8px; grid-template-columns:repeat(3,minmax(0,1fr)); margin:10px 0; }
+.desk .metrics div { background:#152439; border-radius:9px; padding:10px 12px; }
+.desk b { display:block; font-size:19px; color:#e6f1ff; }
+.desk .stress b { font-size:15px; color:#56d4ae; }
+.desk button,.desk input,.desk textarea { padding:8px 12px; color:#c5dafa; border:1px solid #314863; border-radius:8px; background:#17283d; }
+.desk .primary { color:#102b30; background:#63daca; font-weight:600; }
+.desk label { display:grid; gap:5px; font-size:13px; margin:7px 0; color:#baccdf; min-width:0; }
+.desk .fields { grid-template-columns:repeat(2,minmax(0,1fr)); }
+.desk input,.desk textarea { width:100%; min-width:0; color-scheme:dark; }
+.desk a { color:#80c7ff; text-decoration:none; padding:4px 4px 4px 0; }
+@media(max-width:680px){
+  .desk { font-size:13px; }
+  .desk section,.desk details { padding:11px 10px; }
+  .desk small { font-size:11px; }
+  .desk .metrics { gap:4px; }
+  .desk .metrics div { padding:7px; display:flex; flex-direction:column; justify-content:space-between; }
+  .desk b { font-size:16px; }
+  .desk .stress b { font-size:12px; }
+  .desk button,.desk input { padding:6px; }
+  .desk summary { min-height:36px; line-height:1.6; padding:6px 0; }
+}

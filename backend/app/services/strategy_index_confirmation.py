@@ -2,6 +2,7 @@
 from collections import defaultdict
 from decimal import Decimal
 from math import isfinite
+from datetime import timedelta
 
 from sqlmodel import select
 
@@ -64,3 +65,28 @@ def confirmation(context, stock_change):
         'average_distance_pct': float(distance) if distance is not None else None,
         'excess_pct': float(excess) if excess is not None else None,
     }
+
+
+def review_indices(session, day, rows, calendar, rules):
+    """Enrich a deserialized copy. Only use the signal day's prior official sessions."""
+    targets = list(rows)
+    for row in rows:
+        for peer in row.get('peer_evidence') or []:
+            targets.extend(peer.get('examples', []))
+    missing = [r for r in targets if r.get('index_confirmation', {}).get('status') == 'unknown'
+               and r.get('daily_change_pct') is not None]
+    if not missing or rules != INDEX_RULES:
+        return
+    cached = calendar(day - timedelta(days=35), day)
+    days = sorted({d for d in cached[0] if d <= day}) if cached else []
+    if len(days) < INDEX_RULES['baseline_days'] + 1 or days[-1] != day:
+        return
+    by_code = {c['code']: c for c in index_contexts(session, days).values()}
+    for row in missing:
+        old = row['index_confirmation']
+        context = by_code.get(old['code'])
+        if not context or old.get('date') != str(day):
+            continue
+        new = confirmation(context, Decimal(str(row['daily_change_pct'])))
+        if new['status'] != 'unknown':
+            row['index_confirmation'] = {**new, 'rechecked': True, 'original': old}

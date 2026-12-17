@@ -23,6 +23,27 @@ def checked_event(session,event_id,day):
 router = APIRouter()
 
 
+class Device(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    endpoint: str
+    action: Literal['enable', 'disable', 'status']
+
+
+@router.get('/push-key')
+def push_key():
+    from ..services.risk_push import signing_key, public_key
+    try:
+        return {'key': public_key(signing_key())}
+    except (OSError, ValueError, ImportError):
+        raise HTTPException(503, '尚未配置设备推送')
+
+
+@router.post('/push-device')
+def change_device(body: Device, session: Session = Depends(get_session)):
+    from ..services.risk_push import registration
+    return registration(session, body.endpoint, body.action)
+
+
 @router.get('/summary')
 def summary(session:Session=Depends(get_session)):
     result=NotificationService().get(session,page_size=1,focus='recent')

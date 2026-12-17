@@ -9,9 +9,47 @@ from ..database import get_session
 from ..models import HoldingReconciliationSnapshot, Stock
 from ..validation import parse_iso_date
 from ..services.journal_service import JournalService
+from ..services import decision_review
 from ..services import account_returns, holding_reconciliation, trade_drafts, trade_fees as fees
 
 router = APIRouter()
+
+
+@router.get('/cockpit')
+def cockpit(session: Session = Depends(get_session)):
+    return decision_review.cockpit(session)
+
+
+@router.post('/plans')
+def plan(body: decision_review.PlanInput, session: Session = Depends(get_session)):
+    return decision_review.save_plan(session, body)
+
+
+class Retire(BaseModel):
+    code: str = Field(pattern=r'^[0-9]{6}$')
+    previous: StrictInt = Field(gt=0)
+
+
+@router.post('/plans/retire')
+def retire(body: Retire, session: Session = Depends(get_session)):
+    return decision_review.save_plan(session, body, retire=True)
+
+
+@router.get('/discipline')
+def discipline(session: Session = Depends(get_session)):
+    return decision_review.execution_summary(session)
+
+
+@router.get('/briefing/{day}')
+def brief(day: date, session: Session = Depends(get_session)):
+    return decision_review.briefing(session, day)
+
+
+@router.get('/research/{code}')
+def research(code: str, session: Session = Depends(get_session)):
+    if len(code) != 6 or not code.isascii() or not code.isdigit():
+        raise HTTPException(422, '股票代码应为六位数字')
+    return decision_review.fundamentals(session, code)
 
 
 class NoteIn(BaseModel):

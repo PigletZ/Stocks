@@ -85,7 +85,9 @@
         <div class="outcome-grid">
           <div v-for="result in outcomes" :key="result.horizon">
             <strong>{{ result.horizon }} 个交易日</strong>
-            <p>{{ result.samples }} 只有可比结果 · {{ result.pending }} 只待到期 · {{ result.unavailable }} 只资料不足</p>
+            <p>{{ result.samples }} 只可比 · {{ result.pending }} 只待到期 · {{ result.unavailable }} 只资料不足</p>
+            <p v-if="result.days<20">仅 {{result.days}} 个可比信号日，暂不判断修复效果和 AI 优劣。</p>
+            <p v-else-if="result.average_excess!=null && result.average_excess<0">首次触发组平均表现落后同业对照，请复查估值依据。</p>
             <p v-if="result.average_excess != null && result.average_drawdown != null">
               相对表现 {{ signed(result.average_excess * 100, ' 个百分点') }} · 未跑赢 {{ result.underperformed }} 只
               · 平均最大回撤 {{ signed(result.average_drawdown * 100, '%') }}

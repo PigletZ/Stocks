@@ -231,7 +231,7 @@ class TushareStockService:
             )
             if include_bars:
                 values = {field: self._to_float(row.get(field)) for field in ('open', 'high', 'low', 'close')}
-                volume = self._to_float(row.get('vol'))
+                volume = self._to_float(row.get('vol'), 100)  # daily returns lots, store shares
                 if all(value is not None and value > 0 for value in (*values.values(), volume)):
                     bars.append(Bar(stock_code=code, timestamp=datetime.combine(trade_date, datetime.min.time()),
                                     interval='1d', volume=volume, **values))

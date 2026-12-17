@@ -89,7 +89,7 @@
                       <button class="index-trigger" :class="{ aligned: item.index_confirmation.status === 'aligned' }"
                         :aria-expanded="isExpanded(item.code, 'index')" :aria-controls="'index-' + item.code"
                         @click="toggleEvidence(item.code, 'index')">
-                        {{ indexLabels[item.index_confirmation.status] }}
+                        {{ indexLabels[item.index_confirmation.status] }}{{ item.index_confirmation.rechecked?' · 事后核对':'' }}
                       </button>
                       <button v-if="item.peer_evidence?.some(board => board.pool)" class="peer-trigger"
                         :aria-expanded="isExpanded(item.code, 'peer')" :aria-controls="'peer-' + item.code"
@@ -120,6 +120,7 @@
                   <td colspan="5">
                     <section :id="'index-' + item.code" :aria-label="item.name + '指数背景'">
                       <h3>{{ item.index_confirmation.name }} · {{ item.index_confirmation.date }}</h3>
+                      <p v-if="item.index_confirmation.rechecked" class="notice">冻结时指数资料不足。按现有缓存补核当日共振，未变更原榜及当时证据。</p>
                       <div class="index-metrics">
                         <div><strong>{{ signed(item.index_confirmation.change_pct, '%') }}</strong><small>指数日涨幅</small></div>
                         <div><strong>{{ signed(item.index_confirmation.average_distance_pct, '%') }}</strong><small>指数距前 {{ data.index_rules.baseline_days }} 日均价</small></div>
@@ -146,7 +147,7 @@
                             <li v-for="example in board.examples" :key="example.code">
                               <router-link :to="{ name: 'stock-detail', params: { code: example.code } }">{{ example.name }} {{ example.code }}</router-link>
                               <small>+{{ example.daily_change_pct.toFixed(2) }}% · {{ example.amount_multiple.toFixed(2) }} 倍 · {{ yuan(example.amount) }}</small>
-                              <small v-if="example.index_confirmation.status === 'aligned'" class="peer-index">与{{ example.index_confirmation.name }}共振</small>
+                              <small v-if="example.index_confirmation.status === 'aligned'" class="peer-index">与{{ example.index_confirmation.name }}共振{{example.index_confirmation.rechecked?' · 事后核对':''}}</small>
                             </li>
                           </ul>
                           <small v-if="board.matches > board.examples.length">展示放量倍数最高的 {{ board.examples.length }} 只</small>

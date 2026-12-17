@@ -562,6 +562,27 @@ class TradeJournal(SQLModel, table=True):
     created_at: datetime = Field(default_factory=datetime.utcnow)
 
 
+class RiskSubscription(SQLModel, table=True):
+    __tablename__ = 'risk_subscription'
+    fingerprint: str = Field(primary_key=True)
+    endpoint: str
+    created_at: datetime
+    delivered: str = '{}'
+    retry_at: Optional[datetime] = None
+    failures: int = 0
+
+
+class DecisionPlan(SQLModel, table=True):
+    __tablename__ = 'decision_plan'
+    __table_args__ = (UniqueConstraint('code', 'previous'),)
+    id: Optional[int] = Field(default=None, primary_key=True)
+    code: str = Field(index=True)
+    previous: int
+    created_at: datetime
+    content: str
+    retired: bool = False
+
+
 class JournalAccountClose(SQLModel, table=True):
     """User-confirmed closing assets and external cash flow, separate from broker snapshots."""
     __tablename__ = 'journal_account_close'

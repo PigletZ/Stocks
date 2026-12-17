@@ -6,6 +6,7 @@ from datetime import date, datetime, timedelta
 from ..database import get_session
 from ..validation import parse_iso_date
 from ..models import Stock, StockDailyQuote, Bar
+from ..services.daily_volume import daily_volume
 from ..services.tushare_stock_service import TushareStockService
 
 router = APIRouter()
@@ -387,6 +388,7 @@ def get_stock_daily_history(
     for bar in bars:
         trade_date = bar.timestamp.date().isoformat()
         q = quote_map.get(trade_date)
+        volume, basis = daily_volume(bar, q)
         result.append(
             {
                 "trade_date": trade_date,
@@ -395,7 +397,8 @@ def get_stock_daily_history(
                 "high": bar.high,
                 "low": bar.low,
                 "close": bar.close,
-                "volume": bar.volume,
+                "volume": volume,
+                "volume_basis": basis,
                 "amount": q.amount if q else None,
                 "change_pct": q.change_pct if q else None,
                 "turnover_rate": q.turnover_rate if q else None,

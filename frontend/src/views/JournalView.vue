@@ -7,12 +7,14 @@
         <button class="tab-btn" :class="{ active: tab === 'note' }" @click="switchTab('note')">复盘笔记</button>
         <button class="tab-btn" :class="{ active: tab === 'trades' }" @click="switchTab('trades')">交易台账</button>
         <button class="tab-btn" :class="{ active: tab === 'positions' }" @click="switchTab('positions')">当前持仓</button>
+        <button class="tab-btn" :class="{ active: tab === 'plans' }" @click="switchTab('plans')">风险计划</button>
         <button class="tab-btn" :class="{ active: tab === 'analysis' }" @click="switchTab('analysis')">交易分析</button>
         <button class="tab-btn" :class="{ active: tab === 'returns' }" @click="switchTab('returns')">账户收益</button>
       </div>
     </div>
 
-    <AccountReturns v-if="tab==='returns'" />
+    <DecisionDesk v-if="tab==='plans'" />
+    <AccountReturns v-else-if="tab==='returns'" />
     <template v-else>
     <p v-if="statsReady && (stats.estimated_fees || stats.pending_fees)" class="check">
       成交费用 · {{ stats.estimated_fees }} 笔预估，{{ stats.pending_fees }} 笔待补。持仓成本暂含预估，待补部分暂按零计。
@@ -187,6 +189,7 @@
       </div>
     </div>
 
+    <DisciplinePanel v-if="tab==='analysis'" :key="journalVersion" />
     <TradeAnalysisPanel v-if="tab === 'analysis'" :journal-version="journalVersion" />
     <!-- 当前持仓 -->
     <div v-show="tab === 'positions'">
@@ -220,6 +223,8 @@
 </template>
 
 <script setup lang="ts">
+import DecisionDesk from '../components/DecisionDesk.vue'
+import DisciplinePanel from '../components/DisciplinePanel.vue'
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import MobileSection from '../components/layout/MobileSection.vue'
 import { createLatestLoader } from '../utils/latestLoader'
@@ -251,7 +256,7 @@ import {
   type PositionItem,
 } from '../api/client'
 
-type Tab = 'note' | 'trades' | 'positions' | 'analysis' | 'returns'
+type Tab = 'note' | 'trades' | 'positions' | 'analysis' | 'returns' | 'plans'
 const tab = ref<Tab>('note')
 const dataError = ref('')
 const statsReady = ref(false)
@@ -571,7 +576,7 @@ function switchTab(t: Tab) {
   router.replace({ query: { ...route.query, tab: t === 'note' ? undefined : t } })
 }
 watch(() => route.query.tab, value => {
-  tab.value = value === 'trades' || value === 'positions' || value === 'analysis' || value === 'returns' ? value : 'note'
+  tab.value = value === 'trades' || value === 'positions' || value === 'analysis' || value === 'returns' || value==='plans' ? value : 'note'
   if (tab.value === 'trades') loadTrades()
   if (tab.value === 'positions') loadPositions().catch(() => { dataError.value = '持仓加载失败，请刷新重试。' })
 }, { immediate: true })
@@ -950,7 +955,7 @@ onUnmounted(() => { noteRequest++; statsRequest++; monthLoader.dispose(); trades
   .page { padding: 12px; }
   .page-header { display:contents; }
   .page-header h1 { margin:0 0 5px; }
-  .tab-nav { display:grid; width:100%; grid-template-columns:repeat(5,minmax(0,1fr)); gap:4px;
+  .tab-nav { display:grid; width:100%; grid-template-columns:repeat(3,minmax(0,1fr)); gap:4px;
     position:sticky; top:0; z-index:4; padding:5px 0 8px; background:#0b0f19; }
   .tab-btn { padding:9px 0; font-size:13px; min-height:44px; }
   .trade-editor { scroll-margin-top:6px; }

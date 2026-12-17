@@ -63,6 +63,7 @@ export interface Bar {
   close: number
   volume: number
   adjusted: boolean
+  volume_basis?: 'shares'|'converted'|'unknown'
 }
 
 export interface StockListItem {
@@ -654,6 +655,7 @@ export async function deleteWatchlistGroup(id: number): Promise<{ message: strin
 }
 
 export interface StrategyIndexConfirmation {
+  rechecked?: boolean
   code: string
   name: string
   date: string
@@ -790,6 +792,9 @@ export interface ShortPortfolio extends PortfolioSummary {
   } | null
 }
 export interface ShortArchiveReport {
+  partitions?: Record<string,ShortArchiveMetrics>
+  rolling?: {window:number;state:string;available?:number;excess?:number;drawdown?:number;streak?:number}[]
+  rechecked?: Partial<Record<'aligned' | 'inactive', ShortArchiveMetrics>>
   archive_days: number; from: string | null; through: string | null; as_of: string
   horizon: number; cost_pct: number; groups: Partial<Record<ShortArchiveCohort, ShortArchiveMetrics>>
   calendar: { date: string; state: 'frozen' | 'closed' | 'unknown' | 'pending' | 'retry' | 'missing'; note: string; checked_at: string | null }[]

@@ -115,6 +115,7 @@
       </div>
     </section>
     <template v-if="!auth.isGuest">
+      <StockResearch :key="code" :code="code" />
       <p v-if="journalError" class="error">交易档案加载失败 <button @click="loadJournal">重试</button></p>
       <div v-if="journal" ref="journalSection" class="journal-section">
         <StockJournal :key="code" :data="journal" :bars="bars" @locate="locate" @chart="jumpToChart" />
@@ -129,6 +130,7 @@ import { useRoute } from 'vue-router'
 import type { SeriesMarker } from 'lightweight-charts'
 import ChartPanel, {type ChartTooltipExtra} from '../components/ChartPanel.vue'
 import StockJournal from '../components/StockJournal.vue'
+import StockResearch from '../components/StockResearch.vue'
 import { createLatestLoader } from '../utils/latestLoader'
 import { changeText, closeChange, compactNumber, priceText } from '../utils/candleSeries'
 import { fetchStockDossier, fetchBars, syncBars, fetchStock, recordRecentView } from '../api/client'

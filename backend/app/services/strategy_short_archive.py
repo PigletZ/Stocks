@@ -17,9 +17,11 @@ from .runtime_state import utc_now
 from .strategy_discovery import _history, discover
 from .strategy_archive_status import archive_calendar, reconcile_recent, record_attempt, record_unsaved
 from .strategy_execution import HORIZON, ROUND_TRIP_COST_PCT, adjusted_close, execution_path, opening_data
-from .strategy_index_confirmation import INDEX_BY_MARKET
+from .strategy_index_confirmation import INDEX_BY_MARKET, review_indices
 from .strategy_portfolio_ledger import read_portfolio
 from .strategy_price_limits import daily_limits
+from .strategy_health import rolling
+from ..models import MarketDailyStat
 
 
 MAX_DAYS = 30
@@ -54,6 +56,12 @@ def archive_short_list(session, now=None, calendar=None):
             or coverage['quoted'] < .90 * coverage['universe'] or coverage['evaluated'] < .85 * coverage['liquid']):
         record_unsaved(session, day, instant, result['status'])
         record_progress(deferred=1, message=f'{day} 收盘报价或复权覆盖不足，等待下次重试')
+        return False
+    # 17:30 may precede the 18:30 index catch-up. Retry at 20:30 with a fallback
+    # for persistent upstream gaps. Never touch a previously published ranking.
+    if current.hour < 19 and any(r['index_confirmation']['status'] == 'unknown' for r in result['items']):
+        record_attempt(session, day, instant, 'retry', '等待同日指数补齐，晚间重试')
+        record_progress(deferred=1, message='收盘指数未齐，等待晚间重试')
         return False
     payload = {key: result[key] for key in (
         'date', 'status', 'total', 'counts', 'items', 'coverage', 'rules', 'rule_version', 'index_rules', 'peer_min_amount',
@@ -127,7 +135,8 @@ def archive_outcomes(session, as_of=None, now=None, calendar=None):
         raise ValueError('不能查看未来的策略效果')
     archives = list(reversed(session.exec(select(StrategyShortSnapshot).where(
         StrategyShortSnapshot.trade_date <= target).order_by(StrategyShortSnapshot.trade_date.desc()).limit(MAX_DAYS)).all()))
-    signals = [(record.trade_date, json.loads(record.payload_json)['items']) for record in archives]
+    payloads = {r.trade_date: json.loads(r.payload_json) for r in archives}
+    signals = [(day, data['items']) for day, data in payloads.items()]
     read_calendar = calendar or EtfService().cached_trade_dates
     result = {'archive_days': len(archives), 'from': str(signals[0][0]) if signals else None,
               'through': str(signals[-1][0]) if signals else None, 'as_of': str(target),
@@ -150,8 +159,13 @@ def archive_outcomes(session, as_of=None, now=None, calendar=None):
         IndexDaily.code, IndexDaily.trade_date, IndexDaily.close,
     ).where(IndexDaily.code.in_(index_codes), IndexDaily.trade_date.in_(needed)))} if needed else {}
     cohorts = defaultdict(list)
+    checked = defaultdict(list)
+    partitions = defaultdict(list)
+    markets = {m.stat_date: m for m in session.exec(select(MarketDailyStat).where(
+        MarketDailyStat.stat_date.in_(list(payloads))))}
     scenarios = defaultdict(list)
     for day, rows in signals:
+        review_indices(session, day, rows, read_calendar, payloads[day].get('index_rules'))
         window = ranges.get(day)
         for row in rows:
             code = row['code']
@@ -175,8 +189,22 @@ def archive_outcomes(session, as_of=None, now=None, calendar=None):
                         trade = outcome if name == 'base' else execution_path(
                             *arguments, **rules, cost_pct=fee, slippage_pct=slippage)
                         scenarios[name].append((day, *trade))
+            evidence = row['index_confirmation']
+            if row['rank'] <= 5:
+                version = payloads[day].get('rule_version', 1)
+                partitions['规则 v' + str(version)].append((day, *outcome))
+                market = markets.get(day)
+                if market and market.up + market.down:
+                    label = '上涨家数占比不足四成' if market.up / (market.up + market.down) < .4 else '上涨家数占比至少四成'
+                    partitions[label].append((day, *outcome))
+            if evidence.get('rechecked'):
+                checked[evidence['status']].append((day, *outcome))
+                row = {**row, 'index_confirmation': evidence['original']}
             for group in memberships(row):
                 cohorts[group].append((day, *outcome))
+    result['rechecked'] = {key: summarize(samples) for key, samples in checked.items()}
+    result['partitions'] = {key: summarize(samples) for key, samples in partitions.items()}
+    result['rolling'] = rolling(session, signals[-1][0], read_calendar)
     result['groups'] = {group: summarize(cohorts[group]) for group in COHORTS}
     result['comparisons'] = [same_day_comparison(cohorts['top5'], cohorts[key], key) for key in ('rank6_10', 'after10')]
     result['scenarios'] = [{'id': name, 'fee_pct': float(fee), 'slippage_pct': float(slippage), **summarize(scenarios[name])}

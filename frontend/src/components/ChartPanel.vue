@@ -25,7 +25,9 @@
       </div>
     </div>
     <div ref="container" class="plot" aria-label="日 K 线与成交量">
-      <div v-if="selected" class="volume" :style="axisSize"><span>成交量</span> {{compactNumber(selected.bar.volume)}}</div>
+      <div v-if="selected" class="volume" :style="axisSize"><span>成交量</span>
+        {{ selected.bar.volume_basis==='unknown'?'单位待核对':compactNumber(selected.bar.volume)+(selected.bar.volume_basis?' 股':'') }}
+      </div>
     </div>
   </div>
 </template>
@@ -108,7 +110,7 @@ function draw() {
   const slice=visible.value
   candles.setMarkers([])
   candles.setData(slice.map(({time,bar})=>({time,open:bar.open,high:bar.high,low:bar.low,close:bar.close})))
-  volume.setData(slice.map(({time,bar})=>({
+  volume.setData(slice.map(({time,bar})=>bar.volume_basis==='unknown'?{time}:({
     time,value:bar.volume,color:bar.close>=bar.open?'rgba(255,101,116,.65)':'rgba(49,203,158,.65)'
   })))
   for(const [id,line] of series){

@@ -71,6 +71,26 @@ def price_risks(code, name, day, mode, stamp, previous, low, opening, peak, last
     return output
 
 
+def plan_floor(session, code, name, day, mode, stamp, raw):
+    """Only explicit price thresholds set before this observation. Never infer free-text intent."""
+    if not raw:
+        return []
+    from ..models import DecisionPlan
+    record = session.exec(select(DecisionPlan).where(DecisionPlan.code == code,
+        DecisionPlan.created_at < stamp).order_by(DecisionPlan.id.desc()).limit(1)).first()
+    if not record or record.retired:
+        return []
+    plan = json.loads(record.content)
+    floor = positive_decimal(plan.get('floor'))
+    if not floor or plan['until'] < str(day):
+        return []
+    rule = f'计划 #{record.id} · 未复权价格 ≤ {floor} 元，除权时请复核。'
+    item = risk(code, name, day, mode, 'plan_floor', '触及计划失效价', raw, floor,
+                raw <= floor, raw <= floor, rule, iso(stamp), '元')
+    item['snapshot']['plan_version'] = record.id
+    return [item]
+
+
 def close_risks(session, scope, days, quotes, factors):
     held = scope['holdings']
     if not held or len(days) < 2:
@@ -87,6 +107,7 @@ def close_risks(session, scope, days, quotes, factors):
         name = scope['names'].get(code, code)
         rows = [quotes.get((code, d)) for d in days]
         prices = [positive_decimal(r.close) if r else None for r in rows]
+        output.extend(plan_floor(session, code, name, day, 'close', time_utc(day, time(15)), prices[-1]))
         weights = [positive_decimal(factors.get((code, d))) for d in days]
         if not all(prices[-2:] + weights[-2:]) or not positive_decimal(rows[-1].amount):
             continue
@@ -158,6 +179,8 @@ def intraday_risks(session, scope, day, calendar, series):
         values = [positive_decimal(r.close) for r in rows]
         values.extend(positive_decimal(r.opening) for r in rows if isinstance(r, ShortTermPeriod))
         peak = max(v for v in values if v)
+        output.extend(plan_floor(session, code, scope['names'].get(code, code), day, 'intraday',
+                                 rows[-1].bar_time, positive_decimal(rows[-1].close)))
         output.extend(price_risks(code, scope['names'].get(code, code), day, 'intraday',
             iso(rows[-1].bar_time), previous, low, opening, peak, positive_decimal(rows[-1].close)))
     return output

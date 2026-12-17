@@ -5,7 +5,9 @@ from datetime import date, datetime, time, timedelta
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from ..database import get_session
-from ..models import Bar
+from ..models import Bar, StockDailyQuote
+from ..services.daily_volume import daily_volume
+from sqlmodel import SQLModel
 from ..services.tushare_stock_service import TushareStockService
 
 router = APIRouter()
@@ -44,7 +46,21 @@ def _ensure_stock_and_sync(
     return bars
 
 
-@router.get("/{code}", response_model=List[Bar])
+class DailyBar(SQLModel):
+    id: Optional[int] = None
+    stock_code: str
+    timestamp: datetime
+    interval: str
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: float
+    adjusted: bool
+    volume_basis: str
+
+
+@router.get("/{code}", response_model=List[DailyBar])
 def get_bars(
     code: str,
     interval: str = "1d",
@@ -70,7 +86,16 @@ def get_bars(
     if not bars and auto_sync and not guest_read_only.get():
         bars = _ensure_stock_and_sync(code, start, end, session)
 
-    return bars
+    if not bars:
+        return []
+    days = [b.timestamp.date() for b in bars]
+    quotes = {q.trade_date: q for q in session.exec(select(StockDailyQuote).where(
+        StockDailyQuote.stock_code == code, StockDailyQuote.trade_date.between(min(days), max(days))))}
+    result = []
+    for b in bars:
+        volume, basis = daily_volume(b, quotes.get(b.timestamp.date()))
+        result.append(DailyBar(**b.model_dump(exclude={'volume'}), volume=volume, volume_basis=basis))
+    return result
 
 
 @router.post("/{code}/sync")

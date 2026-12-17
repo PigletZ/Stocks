@@ -95,6 +95,16 @@ class ImmutableStaticFiles(StaticFiles):
 if _dist_path.exists() and (_dist_path / "index.html").exists():
     app.mount("/assets", ImmutableStaticFiles(directory=str(_dist_path / "assets")), name="assets")
 
+    @app.get("/risk-worker.js", include_in_schema=False)
+    async def risk_worker():
+        return FileResponse(_dist_path / "risk-worker.js", media_type="application/javascript",
+                            headers={"Cache-Control": "no-cache"})
+
+    @app.get("/manifest.webmanifest", include_in_schema=False)
+    async def web_manifest():
+        return FileResponse(_dist_path / "manifest.webmanifest", media_type="application/manifest+json",
+                            headers={"Cache-Control": "no-cache"})
+
     @app.get("/{full_path:path}")
     async def serve_spa(full_path: str):
         # API 路径已在上面处理，其余都返回 index.html（单页应用）
