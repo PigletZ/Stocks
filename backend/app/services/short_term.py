@@ -114,7 +114,14 @@ def persist(session, evaluations, now=None, notify=True, *, commit=True):
         if not old and not item['active']:
             continue
         snapshot = json.dumps(item['snapshot'], ensure_ascii=False, sort_keys=True, default=str, allow_nan=False)
-        if old and old.active == item['active'] and old.level == item['level']:
+        new_version = False
+        if old and item['kind'] == 'risk_plan_floor':
+            prior = json.loads(old.snapshot_json).get('plan_version', 0)
+            version = item['snapshot']['plan_version']
+            if version < prior:
+                continue
+            new_version = version > prior
+        if old and not new_version and old.active == item['active'] and old.level == item['level']:
             if item['mode'] == 'intraday' or old.snapshot_json == snapshot:
                 continue
             # The scheduler reads the same position again on each pass. Capture time
@@ -126,7 +133,7 @@ def persist(session, evaluations, now=None, notify=True, *, commit=True):
                         payload['holding'].pop('captured_at', None)
                 if before == after:
                     continue
-        cycle = old.cycle + int(not old.active and item['active']) if old else 1
+        cycle = old.cycle + int(new_version or (not old.active and item['active'])) if old else 1
         due = old.notify_after if old and cycle == old.cycle else max(now, old.notify_after+timedelta(minutes=15)) if old else now
         row = ShortTermEvent(event_key=item['key'], business_date=item['day'], mode=item['mode'], category=item['category'],
             subject=item['subject'], kind=item['kind'], title=item['title'], level=item['level'], cycle=cycle,

@@ -45,6 +45,7 @@
             @click="activeActions=activeActions===group.id+'-'+item.code?'':group.id+'-'+item.code">•••</button>
           <div class="stock-actions">
             <router-link :to="`/stock/${item.code}`" class="btn-link">复盘</router-link>
+            <router-link :to="'/review/journal?tab=plans&code='+item.code" class="btn-link">计划</router-link>
             <button class="btn-link" @click="openHoldingModal(item)">持仓</button>
             <button class="btn-link" @click="openMoveModal(item)">移动</button>
             <button class="btn-link danger" @click="confirmRemove(item)">删除</button>
@@ -403,9 +404,8 @@ onMounted(() => {
   background: #1f2937;
   border-radius: 8px;
   padding: 16px;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
+  display: grid;
+  align-content: space-between;
 }
 
 .manage { display:none; }
@@ -475,9 +475,13 @@ button.group-name { background:none; border:0; text-align:left; padding:0; color
 }
 
 .stock-actions {
-  display: flex;
-  gap: 10px;
+  display: grid;
+  grid-template-columns:repeat(5,minmax(0,1fr));
+  border-top:1px solid #36435a;
+  margin:12px 0 -8px;
+  text-align:center;
 }
+.stock-actions .btn-link {display:grid; place-items:center; min-height:36px; white-space:nowrap}
 
 .btn-link {
   background: transparent;
@@ -672,7 +676,7 @@ button.group-name { background:none; border:0; text-align:left; padding:0; color
   .manage { align-self:start; display:block; padding:0; min-height:44px; color:#9fc3ed; border:0; background:none; letter-spacing:1px; }
   .managing { border-color:#526f91; }
   .stock-actions { display:none; }
-  .managing .stock-actions { display:grid; grid-column:1/-1; grid-template-columns:repeat(4,minmax(0,1fr)); margin:8px 10px -8px 0; border-top:1px solid #36435a; }
-  .stock-actions .btn-link { display:grid; place-items:center; min-height:44px; font-size:14px; }
+  .managing .stock-actions { display:grid; grid-column:1/-1; gap:3px; margin:8px 10px -8px 0; }
+  .stock-actions .btn-link { min-height:44px; font-size:14px; }
 }
 </style>

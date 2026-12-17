@@ -12,7 +12,7 @@ with patch.dict(os.environ, dict(AUTH_USERNAME='test', AUTH_PASSWORD='fixture-on
                                  AUTH_SECRET='local-fixture-only-' * 3)):
     from app.models import (Bar, Stock, StockDailyQuote as Quote, IndexDaily, TradeJournal,
         FinIncome, FinCashflow, RiskSubscription, ShortTermEvent, DecisionPlan, StrategyShortSnapshot)
-    from app.services import decision_review as desk, risk_push as push, strategy_health, holding_risk
+    from app.services import decision_review as desk, risk_push as push, strategy_health, holding_risk, short_term
     from app.services.strategy_index_confirmation import review_indices, INDEX_RULES
     from app.services.strategy_discovery import archived_page
     from app.services.strategy_short_archive import archive_short_list, archive_outcomes
@@ -62,11 +62,107 @@ class DecisionTest(unittest.TestCase):
             result = desk.execution_summary(self.s, later)
         buy, old = result['items']
         self.assertEqual(buy['plan'], first)
+        self.assertEqual(buy['basis']['ceiling'], 10)
+        self.assertEqual((buy['held'], buy['price'], buy['quantity']), (200, 11, 100))
+        self.assertIsNone(old['basis'])
         self.assertIn('超过股数上限', buy['flags'])
         self.assertIn('超过买入价上限', buy['flags'])
         self.assertTrue(buy['gaps'])
         self.assertEqual(old['flags'], ['无事前计划'])
         self.assertEqual(len(self.s.exec(select(TradeJournal)).all()), 2)
+
+    def test_text_only_and_expired_plans_do_not_count_as_compliant(self):
+        plan = self.body.model_copy(update=dict(floor=None, ceiling=None, max_shares=None, max_weight=None))
+        desk.save_plan(self.s, plan, NOW)
+        self.s.add_all([trade(NOW), trade(NOW+timedelta(minutes=1)), trade(NOW+timedelta(days=1))])
+        self.s.commit()
+        with patch.object(EtfService, 'cached_trade_dates', side_effect=calendar):
+            report = desk.execution_summary(self.s, NOW+timedelta(days=1, minutes=1))
+        expired, text, simultaneous = report['items']
+        self.assertEqual(expired['flags'], ['计划已到期'])
+        self.assertTrue(text['gaps'])
+        self.assertEqual(simultaneous['flags'], ['无事前计划'])
+        self.assertEqual([group['total'] for group in report['groups']], [1, 1, 0, 1])
+
+    def test_breach_is_versioned_and_must_be_recorded_before_the_buy(self):
+        first = desk.save_plan(self.s, self.body, NOW)['id']
+        def observe(minute, price, delay=0):
+            stamp = NOW+timedelta(minutes=minute)
+            checks = holding_risk.plan_floor(self.s, CODE, '示例', DAY, 'intraday', stamp, price)
+            return short_term.persist(self.s, checks, utc(stamp)+timedelta(minutes=delay))
+        self.assertEqual(observe(1, 8, 2), 1)
+        self.s.add_all([trade(NOW+timedelta(minutes=i)) for i in (2, 4, 6)])
+        self.s.commit()
+        second = desk.save_plan(self.s, self.body.model_copy(update={'previous': first}), NOW+timedelta(minutes=5))['id']
+        self.assertEqual(observe(7, 8), 1)
+        self.assertEqual(observe(8, 8), 0)
+        self.assertEqual(observe(9, 10), 1)
+        self.assertEqual(observe(1, 8), 0)
+        later = NOW+timedelta(minutes=11)
+        with patch.object(EtfService, 'cached_trade_dates', side_effect=calendar):
+            new, breached, early = desk.execution_summary(self.s, later)['items']
+            item = desk.cockpit(self.s, later)['items'][0]
+        self.assertEqual(new['plan'], second)
+        self.assertIsNone(early['sample_hit'])
+        self.assertIsNone(new['sample_hit'])
+        self.assertEqual(breached['sample_hit']['price'], 8)
+        self.assertEqual(item['sample_hit']['time'], utc(NOW+timedelta(minutes=7)).isoformat())
+
+    def test_first_close_not_retroactive_or_from_fill_day(self):
+        plan = self.body.model_copy(update={'until':DAY+timedelta(days=4)})
+        desk.save_plan(self.s, plan, NOW+timedelta(hours=1))
+        for offset in (2, 1, 0):
+            self.s.add(Quote(stock_code=CODE, trade_date=DAY+timedelta(days=offset), close=8+offset/10))
+        self.s.add_all([trade(NOW+timedelta(days=i)) for i in (1, 3)])
+        self.s.commit()
+        with patch.object(EtfService, 'cached_trade_dates', side_effect=calendar):
+            late, early = desk.execution_summary(self.s, NOW+timedelta(days=3, minutes=1))['items']
+        self.assertEqual(late['close_hit'], dict(day=str(DAY+timedelta(days=1)), price=8.1))
+        self.assertIsNone(early['close_hit'])
+
+    def test_stale_or_simultaneous_quote_and_weight_do_not_trigger(self):
+        desk.save_plan(self.s, self.body, NOW)
+        row = dict(code=CODE, name='示例', quantity=100, estimate=None, weight=50, state='缺少最近样本',
+            sample_time=utc(NOW+timedelta(minutes=1)).isoformat(), price=8, closed=None, close=None)
+        board = dict(count=1, date=str(DAY), snapshot_date=str(DAY), last_complete=str(DAY),
+            items=[row], invalid=[], unmatched=[], enabled=True, period=30, include_holdings=True, captured_time='14:00')
+        with patch.object(desk.holding_dashboard, 'dashboard', return_value=board):
+            desk.cockpit(self.s, NOW+timedelta(minutes=20))
+            self.assertEqual(row['deviations'], [])
+            self.assertEqual(len(row['gaps']), 2)
+            row.update(state='已取得样本', sample_time=utc(NOW).isoformat())
+            desk.cockpit(self.s, NOW+timedelta(minutes=20))
+            self.assertIsNone(row['quote'])
+            row.update(sample_time=utc(NOW+timedelta(minutes=1)).isoformat())
+            board['captured_time'] = '14:01'
+            desk.cockpit(self.s, NOW+timedelta(minutes=20))
+            self.assertEqual(row['deviations'], ['触及失效价','超过仓位上限'])
+            row.update(closed=str(DAY), expected_close=str(DAY), close=12)
+            desk.cockpit(self.s, NOW+timedelta(hours=2))
+            self.assertEqual(row['quote']['source'], '收盘')
+            self.assertEqual(row['deviations'], ['超过仓位上限'])
+
+    def test_expired_push_on_plan_revision_or_retirement_is_skipped(self):
+        first = desk.save_plan(self.s, self.body, NOW)['id']
+        self.s.add(RiskSubscription(fingerprint='local', endpoint='https://web.push.apple.com/'+'a'*32,
+                                    created_at=NOW-timedelta(minutes=1)))
+        self.s.commit()
+        def hit(minute):
+            stamp = NOW+timedelta(minutes=minute)
+            short_term.persist(self.s, holding_risk.plan_floor(self.s, CODE, '示例', DAY, 'intraday', stamp, 8), utc(stamp))
+        hit(1)
+        second = desk.save_plan(self.s, self.body.model_copy(update={'previous':first}), NOW+timedelta(minutes=2))['id']
+        with patch.object(push, 'signing_key', return_value=None):
+            run = lambda n: push.dispatch(self.s, utc(NOW+timedelta(minutes=n)), lambda *a:201)
+            self.assertEqual(run(3), 0)
+            hit(4)
+            self.assertEqual(run(5), 0)  # respect the 15 minute cooldown
+            self.assertEqual(run(17), 1)
+            stamp = NOW+timedelta(minutes=18)
+            short_term.persist(self.s, holding_risk.plan_floor(self.s, CODE, '示例', DAY, 'intraday', stamp, 10), utc(stamp))
+            hit(19)
+            desk.save_plan(self.s, NS(code=CODE, previous=second), NOW+timedelta(minutes=20), retire=True)
+            self.assertEqual(run(35), 0)
 
     def test_invalid_threshold_and_expired_date(self):
         for changes in ({'until': DAY-timedelta(days=1)}, {'floor': 11}):
@@ -92,6 +188,8 @@ class DecisionTest(unittest.TestCase):
             summary = desk.briefing(self.s, DAY, later)
             board = desk.cockpit(self.s, later)
         self.assertEqual(summary['trades'][0]['flags'], ['超过买入价上限'])
+        self.assertEqual(summary['trades'][0]['id'], self.s.exec(select(TradeJournal.id)).one())
+        self.assertEqual(summary['trades'][0]['traded_at'], utc(NOW+timedelta(minutes=1)).isoformat())
         self.assertIsNone(summary['account'])
         self.assertIn('触及失效价',summary['follow'][0]['reasons'])
         self.assertFalse(board['exposure']['scenarios'])
@@ -216,7 +314,7 @@ class DecisionTest(unittest.TestCase):
         self.s.add(item)
         def add(code,active=True,level=1):
             self.s.add(ShortTermEvent(event_key=code,subject=code,business_date=DAY,mode='intraday',category='stock',
-                kind='risk_plan_floor',title='private',level=level,active=active,snapshot_json='{}',
+                kind='risk_support',title='private',level=level,active=active,snapshot_json='{}',
                 notify_after=NOW,detected_at=NOW))
             self.s.commit()
         add('a')

@@ -189,7 +189,7 @@
       </div>
     </div>
 
-    <DisciplinePanel v-if="tab==='analysis'" :key="journalVersion" />
+    <DisciplinePanel v-if="tab==='analysis'" :key="journalVersion+'-'+route.query.trade" :focus-id="Number(route.query.trade)||undefined" />
     <TradeAnalysisPanel v-if="tab === 'analysis'" :journal-version="journalVersion" />
     <!-- 当前持仓 -->
     <div v-show="tab === 'positions'">
@@ -573,13 +573,17 @@ async function loadStats() {
 
 const router = useRouter()
 function switchTab(t: Tab) {
-  router.replace({ query: { ...route.query, tab: t === 'note' ? undefined : t } })
+  router.replace({ query: { ...route.query, tab: t === 'note' ? undefined : t, panel:undefined, code:undefined, trade:undefined } })
 }
 watch(() => route.query.tab, value => {
   tab.value = value === 'trades' || value === 'positions' || value === 'analysis' || value === 'returns' || value==='plans' ? value : 'note'
   if (tab.value === 'trades') loadTrades()
   if (tab.value === 'positions') loadPositions().catch(() => { dataError.value = '持仓加载失败，请刷新重试。' })
 }, { immediate: true })
+
+watch(()=>[route.query.tab,route.query.panel], ([tabName,panel])=>{
+  if(tabName==='trades' && panel==='snapshot')nextTick(()=>snapshots.value?.show())
+}, {immediate:true})
 
 function changeClass(n: number | null | undefined) {
   if (n === null || n === undefined) return ''

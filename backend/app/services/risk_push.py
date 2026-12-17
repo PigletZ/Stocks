@@ -13,7 +13,7 @@ from sqlmodel import select
 from sqlalchemy import update, delete, func
 
 from ..config import settings
-from ..models import RiskSubscription
+from ..models import DecisionPlan, RiskSubscription
 from .holding_scope import SH, utc
 from .runtime_state import RuntimeStore, utc_now
 from .short_term import current_events
@@ -113,6 +113,13 @@ def dispatch(session, now=None, deliver=send):
     if not subs:
         return 0
     events = [e for mode in ('intraday', 'close') for e in current_events(session, day, mode)]
+    codes = {e.subject for e in events if e.kind == 'risk_plan_floor'}
+    if codes:
+        # A delayed reminder must never point to a superseded or ended plan.
+        latest = dict(session.exec(select(DecisionPlan.code, func.max(DecisionPlan.id)).where(
+            DecisionPlan.code.in_(codes), DecisionPlan.created_at <= cutoff).group_by(DecisionPlan.code)).all())
+        events = [e for e in events if e.kind != 'risk_plan_floor' or
+                  (e.subject in latest and json.loads(e.snapshot_json).get('plan_version') == latest[e.subject])]
     session.expunge_all()
     session.rollback()
     sent = 0

@@ -28,8 +28,9 @@
           <p v-if="!data.trades.length">最近 200 笔成交中无当日记录。</p>
           <div class="line" v-for="(r,i) in data.trades" :key="i">
             <RouterLink :to="'/stock/'+r.code">{{r.name||r.code}}</RouterLink>
-            <span>{{r.side==='buy'?'买入':'卖出'}}</span>
+            <span>{{timeOfDay(r.traded_at)}} · {{r.side==='buy'?'买入':'卖出'}}</span>
             <span v-if="r.side==='buy'" :class="{warn:r.flags.length||r.gaps.length}">{{[...r.flags,...r.gaps].join(' · ')||'未发现数值偏差'}}</span>
+            <RouterLink v-if="r.side==='buy' && r.id" :to="'/review/journal?tab=analysis&trade='+r.id">复查这笔 →</RouterLink>
           </div>
           <p v-if="data.invalid.length" class="warn">台账股数异常 · {{data.invalid.join('、')}}</p>
           <p class="risk" v-for="(item,i) in data.triggers.slice(0,6)" :key="i">{{item}}</p>
@@ -70,12 +71,13 @@
 <script setup lang="ts">
 import { ref,onMounted,onUnmounted } from 'vue'
 import { api } from '../api/client'
+import { timeOfDay } from './decision'
 type SymbolRow={code:string;name:string}
 type Brief={
   disclosures:{code:string;period:string;tables:string[]}[];prior:(SymbolRow&{move:number|null})[]|null;industry:{name:string;move:number}[]
   market:{up:number;down:number;limit_up:number;limit_down:number}|null; account:number|null;change:number|null
   contributions:(SymbolRow&{estimated:boolean;pnl:number|null})[];triggers:string[];invalid:string[]
-  trades:(SymbolRow&{side:string;flags:string[];gaps:string[]})[];short:SymbolRow[]|null;value:SymbolRow[]|null;recovered:boolean
+  trades:(SymbolRow&{id:number;traded_at:string;side:string;flags:string[];gaps:string[]})[];short:SymbolRow[]|null;value:SymbolRow[]|null;recovered:boolean
   follow:{code:string;held:boolean;watch:string|null;reasons:string[]}[]
 }
 const props=defineProps<{day:string}>()
